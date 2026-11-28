@@ -1,0 +1,47 @@
+{
+  "version": 2,
+  "skills": {
+    "agent-desktop": {
+      "source": "vercel-labs/agent-desktop",
+      "commit": "e3d65c25fd9a5271b6cbc0c98b7761a4815377c0",
+      "sourceType": "github",
+      "skillPath": "skills/agent-desktop/SKILL.md",
+      "computedHash": "9af4782a84c85e8b767637ef25feb324121f6fb82291f69dec4ef2f5cb1f9479"
+    },
+    "agent-desktop-ffi": {
+      "source": "vercel-labs/agent-desktop",
+      "commit": "e3d65c25fd9a5271b6cbc0c98b7761a4815377c0",
+      "sourceType": "github",
+      "skillPath": "skills/agent-desktop-ffi/SKILL.md",
+      "computedHash": "f338cf13e7be16edaa193c827e1c99f788c49fb3d49bcb4a8c4ccb3bd04e7260"
+    },
+    "agent-desktop-linux": {
+      "source": "vercel-labs/agent-desktop",
+      "commit": "e3d65c25fd9a5271b6cbc0c98b7761a4815377c0",
+      "sourceType": "github",
+      "skillPath": "skills/agent-desktop-linux/SKILL.md",
+      "computedHash": "3b40b6ada945ae9a71a16bdf0d30acb01a82c3f6ccdf007c1fadc22afa90413e"
+    },
+    "agent-desktop-macos": {
+      "source": "vercel-labs/agent-desktop",
+      "commit": "e3d65c25fd9a5271b6cbc0c98b7761a4815377c0",
+      "sourceType": "github",
+      "skillPath": "skills/agent-desktop-macos/SKILL.md",
+      "computedHash": "2a2e24900ff95b41ae16c6d8e0f880421ff111557fda630099a920c8b8085fce"
+    },
+    "agent-desktop-windows": {
+      "source": "vercel-labs/agent-desktop",
+      "commit": "e3d65c25fd9a5271b6cbc0c98b7761a4815377c0",
+      "sourceType": "github",
+      "skillPath": "skills/agent-desktop-windows/SKILL.md",
+      "computedHash": "7491f5abd7cf6df3a46abacf2b034933a4792d8b0135196201e0ae22fc41d516"
+    },
+    "jev-desktop": {
+      "source": "vercel-labs/agent-desktop",
+      "commit": "e3d65c25fd9a5271b6cbc0c98b7761a4815377c0",
+      "sourceType": "github",
+      "skillPath": "skills/jev-desktop/SKILL.md",
+      "computedHash": "6042574bf99dfafc720639eb03bacf09f6247dbaa0fb21731a8b494c00c30ed9"
+    }
+  }
+}
