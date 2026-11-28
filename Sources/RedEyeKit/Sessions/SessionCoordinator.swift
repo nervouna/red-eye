@@ -19,7 +19,18 @@ public final class SessionCoordinator {
     @ObservationIgnored private var requests: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var timeouts: [PendingExtensionDialog.Key: Task<Void, Never>] = [:]
     @ObservationIgnored private var answeredDialogs: Set<PendingExtensionDialog.Key> = []
+    @ObservationIgnored weak var registry: SessionRegistry?
     @ObservationIgnored private var closing = false
+    @ObservationIgnored private var closingTask: Task<Void, Never>?
+    @ObservationIgnored private var parking = false
+    @ObservationIgnored private var actionRequests: [String: Task<PiRPCResponse, Error>] = [:]
+    private var replacingBinding = false
+    @ObservationIgnored private var reportedPendingMessages = 0
+    @ObservationIgnored private var runLifecycleRevision: UInt64 = 0
+    private var awaitingRunStart = false
+    public var keepLive = false {
+        didSet { parkingStateChanged() }
+    }
     @ObservationIgnored private var draftRevision: UInt64 = 0
     @ObservationIgnored private var shellStopPending = false
     @ObservationIgnored private var refreshID: String?
@@ -36,7 +47,7 @@ public final class SessionCoordinator {
     }
 
     private static let resolver = PiExecutableResolver()
-    private static var running: [SessionHandle: SessionCoordinator] = [:]
+    private static var running: [ObjectIdentifier: SessionCoordinator] = [:]
     private static var isQuitting = false
 
     static var hasOwnedWorkers: Bool { !running.isEmpty }
@@ -56,8 +67,28 @@ public final class SessionCoordinator {
         set { apply(.updateDraft(newValue)) }
     }
 
-    public var isRunActive: Bool { Self.isActive(controls.runPhase) || controls.stopRunState != .idle }
-    public var canSubmit: Bool { controls.canSubmit }
+    public var isRunActive: Bool { Self.isActive(controls.runPhase) || controls.stopRunState != .idle || awaitingRunStart }
+    public var canSubmit: Bool { controls.canSubmit && !awaitingRunStart && !replacingBinding && !closing && acceptsWork }
+
+    var ownsWorker: Bool { launch != nil || worker != nil || closingTask != nil }
+
+    func waitForParking() async {
+        if parking { await closingTask?.value }
+    }
+
+    var hasActiveWork: Bool {
+        Self.isActive(live.runPhase) || live.stopRunState != .idle || awaitingRunStart || live.directShellCommandId != nil ||
+            live.tools.values.contains(where: \.isActive)
+    }
+
+    private var acceptsWork: Bool { !Self.isQuitting && registry?.permitsLaunch != false }
+
+    func isEligibleToPark(using policy: WorkerParkingPolicy, isDisplayed: Bool) -> Bool {
+        guard worker != nil, !closing, acceptsWork else { return false }
+        let pending = launch != nil || !requests.isEmpty || !actionRequests.isEmpty || replacingBinding ||
+            awaitingRunStart || reportedPendingMessages > 0
+        return policy.isEligible(live, isDisplayed: isDisplayed, keepLive: keepLive, hasPendingRequests: pending)
+    }
     public var canStopRun: Bool { isRunActive && controls.workerPhase == .ready && controls.stopRunState == .idle }
 
     private static func isActive(_ phase: RunPhase) -> Bool {
@@ -84,7 +115,7 @@ public final class SessionCoordinator {
     }
 
     public func submitDraft() {
-        guard !closing, Self.canSubmit(live), launch == nil else { return }
+        guard canSubmit, Self.canSubmit(live), launch == nil else { return }
         let draft = live.draftText
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if draft.hasPrefix("!") {
@@ -108,19 +139,19 @@ public final class SessionCoordinator {
     }
 
     private func sendDuringRun(behavior: StreamingBehavior) {
-        guard worker != nil, !closing, Self.canSubmit(live), Self.isActive(live.runPhase) else { return }
+        guard worker != nil, canSubmit, Self.canSubmit(live), Self.isActive(live.runPhase) else { return }
         let draft = live.draftText
         guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !draft.hasPrefix("!") else { return }
         apply(.submit(message: draft, streamingBehavior: behavior, commandId: Self.commandID()))
     }
 
     public func stopRun() {
-        guard worker != nil, !closing, live.stopRunState == .idle, Self.isActive(live.runPhase) else { return }
+        guard worker != nil, !closing, live.stopRunState == .idle, isRunActive else { return }
         apply(.stopRun(clearQueueCommandId: Self.commandID(), abortCommandId: Self.commandID()))
     }
 
     public func runDirectShell(_ command: String, excludeFromContext: Bool) {
-        guard worker != nil, !closing, Self.canSubmit(live), !command.isEmpty else { return }
+        guard worker != nil, canSubmit, Self.canSubmit(live), !command.isEmpty else { return }
         apply(.runDirectShell(command: command, excludeFromContext: excludeFromContext, commandId: Self.commandID()))
     }
 
@@ -161,7 +192,7 @@ public final class SessionCoordinator {
     public func dismissError() { apply(.dismissError) }
 
     public func resumeSavedSession(sessionFile: URL, workingDirectory: URL) {
-        guard worker == nil, launch == nil, !closing else { return }
+        guard worker == nil, launch == nil, !closing, acceptsWork else { return }
         let canonicalSessionFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
         let canonicalWorkspace = workingDirectory.standardizedFileURL.resolvingSymlinksInPath()
         live.sessionFile = canonicalSessionFile
@@ -171,12 +202,9 @@ public final class SessionCoordinator {
     }
 
     public func copyLastReply() async -> String? {
-        guard !closing else { return nil }
+        guard !closing, !replacingBinding, acceptsWork else { return nil }
         if let worker {
-            let generation = live.generation
-            let response = try? await worker.send(.getLastAssistantText, timeout: .seconds(5))
-            guard generation == live.generation, self.worker?.generation == worker.generation,
-                  !closing, let response, response.success else { return nil }
+            guard let response = try? await perform(.getLastAssistantText, on: worker, timeout: .seconds(5)) else { return nil }
             return try? response.decodeLastAssistantText()
         }
         for row in live.authoritativeRows.reversed() {
@@ -191,20 +219,61 @@ public final class SessionCoordinator {
     }
 
     public func shutdown() async {
-        if !closing {
-            closing = true
-            launch?.cancel()
-            cancelDialogTimers()
-            apply(.workerStopping(generation: live.generation))
+        await closeWorker(parking: false)
+    }
+
+    public func parkWorker() async {
+        guard isEligibleToPark(using: WorkerParkingPolicy(), isDisplayed: false) else { return }
+        await closeWorker(parking: true)
+    }
+
+    private func closeWorker(parking: Bool) async {
+        if let closingTask {
+            await closingTask.value
+            return
         }
-        await launch?.value
-        await worker?.shutdown()
-        await reader?.value
-        for task in Array(requests.values) { await task.value }
-        paint?.cancel()
-        apply(.workerClosed(generation: live.generation))
-        Self.running[live.handle] = nil
-        closing = false
+        closing = true
+        self.parking = parking
+        launch?.cancel()
+        cancelDialogTimers()
+        let hasRun = isRunActive || live.tools.values.contains(where: \.isActive)
+        let hasQueue = !live.queue.steering.isEmpty || !live.queue.followUp.isEmpty || reportedPendingMessages > 0
+        let hasShell = live.directShellCommandId != nil
+        let dialogs = live.blockingDialogs
+        apply(.workerStopping(generation: live.generation))
+        let task = Task {
+            await launch?.value
+            if let worker {
+                for dialog in dialogs where !answeredDialogs.contains(dialog.id) {
+                    sendDialog(.cancelled(id: dialog.requestId), generation: dialog.generation)
+                }
+                if hasShell { _ = try? await worker.send(.abortBash, timeout: .seconds(1)) }
+                if hasQueue { _ = try? await worker.send(.clearQueue, timeout: .seconds(1)) }
+                if hasRun || !dialogs.isEmpty { _ = try? await worker.send(.abort, timeout: .seconds(1)) }
+                await worker.shutdown()
+            }
+            await reader?.value
+            reader = nil
+            for task in Array(requests.values) { await task.value }
+            for task in Array(actionRequests.values) { _ = await task.result }
+            apply(.workerClosed(generation: live.generation))
+            if parking {
+                resetHistory()
+                live.notices.removeAll()
+                live.statuses.removeAll()
+                live.widgetsAbove.removeAll()
+                live.widgetsBelow.removeAll()
+                live.temporaryTitle = nil
+                live.workerPhase = .dormant
+            }
+            Self.running[ObjectIdentifier(self)] = nil
+            closingTask = nil
+            self.parking = false
+            closing = false
+            publish()
+        }
+        closingTask = task
+        await task.value
     }
 
     private func submit(_ action: SessionAction) {
@@ -226,24 +295,27 @@ public final class SessionCoordinator {
     }
 
     private func start(in directory: URL, mode: PiWorkerLaunchOptions.SessionMode, initialAction: SessionAction? = nil) {
-        guard !Self.isQuitting else { return }
+        guard acceptsWork else { return }
         let workspace = directory.standardizedFileURL.resolvingSymlinksInPath()
         let draftAtLaunch = draftRevision
         let pendingGeneration = live.generation.next()
         live.lastError = nil
         apply(.workerStarting(generation: pendingGeneration))
         let factory = makeWorker ?? Self.defaultFactory(executableURL: executableURL)
-        Self.running[live.handle] = self
+        Self.running[ObjectIdentifier(self)] = self
         launch = Task { [weak self] in
+            guard let self else { return }
             defer {
-                if let self {
-                    launch = nil
-                    if worker == nil { Self.running[live.handle] = nil }
-                }
+                launch = nil
+                if worker == nil && !closing { Self.running[ObjectIdentifier(self)] = nil }
+                parkingStateChanged()
             }
             do {
+                await registry?.prepareToLaunch(live.handle)
+                try Task.checkCancellation()
+                guard acceptsWork else { return }
                 let worker = try await factory(workspace, mode)
-                guard let self, !Task.isCancelled else {
+                guard !Task.isCancelled, acceptsWork else {
                     await worker.shutdown()
                     return
                 }
@@ -264,7 +336,6 @@ public final class SessionCoordinator {
                     apply(initialAction)
                 }
             } catch {
-                guard let self else { return }
                 guard !closing, !Task.isCancelled else { return }
                 let failedGeneration = live.generation
                 if let worker { await worker.shutdown() }
@@ -340,6 +411,15 @@ public final class SessionCoordinator {
         switch event {
         case let .inbound(.event(event)):
             if case .entryAppended = event { live.activityRevision &+= 1 }
+            switch event {
+            case .agentStart, .agentSettled:
+                runLifecycleRevision &+= 1
+                awaitingRunStart = false
+            case .queueUpdate:
+                reportedPendingMessages = 0
+            default:
+                break
+            }
             if case let .bashExecutionUpdate(_, delta) = event {
                 guard let id = live.directShellCommandId else { return }
                 apply(.rpcEvent(generation: generation, event: .bashExecutionUpdate(id: id, delta: String(delta.suffix(65_536)))), deferredPaint: true)
@@ -365,7 +445,10 @@ public final class SessionCoordinator {
 
     private func finishWorker(unexpected: Bool, reason: String) {
         worker = nil
-        if launch == nil { Self.running[live.handle] = nil }
+        if launch == nil && !closing { Self.running[ObjectIdentifier(self)] = nil }
+        if awaitingRunStart { live.runPhase = .working }
+        awaitingRunStart = false
+        reportedPendingMessages = 0
         refreshID = nil
         refreshAgain = false
         oversizeCommandID = nil
@@ -392,9 +475,16 @@ public final class SessionCoordinator {
         }
         if case let .commandResponse(_, command, _, response) = action {
             switch command {
+            case .getState:
+                if let rpcState = try? response.decodeSessionState(), response.success {
+                    reportedPendingMessages = rpcState.pendingMessageCount
+                }
+            case .clearQueue where response.success && (try? response.decodeClearQueue()) != nil:
+                reportedPendingMessages = 0
             case .abortBash:
                 live.directShellCommandId = shellID
             case .abort where response.success:
+                awaitingRunStart = false
                 live.runPhase = .idle
             case .clearQueue where response.success && (try? response.decodeClearQueue()) == nil:
                 live.lastError = "Pi could not confirm the queue was cleared. Only the current run will be aborted."
@@ -439,6 +529,7 @@ public final class SessionCoordinator {
                 for id in live.pendingSubmissionCommandIds {
                     _ = SessionReducer.reduce(state: &live, action: .commandLost(generation: generation, commandId: id, reason: reason))
                 }
+                awaitingRunStart = false
                 live.directShellCommandId = nil
                 live.directShellOutput = ""
                 live.stopRunState = .idle
@@ -448,6 +539,7 @@ public final class SessionCoordinator {
     }
 
     private func refresh() {
+        guard !replacingBinding else { return }
         if refreshID != nil {
             refreshAgain = true
             return
@@ -470,6 +562,7 @@ public final class SessionCoordinator {
     private func send(_ command: PiRPCCommand, id: String, generation: WorkerGeneration) {
         guard let worker, !closing else { return }
         let revision = draftRevision
+        let runRevision = runLifecycleRevision
         let shellDraft = live.draftText.hasPrefix("!")
         let timeout: Duration?
         switch command {
@@ -487,13 +580,15 @@ public final class SessionCoordinator {
             }
             guard let self else { return }
             requests[id] = nil
+            defer { parkingStateChanged() }
             guard live.generation == generation, !closing, self.worker?.generation == worker.generation else { return }
-            receiveReceipt(result, command: command, id: id, draftRevision: revision, shellDraft: shellDraft)
+            receiveReceipt(result, command: command, id: id, draftRevision: revision, runRevision: runRevision, shellDraft: shellDraft)
         }
     }
 
     private func receiveReceipt(
-        _ result: Result<PiRPCResponse, Error>, command: PiRPCCommand, id: String, draftRevision: UInt64, shellDraft: Bool
+        _ result: Result<PiRPCResponse, Error>, command: PiRPCCommand, id: String,
+        draftRevision: UInt64, runRevision: UInt64, shellDraft: Bool
     ) {
         let generation = live.generation
         if id == oversizeCommandID {
@@ -503,6 +598,10 @@ public final class SessionCoordinator {
         if command == .abortBash { shellStopPending = false }
         switch result {
         case let .success(response):
+            if case .prompt = command, response.success, (try? response.decodePromptDisposition()) == .started,
+               runRevision == runLifecycleRevision, live.runPhase == .idle {
+                awaitingRunStart = true
+            }
             if case .bash = command, response.success { live.activityRevision &+= 1 }
             apply(.commandResponse(generation: generation, command: command, commandId: id, response: response))
             switch command {
@@ -550,7 +649,10 @@ public final class SessionCoordinator {
         guard let worker else { return }
         let id = Self.commandID()
         requests[id] = Task { [weak self] in
-            defer { self?.requests[id] = nil }
+            defer {
+                self?.requests[id] = nil
+                self?.parkingStateChanged()
+            }
             do {
                 try await worker.sendExtensionUIResponse(response)
             } catch {
@@ -595,6 +697,11 @@ public final class SessionCoordinator {
         if controls != updated { controls = updated }
         let updatedTranscript = SessionTranscript(live)
         if transcript != updatedTranscript { transcript = updatedTranscript }
+        parkingStateChanged()
+    }
+
+    private func parkingStateChanged() {
+        registry?.updateParking(for: live.handle)
     }
 
     private static func commandID() -> String { UUID().uuidString }
@@ -621,6 +728,247 @@ public final class SessionCoordinator {
     private enum BindingError: Error {
         case invalidState(String?)
         case unexpectedSession
+    }
+}
+
+extension SessionCoordinator {
+    public func loadAvailableModels() async throws -> [JSONValue] {
+        try await request(.getAvailableModels).decodeAvailableModels()
+    }
+
+    public func setModel(provider: String, modelId: String) async throws -> JSONValue {
+        let command = PiRPCCommand.setModel(provider: provider, modelId: modelId)
+        let response = try await request(command, timeout: nil)
+        guard let model = response.data, model.objectValue != nil else {
+            throw PiRPCDecodeError.missingField("model")
+        }
+        return model
+    }
+
+    public func cycleModel() async throws -> ModelCycleResult? {
+        let response = try await request(.cycleModel, timeout: nil)
+        guard let data = response.data, !data.isNull else { return nil }
+        let result = try response.decodeData(ModelCycleResult.self)
+        live.thinkingLevel = result.thinkingLevel
+        publish()
+        return result
+    }
+
+    public func loadAvailableThinkingLevels() async throws -> [ThinkingLevel] {
+        try await request(.getAvailableThinkingLevels).decodeAvailableThinkingLevels()
+    }
+
+    public func setThinkingLevel(_ level: ThinkingLevel) async throws {
+        _ = try await request(.setThinkingLevel(level))
+    }
+
+    public func cycleThinkingLevel() async throws -> ThinkingLevel? {
+        let response = try await request(.cycleThinkingLevel)
+        guard let data = response.data, !data.isNull else { return nil }
+        let result = try response.decodeData(ThinkingCycleResult.self)
+        live.thinkingLevel = result.level
+        publish()
+        return result.level
+    }
+
+    public func setSteeringMode(_ mode: QueueDeliveryMode) async throws {
+        _ = try await request(.setSteeringMode(mode))
+    }
+
+    public func setFollowUpMode(_ mode: QueueDeliveryMode) async throws {
+        _ = try await request(.setFollowUpMode(mode))
+    }
+
+    public func retrieveQueuedText() async throws -> ClearQueueResult {
+        guard live.stopRunState == .idle else { throw SessionRPCActionError.sessionBusy }
+        return try await request(.clearQueue).decodeClearQueue()
+    }
+
+    public func compact(instructions: String? = nil) async throws -> SessionCompactionResult {
+        try await request(.compact(customInstructions: instructions), timeout: nil).decodeData(SessionCompactionResult.self)
+    }
+
+    public func setAutoCompaction(_ enabled: Bool) async throws {
+        _ = try await request(.setAutoCompaction(enabled: enabled))
+    }
+
+    public func setAutoRetry(_ enabled: Bool) async throws {
+        _ = try await request(.setAutoRetry(enabled: enabled))
+    }
+
+    public func abortRetry() async throws {
+        _ = try await request(.abortRetry)
+    }
+
+    public func replaceWithNewSession(parentSession: String? = nil) async throws {
+        try await replaceBinding(.newSession(parentSession: parentSession))
+    }
+
+    public func switchSessionInWorker(sessionPath: String) async throws {
+        let directory = live.workingDirectory.map { URL(fileURLWithPath: $0.path, isDirectory: true) }
+        let requestedFile = URL(fileURLWithPath: sessionPath, relativeTo: directory)
+        let file = SessionRegistry.canonicalSessionFileURL(requestedFile)
+        try await replaceBinding(.switchSession(sessionPath: file.path))
+    }
+
+    public func renameSession(_ name: String) async throws {
+        _ = try await request(.setSessionName(name: name))
+    }
+
+    public func loadForkMessages() async throws -> [ForkMessage] {
+        try await request(.getForkMessages).decodeForkMessages()
+    }
+
+    public func fork(entryId: String) async throws {
+        try await replaceBinding(.fork(entryId: entryId))
+    }
+
+    public func cloneCurrentBranch() async throws {
+        try await replaceBinding(.clone)
+    }
+
+    public func loadCurrentMessages() async throws -> [JSONValue] {
+        try await request(.getMessages).decodeData(CurrentMessagesResult.self).messages
+    }
+
+    public func loadSessionTree() async throws -> SessionTreeResult {
+        try await request(.getTree).decodeData(SessionTreeResult.self)
+    }
+
+    public func refreshSessionStats() async throws -> SessionStats {
+        try await request(.getSessionStats).decodeSessionStats()
+    }
+
+    public func loadSlashCommands() async throws -> [RPCSlashCommand] {
+        try await request(.getCommands).decodeCommands()
+    }
+
+    public func exportHTML(outputPath: String? = nil) async throws -> ExportHTMLResult {
+        try await request(.exportHTML(outputPath: outputPath), timeout: nil).decodeExportHTML()
+    }
+
+    private func request(_ command: PiRPCCommand, timeout: Duration? = .seconds(8)) async throws -> PiRPCResponse {
+        guard let worker, live.workerPhase == .ready, !closing, acceptsWork else {
+            throw SessionRPCActionError.workerNotReady
+        }
+        guard !replacingBinding else { throw SessionRPCActionError.sessionBusy }
+        let response = try await perform(command, on: worker, timeout: timeout)
+        apply(.commandResponse(generation: live.generation, command: command, commandId: Self.commandID(), response: response))
+        return response
+    }
+
+    private func perform(
+        _ command: PiRPCCommand, on worker: any PiRPCWorkerClient, timeout: Duration?
+    ) async throws -> PiRPCResponse {
+        try Task.checkCancellation()
+        let id = Self.commandID()
+        let generation = live.generation
+        let task = Task { try await worker.send(command, timeout: timeout) }
+        actionRequests[id] = task
+        parkingStateChanged()
+        defer {
+            actionRequests[id] = nil
+            parkingStateChanged()
+        }
+        let result = await task.result
+        guard !closing, live.generation == generation, self.worker?.generation == worker.generation else {
+            throw SessionRPCActionError.staleBinding
+        }
+        let response = try result.get()
+        guard response.success else {
+            throw SessionRPCActionError.rejected(response.error ?? "Pi rejected \(command.wireType).")
+        }
+        if response.data?["cancelled"]?.boolValue == true { throw SessionRPCActionError.cancelled }
+        return response
+    }
+
+    private func replaceBinding(_ command: PiRPCCommand) async throws {
+        guard let worker, live.workerPhase == .ready, !closing, acceptsWork else {
+            throw SessionRPCActionError.workerNotReady
+        }
+        guard !replacingBinding, !hasActiveWork, requests.isEmpty, actionRequests.isEmpty,
+              live.pendingSubmissionCommandIds.isEmpty, live.blockingDialogs.isEmpty, !live.isReconcilingHistory,
+              reportedPendingMessages == 0, live.queue.steering.isEmpty, live.queue.followUp.isEmpty else {
+            throw SessionRPCActionError.sessionBusy
+        }
+        try Task.checkCancellation()
+        replacingBinding = true
+        defer {
+            replacingBinding = false
+            parkingStateChanged()
+        }
+        let receipt: PiRPCResponse
+        do {
+            receipt = try await perform(command, on: worker, timeout: nil)
+        } catch let error as SessionRPCActionError {
+            throw error
+        } catch {
+            await shutdown()
+            throw error
+        }
+
+        let stateReply: PiRPCResponse
+        let forkText: String?
+        do {
+            _ = try receipt.decodeCancelled()
+            if case .fork = command {
+                forkText = try receipt.decodeForkResult().text
+            } else {
+                forkText = nil
+            }
+            stateReply = try await perform(.getState, on: worker, timeout: .seconds(8))
+            let binding = try stateReply.decodeSessionState()
+            guard confirmedBinding(binding, for: command) else { throw SessionRPCActionError.unexpectedSession }
+        } catch {
+            await shutdown()
+            throw SessionRPCActionError.unexpectedSession
+        }
+        if case let .switchSession(path) = command {
+            let generation = live.generation
+            let workspace = await Task.detached(priority: .userInitiated) {
+                Self.recordedWorkspace(forSessionAt: path)
+            }.value
+            guard !closing, live.generation == generation, self.worker?.generation == worker.generation else {
+                throw SessionRPCActionError.staleBinding
+            }
+            if let workspace { live.workingDirectory = workspace }
+        }
+        apply(.commandResponse(generation: live.generation, command: .getState, commandId: Self.commandID(), response: stateReply))
+        if let forkText, !forkText.isEmpty {
+            if live.draftText.isEmpty {
+                apply(.updateDraft(forkText))
+            } else {
+                live.pendingPrefill = forkText
+                publish()
+            }
+        }
+    }
+
+    private func confirmedBinding(_ binding: RPCSessionState, for command: PiRPCCommand) -> Bool {
+        guard !binding.sessionId.isEmpty else { return false }
+        if case let .switchSession(path) = command {
+            guard let file = binding.sessionFile else { return false }
+            return SessionRegistry.canonicalSessionFileURL(URL(fileURLWithPath: file)).path == path
+        }
+        return binding.sessionId != live.sessionId
+    }
+
+    nonisolated private static func recordedWorkspace(forSessionAt path: String) -> URL? {
+        guard let file = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return nil }
+        defer { try? file.close() }
+        guard let bytes = try? file.read(upToCount: 16_384), let end = bytes.firstIndex(of: 10),
+              let header = try? JSONDecoder().decode(JSONValue.self, from: bytes.prefix(upTo: end)),
+              header["type"]?.stringValue == "session", let cwd = header["cwd"]?.stringValue,
+              cwd.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: cwd, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    private struct ThinkingCycleResult: Decodable {
+        let level: ThinkingLevel
+    }
+
+    private struct CurrentMessagesResult: Decodable {
+        let messages: [JSONValue]
     }
 }
 
