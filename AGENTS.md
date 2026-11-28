@@ -24,8 +24,9 @@ PR review gate: before merging any PR, check automated Codex review comments (\`
 
 ## Verification
 
-Run the Swift package build, unit tests, and `.app` bundle builder:
+Run the static lint gate, Swift package build, unit tests, and `.app` bundle builder:
 
+- `./scripts/lint.sh`
 - `swift build`
 - `swift test`
 - `./scripts/build-app.sh --configuration release`
