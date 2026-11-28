@@ -129,7 +129,7 @@ struct SessionReducerTests {
             success: true,
             data: .object(["disposition": .string("handled")])
         )
-        _ = SessionReducer.reduce(
+        let handledEffects = SessionReducer.reduce(
             state: &state,
             action: .commandResponse(
                 generation: state.generation,
@@ -141,6 +141,7 @@ struct SessionReducerTests {
         #expect(state.submission == .accepted(.handled))
         #expect(state.runPhase == .idle)
         #expect(state.sidebarStatus == .ready)
+        #expect(handledEffects == [.refreshSessionState(generation: state.generation)])
 
         _ = SessionReducer.reduce(
             state: &state,
@@ -644,5 +645,153 @@ struct SessionReducerTests {
         )
         #expect(state.timelineRows.count == 3)
         #expect(state.timelineRows.map(\.role) == [.user, .assistant, .toolResult])
+    }
+
+    @Test("commandLost clears get_entries reconciliation and stopRun waiting states without resending")
+    func commandLostClearsReconciliationAndStopRunWaitingStates() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let settledEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        #expect(settledEffects.contains(.reconcileEntries(generation: gen, sinceEntryId: nil)))
+        #expect(state.isReconcilingHistory == true)
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .reconciliationCommandSent(generation: gen, commandId: "ge-lost")
+        )
+        #expect(state.pendingReconciliationCommandId == "ge-lost")
+
+        let blockedEffects = SessionReducer.reduce(
+            state: &state,
+            action: .submit(message: "blocked", images: [], streamingBehavior: nil, commandId: "p-blocked")
+        )
+        #expect(blockedEffects.isEmpty)
+
+        let lostEntriesEffects = SessionReducer.reduce(
+            state: &state,
+            action: .commandLost(generation: gen, commandId: "ge-lost", reason: "get_entries timed out")
+        )
+        #expect(lostEntriesEffects.isEmpty)
+        #expect(state.isReconcilingHistory == false)
+        #expect(state.pendingReconciliationCommandId == nil)
+        #expect(state.reconciliationStartedRevision == nil)
+        #expect(state.needsDeferredReconciliation == true)
+        #expect(state.lastError == "get_entries timed out")
+
+        let unblockedSend = SessionReducer.reduce(
+            state: &state,
+            action: .submit(message: "next", images: [], streamingBehavior: nil, commandId: "p-next")
+        )
+        #expect(unblockedSend == [
+            .sendCommand(
+                generation: gen,
+                id: "p-next",
+                command: .prompt(message: "next", images: nil, streamingBehavior: nil)
+            )
+        ])
+
+        state.submission = .idle
+        state.lastError = nil
+        state.runPhase = .working
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .stopRun(clearQueueCommandId: "cq-lost", abortCommandId: "ab-unused")
+        )
+        #expect(state.stopRunState == .clearingQueue(clearQueueCommandId: "cq-lost", abortCommandId: "ab-unused"))
+
+        let lostClearEffects = SessionReducer.reduce(
+            state: &state,
+            action: .commandLost(generation: gen, commandId: "cq-lost", reason: "clear_queue lost")
+        )
+        #expect(lostClearEffects.isEmpty)
+        #expect(state.stopRunState == .idle)
+        #expect(state.runPhase == .interrupted("clear_queue lost"))
+        #expect(state.submission == .unknownOutcome("clear_queue lost"))
+        #expect(state.lastError == "clear_queue lost")
+    }
+
+    @Test("Successful fork restores text to empty draft or pendingPrefill when dirty")
+    func forkRestoresTextToDraftOrPrefill() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var emptyDraftState = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready,
+            draftText: ""
+        )
+
+        let forkResponse = PiRPCResponse(
+            id: "fk-1",
+            command: "fork",
+            success: true,
+            data: .object([
+                "text": .string("original prompt"),
+                "cancelled": .bool(false)
+            ])
+        )
+        let emptyEffects = SessionReducer.reduce(
+            state: &emptyDraftState,
+            action: .commandResponse(
+                generation: gen,
+                command: .fork(entryId: "entry-1"),
+                commandId: "fk-1",
+                response: forkResponse
+            )
+        )
+        #expect(emptyDraftState.draftText == "original prompt")
+        #expect(emptyDraftState.pendingPrefill == nil)
+        #expect(emptyEffects == [.refreshSessionState(generation: gen)])
+
+        var dirtyDraftState = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready,
+            draftText: "unsent user typing"
+        )
+        let dirtyEffects = SessionReducer.reduce(
+            state: &dirtyDraftState,
+            action: .commandResponse(
+                generation: gen,
+                command: .fork(entryId: "entry-1"),
+                commandId: "fk-2",
+                response: forkResponse
+            )
+        )
+        #expect(dirtyDraftState.draftText == "unsent user typing")
+        #expect(dirtyDraftState.pendingPrefill == "original prompt")
+        #expect(dirtyEffects == [.refreshSessionState(generation: gen)])
+
+        let cancelledResponse = PiRPCResponse(
+            id: "fk-3",
+            command: "fork",
+            success: true,
+            data: .object([
+                "text": .string("ignored"),
+                "cancelled": .bool(true)
+            ])
+        )
+        let cancelledEffects = SessionReducer.reduce(
+            state: &dirtyDraftState,
+            action: .commandResponse(
+                generation: gen,
+                command: .fork(entryId: "entry-1"),
+                commandId: "fk-3",
+                response: cancelledResponse
+            )
+        )
+        #expect(dirtyDraftState.draftText == "unsent user typing")
+        #expect(dirtyDraftState.pendingPrefill == "original prompt")
+        #expect(cancelledEffects.isEmpty)
     }
 }

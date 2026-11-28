@@ -140,6 +140,7 @@ public enum SessionReconciler {
         state.historyTruncated = true
         state.historyOversizeBlocked = true
         state.isReconcilingHistory = false
+        state.pendingReconciliationCommandId = nil
         state.reconciliationStartedRevision = nil
         state.needsDeferredReconciliation = false
     }
@@ -169,6 +170,7 @@ public enum SessionReconciler {
             state.historyTruncated = false
             state.historyOversizeBlocked = false
             state.isReconcilingHistory = false
+            state.pendingReconciliationCommandId = nil
             state.reconciliationStartedRevision = nil
             state.needsDeferredReconciliation = false
             state.lastError = nil

@@ -25,6 +25,7 @@ public enum SessionAction: Equatable, Sendable {
     case extensionUIRequest(generation: WorkerGeneration, request: ExtensionUIRequest)
     case commandResponse(generation: WorkerGeneration, command: PiRPCCommand, commandId: String, response: PiRPCResponse)
     case commandLost(generation: WorkerGeneration, commandId: String, reason: String)
+    case reconciliationCommandSent(generation: WorkerGeneration, commandId: String)
     case entriesOversize(generation: WorkerGeneration)
 }
 
@@ -84,7 +85,10 @@ public enum SessionReducer {
             guard state.workerPhase != .closed && state.workerPhase != .dormant else {
                 return []
             }
-            state.stopRunState = .clearingQueue(abortCommandId: abortCommandId)
+            state.stopRunState = .clearingQueue(
+                clearQueueCommandId: clearQueueCommandId,
+                abortCommandId: abortCommandId
+            )
             state.runPhase = .stopping
             return [.sendCommand(generation: state.generation, id: clearQueueCommandId, command: .clearQueue)]
 
@@ -162,6 +166,7 @@ public enum SessionReducer {
             state.blockingDialogs.removeAll()
             state.stopRunState = .idle
             state.isReconcilingHistory = false
+            state.pendingReconciliationCommandId = nil
             state.reconciliationStartedRevision = nil
             state.needsDeferredReconciliation = false
             return []
@@ -183,6 +188,7 @@ public enum SessionReducer {
             state.stopRunState = .idle
             state.directShellCommandId = nil
             state.isReconcilingHistory = false
+            state.pendingReconciliationCommandId = nil
             state.reconciliationStartedRevision = nil
             state.needsDeferredReconciliation = false
             return []
@@ -201,6 +207,7 @@ public enum SessionReducer {
             state.stopRunState = .idle
             state.directShellCommandId = nil
             state.isReconcilingHistory = false
+            state.pendingReconciliationCommandId = nil
             state.reconciliationStartedRevision = nil
             state.needsDeferredReconciliation = false
             return []
@@ -213,6 +220,7 @@ public enum SessionReducer {
             state.stopRunState = .idle
             state.directShellCommandId = nil
             state.isReconcilingHistory = false
+            state.pendingReconciliationCommandId = nil
             state.reconciliationStartedRevision = nil
             state.needsDeferredReconciliation = false
             return []
@@ -242,6 +250,38 @@ public enum SessionReducer {
             if state.directShellCommandId == commandId {
                 state.directShellCommandId = nil
                 state.lastError = reason
+            }
+            if state.pendingReconciliationCommandId == commandId {
+                state.pendingReconciliationCommandId = nil
+                state.isReconcilingHistory = false
+                state.reconciliationStartedRevision = nil
+                state.needsDeferredReconciliation = true
+                state.lastError = reason
+            }
+            switch state.stopRunState {
+            case let .clearingQueue(clearQueueCommandId, _) where clearQueueCommandId == commandId:
+                state.stopRunState = .idle
+                if state.runPhase == .stopping {
+                    state.runPhase = .interrupted(reason)
+                }
+                state.submission = .unknownOutcome(reason)
+                state.lastError = reason
+            case let .aborting(abortCommandId) where abortCommandId == commandId:
+                state.stopRunState = .idle
+                if state.runPhase == .stopping {
+                    state.runPhase = .interrupted(reason)
+                }
+                state.submission = .unknownOutcome(reason)
+                state.lastError = reason
+            case .idle, .clearingQueue, .aborting:
+                break
+            }
+            return []
+
+        case let .reconciliationCommandSent(generation, commandId):
+            guard generation == state.generation else { return [] }
+            if state.isReconcilingHistory {
+                state.pendingReconciliationCommandId = commandId
             }
             return []
 
@@ -563,7 +603,11 @@ public enum SessionReducer {
         switch command {
         case .prompt:
             if response.success, let disposition = try? response.decodePromptDisposition() {
-                state.submission = .accepted(PromptAcceptanceKind(disposition: disposition))
+                let acceptance = PromptAcceptanceKind(disposition: disposition)
+                state.submission = .accepted(acceptance)
+                if acceptance == .handled {
+                    return [.refreshSessionState(generation: state.generation)]
+                }
             } else if !response.success {
                 state.submission = .rejected(response.error ?? "Prompt rejected")
             }
@@ -571,7 +615,11 @@ public enum SessionReducer {
 
         case .steer, .followUp:
             if response.success, let disposition = try? response.decodeQueuedInputDisposition() {
-                state.submission = .accepted(PromptAcceptanceKind(disposition: disposition))
+                let acceptance = PromptAcceptanceKind(disposition: disposition)
+                state.submission = .accepted(acceptance)
+                if acceptance == .handled {
+                    return [.refreshSessionState(generation: state.generation)]
+                }
             } else if !response.success {
                 state.submission = .rejected(response.error ?? "Queued input rejected")
             }
@@ -586,8 +634,8 @@ public enum SessionReducer {
             } else if !response.success {
                 state.lastError = "Failed to clear queue: \(response.error ?? "Unknown error")"
             }
-            if case let .clearingQueue(abortCommandId) = state.stopRunState {
-                state.stopRunState = .aborting
+            if case let .clearingQueue(_, abortCommandId) = state.stopRunState {
+                state.stopRunState = .aborting(abortCommandId: abortCommandId)
                 return [.sendCommand(generation: state.generation, id: abortCommandId, command: .abort)]
             }
             return []
@@ -620,6 +668,7 @@ public enum SessionReducer {
             return SessionReconciler.reconcileSessionIdentity(state: &state, rpcState: rpcState)
 
         case let .getEntries(since):
+            state.pendingReconciliationCommandId = nil
             if response.success, let result = try? response.decodeEntries() {
                 if let startedRevision = state.reconciliationStartedRevision,
                    state.activityRevision != startedRevision {
@@ -694,7 +743,30 @@ public enum SessionReducer {
             }
             return []
 
-        case .newSession, .switchSession, .fork, .clone:
+        case .fork:
+            if response.success {
+                if let forkResult = try? response.decodeForkResult() {
+                    if forkResult.cancelled {
+                        return []
+                    }
+                    if !forkResult.text.isEmpty {
+                        if state.draftText.isEmpty {
+                            state.draftText = forkResult.text
+                            state.pendingPrefill = nil
+                        } else {
+                            state.pendingPrefill = forkResult.text
+                        }
+                    }
+                } else if let cancelled = try? response.decodeCancelled(), cancelled {
+                    return []
+                }
+                return [.refreshSessionState(generation: state.generation)]
+            } else {
+                state.lastError = response.error ?? "Session operation failed"
+                return []
+            }
+
+        case .newSession, .switchSession, .clone:
             if response.success {
                 if let cancelled = try? response.decodeCancelled(), cancelled {
                     return []

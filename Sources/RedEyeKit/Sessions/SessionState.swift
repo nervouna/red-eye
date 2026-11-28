@@ -150,8 +150,8 @@ public struct ExtensionNotice: Identifiable, Equatable, Hashable, Sendable {
 
 public enum StopRunState: Equatable, Hashable, Sendable {
     case idle
-    case clearingQueue(abortCommandId: String)
-    case aborting
+    case clearingQueue(clearQueueCommandId: String, abortCommandId: String)
+    case aborting(abortCommandId: String)
 }
 
 public enum ConversationStatus: String, Equatable, Hashable, Sendable, CaseIterable, Comparable {
@@ -215,6 +215,7 @@ public struct SessionState: Equatable, Sendable {
     public var historyTruncated: Bool
     public var historyOversizeBlocked: Bool
     public var isReconcilingHistory: Bool
+    public var pendingReconciliationCommandId: String?
     public var activityRevision: UInt64
     public var reconciliationStartedRevision: UInt64?
     public var needsDeferredReconciliation: Bool
@@ -257,6 +258,7 @@ public struct SessionState: Equatable, Sendable {
         historyTruncated: Bool = false,
         historyOversizeBlocked: Bool = false,
         isReconcilingHistory: Bool = false,
+        pendingReconciliationCommandId: String? = nil,
         activityRevision: UInt64 = 0,
         reconciliationStartedRevision: UInt64? = nil,
         needsDeferredReconciliation: Bool = false,
@@ -297,6 +299,7 @@ public struct SessionState: Equatable, Sendable {
         self.historyTruncated = historyTruncated
         self.historyOversizeBlocked = historyOversizeBlocked
         self.isReconcilingHistory = isReconcilingHistory
+        self.pendingReconciliationCommandId = pendingReconciliationCommandId
         self.activityRevision = activityRevision
         self.reconciliationStartedRevision = reconciliationStartedRevision
         self.needsDeferredReconciliation = needsDeferredReconciliation
