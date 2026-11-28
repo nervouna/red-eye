@@ -24,6 +24,12 @@ public struct RedEyeRootView: View {
                                 idealWidth: layout.conversationsWidth,
                                 maxWidth: AppPreferences.conversationsWidthRange.upperBound
                             )
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                proxy.size.width
+                            } action: { newWidth in
+                                guard newWidth > 0 else { return }
+                                windowState.updatePanelWidth(panel: .conversations, width: Double(newWidth))
+                            }
                     }
 
                     ConversationWorkspaceView(windowState: windowState)
@@ -35,6 +41,12 @@ public struct RedEyeRootView: View {
                                 idealWidth: layout.sessionInfoWidth,
                                 maxWidth: AppPreferences.sessionInfoWidthRange.upperBound
                             )
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                proxy.size.width
+                            } action: { newWidth in
+                                guard newWidth > 0 else { return }
+                                windowState.updatePanelWidth(panel: .sessionInfo, width: Double(newWidth))
+                            }
                     }
                 }
 
