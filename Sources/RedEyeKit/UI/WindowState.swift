@@ -74,20 +74,53 @@ public final class WindowState {
     public private(set) var drafts: [DraftConversation]
     public var activeDraftHandle: SessionHandle {
         didSet {
+            if oldValue != activeDraftHandle {
+                librarySelectionRevision += 1
+                composerPicker = nil
+                composerError = nil
+                terminalHandoff = nil
+                concurrentSubmission = nil
+                composerRenamePresented = false
+                explicitPiSlash = nil
+            }
             sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
         }
     }
 
     private let preferencesStore: PreferencesStore?
-    private let sessionRegistry: SessionRegistry
+    let sessionRegistry: SessionRegistry
+    let libraryEnvironment: [String: String]
+    var hasPresentedComposer = false
+    var libraryDiscoveryComplete = false
+    var unavailableLibraryRoots: [URL] = []
+    var libraryScanRevision = 0
+    var discoveredRows: [String: LibraryConversationRow] = [:]
+    var removedLibraryPaths: Set<String> = []
+    var libraryNamedOnly = false
+    var libraryCurrentDirectoryOnly = false
+    var librarySortOrder: LibrarySortOrder = .recent
+    var collapsedLibrarySections: Set<String> = []
+    var pendingOpen: LibrarySessionIdentity?
+    var librarySelectionRevision = 0
+    var libraryError: String?
+    var contextFocusRequest = 0
+    var terminalHandoff: String?
+    var composerPicker: ComposerPicker?
+    var composerError: String?
+    var concurrentSubmission: ConcurrentSubmission?
+    var composerRenamePresented = false
+    var explicitPiSlash: String?
+    @ObservationIgnored var transcriptAnchors: [SessionHandle: CGFloat] = [:]
 
     public init(
         draftText: String = "",
         preferences: AppPreferences? = nil,
         preferencesStore: PreferencesStore? = PreferencesStore(),
         windowWidth: Double = 1280,
-        sessionRegistry: SessionRegistry = .shared
+        sessionRegistry: SessionRegistry = .shared,
+        libraryEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) {
+        self.libraryEnvironment = libraryEnvironment
         self.preferencesStore = preferencesStore
         self.sessionRegistry = sessionRegistry
         let loadedPreferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
@@ -144,8 +177,7 @@ public final class WindowState {
 
     private static func makeDraft(from coordinator: SessionCoordinator) -> DraftConversation {
         let text = coordinator.draftText
-        let title = coordinator.controls.temporaryTitle
-            ?? coordinator.controls.sessionName
+        let title = coordinator.controls.sessionName
             ?? DraftConversation.defaultTitle(for: text)
         return DraftConversation(
             handle: coordinator.state.handle,
@@ -161,7 +193,6 @@ public final class WindowState {
             session.draftText = newValue
             updateActiveDraft { draft in
                 draft.text = newValue
-                draft.updatedAt = Date()
                 draft.title = DraftConversation.defaultTitle(for: newValue)
             }
         }
@@ -184,9 +215,11 @@ public final class WindowState {
             session.controls.workingDirectory?.path
         }
         set {
-            session.chooseWorkspace(newValue.map { URL(fileURLWithPath: $0, isDirectory: true) })
+            let coordinator = session
+            coordinator.chooseWorkspace(newValue.map { URL(fileURLWithPath: $0, isDirectory: true) })
+            let path = coordinator.controls.workingDirectory?.path
             updateActiveDraft { draft in
-                draft.workspacePath = session.controls.workingDirectory?.path
+                draft.workspacePath = path
                 draft.updatedAt = Date()
             }
         }
@@ -270,7 +303,7 @@ public final class WindowState {
     }
 
     public func newConversation() {
-        if draftText.isEmpty, selectedWorkspacePath == nil, session.controls.workerPhase == .dormant {
+        if draftText.isEmpty, session.attachments.isEmpty, selectedWorkspacePath == nil, session.controls.workerPhase == .dormant {
             focusComposer()
             return
         }
@@ -313,13 +346,12 @@ public final class WindowState {
         sessionRegistry.hasUnsentDrafts
     }
 
-    func submitDraft() {
-        guard session.canSubmit, !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    func ensureWorkspace() -> Bool {
         if selectedWorkspacePath == nil {
-            guard let directory = pickWorkspace() else { return }
+            guard let directory = pickWorkspace() else { return false }
             selectedWorkspacePath = directory.path
         }
-        session.submitDraft()
+        return selectedWorkspacePath != nil
     }
 
     public func chooseWorkspace() {
@@ -357,22 +389,13 @@ public final class WindowState {
         if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let selected = panel.url else { return }
         let file = SessionRegistry.canonicalSessionFileURL(selected)
-        if let existing = sessionRegistry.coordinator(forSessionFile: file) {
-            if !drafts.contains(where: { $0.handle == existing.state.handle }) {
-                drafts.append(Self.makeDraft(from: existing))
-            }
-            selectDraft(existing.state.handle)
-            if let directory = existing.controls.workingDirectory {
-                existing.resumeSavedSession(sessionFile: file, workingDirectory: directory)
-            }
-            return
-        }
-        let recorded = await Task.detached(priority: .userInitiated) { Self.recordedWorkspace(for: file) }.value
-        guard let directory = recorded ?? pickWorkspace() else { return }
-        _ = openSavedSession(sessionFile: file, workingDirectory: directory)
+        let identity = LibrarySessionIdentity.saved(profileRoot: file.deletingLastPathComponent().path, canonicalFilePath: file.path)
+        let row = LibraryConversationRow(identity: identity, sessionFile: file, title: file.lastPathComponent,
+                                         status: .saved, lastUpdated: .distantPast)
+        await activateLibraryRow(row)
     }
 
-    nonisolated private static func recordedWorkspace(for sessionFile: URL) -> URL? {
+    nonisolated static func recordedWorkspace(for sessionFile: URL) -> URL? {
         guard let handle = try? FileHandle(forReadingFrom: sessionFile) else { return nil }
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: 16_384), let end = bytes.firstIndex(of: 10),
@@ -452,7 +475,7 @@ public final class WindowState {
         }
     }
 
-    private func persistPreferences() {
+    func persistPreferences() {
         guard let preferencesStore else { return }
         try? preferencesStore.save(preferences)
     }

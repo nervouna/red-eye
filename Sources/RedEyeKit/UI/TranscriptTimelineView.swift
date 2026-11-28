@@ -5,6 +5,9 @@ import UniformTypeIdentifiers
 struct TranscriptTimelineView: View {
     let session: SessionCoordinator
     let query: String
+    let restoredOffset: CGFloat?
+    let saveOffset: (CGFloat?) -> Void
+    @State private var didRestoreOffset = false
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var followsTail = true
     @State private var userScrolling = false
@@ -39,10 +42,17 @@ struct TranscriptTimelineView: View {
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)
+        .onChange(of: rows.isEmpty, initial: true) {
+            guard !didRestoreOffset, !rows.isEmpty, let restoredOffset else { return }
+            didRestoreOffset = true
+            followsTail = false
+            position.scrollTo(y: restoredOffset)
+        }
         .onScrollPhaseChange { _, phase, context in
             if phase == .idle, userScrolling {
                 followsTail = Self.isNearBottom(context.geometry)
                 userScrolling = false
+                if query.isEmpty { saveOffset(followsTail ? nil : context.geometry.visibleRect.minY) }
             } else if phase == .interacting || phase == .decelerating {
                 userScrolling = true
             }
@@ -60,6 +70,7 @@ struct TranscriptTimelineView: View {
             if !followsTail {
                 Button("Jump to Latest", systemImage: "arrow.down") {
                     followsTail = true
+                    if query.isEmpty { saveOffset(nil) }
                     position.scrollTo(edge: .bottom)
                 }
                 .buttonStyle(.borderedProminent)

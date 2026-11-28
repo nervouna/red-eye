@@ -181,6 +181,16 @@ public struct PiSettingsPatch: Sendable, Equatable {
 }
 
 public struct PiSettingsStore: Sendable {
+    static func blocksImages(in directory: URL?) -> Bool {
+        let store = PiSettingsStore()
+        if let directory, case let .loaded(_, project) = store.load(scope: .project(workingDirectory: directory)),
+           let blocked = project["images"]?["blockImages"]?.boolValue { return blocked }
+        if case let .loaded(_, global) = store.load(scope: .global) {
+            return global["images"]?["blockImages"]?.boolValue ?? false
+        }
+        return false
+    }
+
     public init() {}
 
     public static func settingsURL(

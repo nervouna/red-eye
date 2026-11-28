@@ -3,6 +3,8 @@ import SwiftUI
 
 public struct ConversationWorkspaceView: View {
     @Bindable private var windowState: WindowState
+    @Environment(\.appearsActive) private var appearsActive
+    @State private var editorIsInstalled = false
     @MainActor private static var hasReportedLaunchReady = false
 
     public init(windowState: WindowState) {
@@ -18,14 +20,32 @@ public struct ConversationWorkspaceView: View {
             }
             workspaceHeader(session)
             Divider()
-            TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery)
+            TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
+                                   restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle]) {
+                windowState.transcriptAnchors[session.librarySummary.handle] = $0
+            }
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            ConversationInputView(windowState: windowState, session: session)
-                .onAppear { reportLaunchReadyIfNeeded() }
+            ConversationInputView(windowState: windowState, session: session) {
+                reportLaunchReadyIfNeeded()
+                editorIsInstalled = true
+            }
+            .id(windowState.activeDraftHandle)
+            .task(id: ContextRefresh(ready: session.canRefreshContext, revision: session.contextRevision)) {
+                guard session.canRefreshContext else { return }
+                try? await session.updateContextUsage()
+            }
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: appearsActive && editorIsInstalled, initial: true) { _, acceptsTyping in
+            if acceptsTyping { windowState.composerDidPresent() }
+        }
+    }
+
+    private struct ContextRefresh: Equatable {
+        let ready: Bool
+        let revision: Int
     }
 
     private var findBar: some View {
@@ -49,7 +69,9 @@ public struct ConversationWorkspaceView: View {
         let state = session.controls
         return HStack {
             if state.sessionFile == nil && state.workerPhase != .ready {
-                Button(action: windowState.chooseWorkspace) {
+                Button {
+                    windowState.chooseWorkspace()
+                } label: {
                     Label(windowState.selectedWorkspacePath ?? "Choose Workspace…", systemImage: "folder")
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -88,6 +110,13 @@ public struct ConversationWorkspaceView: View {
 private struct ConversationInputView: View {
     @Bindable var windowState: WindowState
     let session: SessionCoordinator
+    let editorPresented: () -> Void
+    @State private var cursorOffset: Int?
+    @State private var selectionRequest: EditorSelection?
+    @State private var ignoredCompletion: ComposerPopoversView.Completion?
+    @State private var palette = SlashCommandPalette()
+    @State private var renameText = ""
+    @State private var isDropTarget = false
 
     var body: some View {
         let state = session.controls
@@ -101,7 +130,7 @@ private struct ConversationInputView: View {
                     if state.workerPhase == .ready || state.workerPhase == .starting {
                         Button("Disconnect Pi") { Task { await session.shutdown() } }
                     } else if case .failed = state.workerPhase, state.sessionFile == nil {
-                        Button("Choose Pi…", action: windowState.choosePiExecutable)
+                        Button("Choose Pi…") { windowState.choosePiExecutable() }
                     }
                     Button("Dismiss", systemImage: "xmark") { session.dismissError() }
                         .labelStyle(.iconOnly)
@@ -110,7 +139,15 @@ private struct ConversationInputView: View {
             }
             deliveryStrip(state)
             let notices = Array(state.notices.suffix(3))
-            ForEach(notices) { notice in Text(verbatim: notice.message).font(.callout) }
+            ForEach(notices) { notice in
+                Label(notice.message, systemImage: noticeIcon(notice.notifyType))
+                    .font(.callout)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(noticeColor(notice.notifyType).opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                    .foregroundStyle(noticeColor(notice.notifyType))
+            }
+            composerFeedback
             widgets(state.widgetsAbove)
             if let dialog = state.blockingDialogs.first {
                 ExtensionDialogCardView(dialog: dialog, remaining: state.blockingDialogs.count - 1) { answer in
@@ -122,12 +159,78 @@ private struct ConversationInputView: View {
             }
             composer(state)
             widgets(state.widgetsBelow)
-            ForEach(state.statuses.keys.sorted(), id: \.self) { key in
-                Text(verbatim: state.statuses[key] ?? "").font(.caption)
+            if !state.statuses.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(state.statuses.keys.sorted(), id: \.self) { key in
+                            Text(verbatim: state.statuses[key] ?? "").font(.caption)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
             }
         }
         .padding(12)
         .background(.background)
+        .alert("Rename Conversation", isPresented: $windowState.composerRenamePresented) {
+            TextField("Name", text: $renameText)
+            Button("Rename") {
+                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                Task { await windowState.runComposerAction(on: session) { try await session.renameSession(name) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: windowState.composerRenamePresented) {
+            if windowState.composerRenamePresented { renameText = session.controls.sessionName ?? "" }
+        }
+    }
+
+    @ViewBuilder private var composerFeedback: some View {
+        if let error = windowState.composerError {
+            HStack {
+                Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
+                Spacer()
+                Button("Dismiss") { windowState.composerError = nil }
+            }
+        }
+        if let handoff = windowState.terminalHandoff {
+            HStack {
+                Label(handoff, systemImage: "terminal")
+                Spacer()
+                Button("Dismiss") { windowState.terminalHandoff = nil }
+            }
+        }
+        if let pending = windowState.concurrentSubmission, pending.handle == session.librarySummary.handle {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Another run is active in \(pending.directory.path). Both runs can change the same files.",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                HStack {
+                    Button("Cancel") { windowState.concurrentSubmission = nil }
+                    Button("Run Anyway") { windowState.confirmConcurrentSubmission(pending) }
+                }
+            }
+            .padding(6)
+            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+
+    private func noticeIcon(_ severity: ExtensionUINotifyType?) -> String {
+        switch severity {
+        case .some(.warning): "exclamationmark.triangle"
+        case .some(.error): "xmark.octagon"
+        default: "info.circle"
+        }
+    }
+
+    private func noticeColor(_ severity: ExtensionUINotifyType?) -> Color {
+        switch severity {
+        case .some(.warning): .orange
+        case .some(.error): .red
+        default: .secondary
+        }
     }
 
     @ViewBuilder private func deliveryStrip(_ state: SessionControls) -> some View {
@@ -144,8 +247,9 @@ private struct ConversationInputView: View {
             HStack {
                 Text(verbatim: prefill).lineLimit(2)
                 Spacer()
-                Button("Insert Prefill") { session.acceptPrefill(true) }
-                Button("Discard Prefill") { session.acceptPrefill(false) }
+                Button("Insert") { session.acceptPrefill(true) }
+                Button("Replace") { session.replaceWithPrefill() }
+                Button("Dismiss") { session.acceptPrefill(false) }
             }
             .font(.caption)
         }
@@ -169,7 +273,6 @@ private struct ConversationInputView: View {
     }
 
     private func composer(_ state: SessionControls) -> some View {
-        let hasText = !state.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let shell = state.draftText.hasPrefix("!")
         let lineCount = state.draftText.prefix(4096).filter(\.isNewline).prefix(6).count
         return VStack(alignment: .leading, spacing: 8) {
@@ -177,7 +280,12 @@ private struct ConversationInputView: View {
                 ComposerEditor(
                     text: $windowState.draftText,
                     focusRequest: windowState.focusTarget == .composer ? windowState.focusRequestCounter : nil,
-                    submit: windowState.submitDraft
+                    selectionRequest: selectionRequest,
+                    cursorChanged: { cursorOffset = $0 },
+                    editorPresented: editorPresented,
+                    submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
+                    pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
+                    dismissCompletion: dismissCompletion
                 )
                 .focusSection()
                 if state.draftText.isEmpty {
@@ -189,34 +297,143 @@ private struct ConversationInputView: View {
                 }
             }
             .frame(height: min(140, 54 + CGFloat(lineCount) * 17))
-            HStack {
-                Button {
-                    if windowState.effectiveLayout.sessionInfo == .collapsed { windowState.toggleSessionInfo() }
-                } label: {
-                    Text("–").font(.caption2)
-                        .frame(width: 20, height: 20)
-                        .background(Circle().strokeBorder(.secondary.opacity(0.4), lineWidth: 2))
-                }
-                .buttonStyle(.plain)
-                .help("Context not available")
-                .accessibilityLabel("Context not available")
-                Text(state.thinkingLevel.map { "Thinking: \($0.rawValue)" } ?? "Pi default")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
+            .modifier(ComposerPopoversView(window: windowState, session: session, cursorOffset: cursorOffset,
+                                           ignoredCompletion: $ignoredCompletion, palette: $palette, replaceDraft: replaceDraft))
+            attachmentChips
+            HStack(spacing: 8) {
+                attachmentMenu
+                ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
+                modelPicker
+                thinkingPicker(state)
+                Spacer(minLength: 0)
                 if state.directShellCommandId != nil {
-                    Button("Stop Shell Command", action: session.stopDirectShell)
+                    Button("Stop Shell Command") { session.stopDirectShell() }
                 } else {
                     if session.isRunActive && !shell {
-                        Button("Steer Next Turn", action: session.steerNextTurn)
-                            .disabled(!session.canSubmit || !hasText)
+                        Button("Steer Next Turn") { windowState.routeComposerSubmission(steering: true, palette: palette) }
+                            .disabled(!windowState.canSendComposer)
                     }
-                    Button(primaryTitle(shell: shell), action: windowState.submitDraft)
+                    Button(primaryTitle(shell: shell)) { windowState.routeComposerSubmission(steering: false, palette: palette) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!session.canSubmit || !hasText)
+                        .disabled(!windowState.canSendComposer)
                 }
             }
         }
+        .background {
+            if isDropTarget { RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)) }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
+            Task { await windowState.attachComposerFiles(urls, to: session) }
+            return true
+        } isTargeted: {
+            isDropTarget = $0
+        }
+    }
+
+    private var attachmentMenu: some View {
+        Menu("Attachments", systemImage: "paperclip") {
+            Button("Attach File…") {
+                let urls = windowState.chooseComposerFiles(insertPaths: false)
+                Task { await windowState.attachComposerFiles(urls, to: session) }
+            }
+            Button("Insert Path…", action: insertPaths)
+            Button("Paste Image") { windowState.pasteComposerImage() }
+        }
+        .menuStyle(.borderlessButton)
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        .help("Attach or drop files, insert a path, or paste an image")
+    }
+
+    @ViewBuilder private var attachmentChips: some View {
+        if !session.attachments.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(session.attachments) { attachment in
+                        HStack(spacing: 4) {
+                            Text(attachment.displayName).lineLimit(1)
+                            Button("Remove \(attachment.displayName)", systemImage: "xmark.circle.fill") {
+                                session.removeAttachment(attachment.id)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var modelPicker: some View {
+        let selected = session.selectedModelLabel ?? "Pi default"
+        let answering = session.answeringModel
+        return Button { windowState.composerPicker = .model } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(selected).lineLimit(1).truncationMode(.middle)
+                if let answering, answering != selected {
+                    Text("Answering: \(answering)").lineLimit(1).foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+        }
+        .accessibilityLabel("Model: \(selected)")
+        .accessibilityValue(answering == selected ? "" : answering.map { "Answering: \($0)" } ?? "")
+        .popover(item: pickerBinding(for: [.model, .fork])) { picker in
+            ComposerPickerPanel(picker: picker, session: session)
+        }
+    }
+
+    private func thinkingPicker(_ state: SessionControls) -> some View {
+        let level = state.workerPhase == .ready ? (state.thinkingLevel?.rawValue ?? "Pi default") : "Pi default"
+        return Button { windowState.composerPicker = .thinking } label: {
+            Label(level, systemImage: "brain").lineLimit(1).font(.caption)
+        }
+        .accessibilityLabel("Thinking: \(level)")
+        .popover(item: pickerBinding(for: [.thinking])) { picker in
+            ComposerPickerPanel(picker: picker, session: session)
+        }
+    }
+
+    private func pickerBinding(for allowed: Set<ComposerPicker>) -> Binding<ComposerPicker?> {
+        Binding {
+            guard let picker = windowState.composerPicker, allowed.contains(picker) else { return nil }
+            return picker
+        } set: { new in
+            if let new { windowState.composerPicker = new }
+            else if let old = windowState.composerPicker, allowed.contains(old) { windowState.composerPicker = nil }
+        }
+    }
+
+    private func insertPaths() {
+        let paths = windowState.chooseComposerFiles(insertPaths: true).map(\.path)
+        guard !paths.isEmpty else { return }
+        let text = session.draftText
+        let offset = min(cursorOffset ?? text.utf16.count, text.utf16.count)
+        let caret = Range(NSRange(location: offset, length: 0), in: text)?.lowerBound ?? text.endIndex
+        let prependSpace = text[..<caret].last?.isWhitespace == false
+        let insertion = (prependSpace ? " " : "") + paths.joined(separator: " ") + " "
+        let updated = String(text[..<caret]) + insertion + text[caret...]
+        replaceDraft(updated, cursor: caret.utf16Offset(in: text) + insertion.utf16.count)
+    }
+
+    private func replaceDraft(_ text: String, cursor: Int) {
+        windowState.draftText = text
+        selectionRequest = EditorSelection(offset: cursor)
+        cursorOffset = cursor
+        windowState.focusComposer()
+    }
+
+    private func dismissCompletion() -> Bool {
+        guard let completion = ComposerPopoversView.Completion.active(in: session.draftText, cursorOffset: cursorOffset,
+                                                                       directory: session.librarySummary.directory),
+              completion != ignoredCompletion else { return false }
+        ignoredCompletion = completion
+        return true
     }
 
     private func primaryTitle(shell: Bool) -> String {
@@ -245,10 +462,20 @@ private struct ConversationInputView: View {
     }
 }
 
+private struct EditorSelection: Equatable {
+    let id = UUID()
+    let offset: Int
+}
+
 private struct ComposerEditor: NSViewRepresentable {
     @Binding var text: String
     let focusRequest: Int?
+    let selectionRequest: EditorSelection?
+    let cursorChanged: (Int) -> Void
+    let editorPresented: () -> Void
     let submit: () -> Void
+    let pasteImage: () -> Bool
+    let dismissCompletion: () -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -256,6 +483,7 @@ private struct ComposerEditor: NSViewRepresentable {
         let scroll = NSScrollView()
         let editor = ComposerTextView(frame: scroll.contentView.bounds)
         editor.delegate = context.coordinator
+        editor.pasteImage = { [weak coordinator = context.coordinator] in coordinator?.parent.pasteImage() ?? false }
         editor.isRichText = false
         editor.isAutomaticLinkDetectionEnabled = false
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -285,15 +513,23 @@ private struct ComposerEditor: NSViewRepresentable {
         if let focusRequest, coordinator.lastFocusRequest != focusRequest {
             coordinator.lastFocusRequest = focusRequest
             DispatchQueue.main.async { [weak editor, weak coordinator] in
-                guard coordinator?.parent.focusRequest == focusRequest, let editor else { return }
-                editor.window?.makeFirstResponder(editor)
+                guard let coordinator, coordinator.parent.focusRequest == focusRequest, let editor,
+                      let window = editor.window else { return }
+                window.makeFirstResponder(editor)
+                coordinator.parent.editorPresented()
             }
+        }
+        if let selectionRequest, selectionRequest != coordinator.lastSelectionRequest {
+            coordinator.lastSelectionRequest = selectionRequest
+            let offset = min(selectionRequest.offset, editor.string.utf16.count)
+            editor.setSelectedRange(NSRange(location: offset, length: 0))
         }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerEditor
         var lastFocusRequest: Int?
+        var lastSelectionRequest: EditorSelection?
 
         init(_ parent: ComposerEditor) { self.parent = parent }
 
@@ -302,7 +538,18 @@ private struct ComposerEditor: NSViewRepresentable {
             parent.text = editor.string
         }
 
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let editor = notification.object as? ComposerTextView else { return }
+            DispatchQueue.main.async { [weak self, weak editor] in
+                guard let self, let editor, !editor.hasMarkedText() else { return }
+                parent.cursorChanged(editor.selectedRange().location)
+            }
+        }
+
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)), !textView.hasMarkedText() {
+                return parent.dismissCompletion()
+            }
             guard commandSelector == #selector(NSResponder.insertNewline(_:)),
                   let editor = textView as? ComposerTextView, !editor.receivesCompositionReturn,
                   !editor.hasMarkedText() else { return false }
@@ -316,6 +563,12 @@ private struct ComposerEditor: NSViewRepresentable {
 
 private final class ComposerTextView: NSTextView {
     private(set) var receivesCompositionReturn = false
+    var pasteImage: (() -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        if NSPasteboard.general.string(forType: .string) == nil, pasteImage?() == true { return }
+        super.paste(sender)
+    }
 
     override func keyDown(with event: NSEvent) {
         receivesCompositionReturn = hasMarkedText()

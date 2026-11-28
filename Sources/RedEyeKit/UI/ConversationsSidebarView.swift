@@ -3,100 +3,279 @@ import SwiftUI
 public struct ConversationsSidebarView: View {
     @Bindable private var windowState: WindowState
     @FocusState private var isSearchFocused: Bool
+    @State private var focusedRow: LibrarySessionIdentity?
+    @State private var contentRequest: ContentRequest?
+    @State private var contentResult: ContentSearchResult?
+    @State private var renameTarget: LibraryConversationRow?
+    @State private var renameText = ""
+    @State private var trashTarget: LibraryConversationRow?
+    @State private var endTarget: LibraryConversationRow?
+    @State private var currentDay = Date()
 
     public init(windowState: WindowState) {
         self.windowState = windowState
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Conversations")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
+                Text("Conversations").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
+                Menu("Library Actions", systemImage: "ellipsis.circle") {
+                    Button("Open Pi Conversation…") { Task { await windowState.openConversation() } }
+                    Button("Add History Folder…") { windowState.addHistoryFolder() }
+                    Button("Refresh History") { windowState.refreshLibrary() }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .labelStyle(.iconOnly)
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
-
-            HStack(spacing: 8) {
-                TextField("Search conversations...", text: $windowState.conversationsSearchQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($isSearchFocused)
-                    .accessibilityLabel("Search conversations")
-
-                Picker("Group by", selection: groupingBinding) {
-                    ForEach(ConversationGroupingMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .accessibilityLabel("Group conversations by")
-            }
-            .padding(.horizontal, 12)
-
-            List {
-                Section("Drafts") {
-                    ForEach(filteredDrafts) { draft in
-                        let isSelected = draft.handle == windowState.activeDraftHandle
-                        Button {
-                            windowState.selectDraft(draft.handle)
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(draft.title)
-                                        .font(.body)
-                                        .fontWeight(isSelected ? .semibold : .regular)
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Text("Draft")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                            }
-                            .padding(.vertical, 2)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(draft.title), Draft")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    }
-                }
-            }
-            .listStyle(.sidebar)
+            searchBar
+            discoveryStatus
+            rowsList
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            if windowState.focusTarget == .conversations {
-                isSearchFocused = true
+        .onChange(of: windowState.focusRequestCounter, initial: true) {
+            if windowState.focusTarget == .conversations { isSearchFocused = true }
+        }
+        .onChange(of: windowState.conversationsSearchQuery) { cancelContentSearch() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in currentDay = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in currentDay = Date() }
+        .task(id: contentRequest?.id) {
+            guard let request = contentRequest else { return }
+            let result = await SessionContentSearcher().search(rows: request.rows, query: request.query)
+            guard !Task.isCancelled, contentRequest?.id == request.id else { return }
+            contentResult = result
+        }
+        .alert("Rename Conversation", isPresented: presenting($renameTarget), presenting: renameTarget) { row in
+            TextField("Name", text: $renameText)
+            Button(row.hasActiveWorker ? "Rename" : "Resume and Rename") {
+                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                Task { await rename(row, to: name) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { row in
+            if !row.hasActiveWorker { Text("Red Eye will resume \(row.title) in Pi to write the new name.") }
+        }
+        .alert("Move Conversation to Trash?", isPresented: presenting($trashTarget), presenting: trashTarget) { row in
+            Button("Move to Trash", role: .destructive) { windowState.trashLibraryFile(row) }
+            Button("Cancel", role: .cancel) {}
+        } message: { row in
+            Text("Move \(row.title) (\(row.sessionFile?.lastPathComponent ?? row.title)) to Trash?")
+        }
+        .alert("End Worker?", isPresented: presenting($endTarget), presenting: endTarget) { row in
+            Button("End Worker", role: .destructive) {
+                guard let target = windowState.libraryCoordinator(row) else { return }
+                Task { await target.shutdown() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { row in
+            Text("Ending the worker for \(row.title) stops active work and discards its extension runtime state.")
+        }
+    }
+
+    private var searchBar: some View {
+        VStack(spacing: 4) {
+            TextField("Search conversations…", text: $windowState.conversationsSearchQuery)
+                .textFieldStyle(.roundedBorder)
+                .focused($isSearchFocused)
+                .accessibilityLabel("Search conversations")
+            HStack {
+                Picker("Group by", selection: Binding(
+                    get: { windowState.preferences.groupingMode },
+                    set: { windowState.setGroupingMode($0) }
+                )) {
+                    ForEach(ConversationGroupingMode.allCases) { mode in Text(mode.displayName).tag(mode) }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Group conversations by")
+                Menu("Filters", systemImage: "line.3.horizontal.decrease.circle") {
+                    Toggle("Named Only", isOn: $windowState.libraryNamedOnly)
+                    Toggle("Current Directory", isOn: $windowState.libraryCurrentDirectoryOnly)
+                    Picker("Sort Order", selection: $windowState.librarySortOrder) {
+                        Text("Last Updated").tag(LibrarySortOrder.recent)
+                        Text("Thread").tag(LibrarySortOrder.thread)
+                        Text("Relevance").tag(LibrarySortOrder.relevance)
+                    }
+                    if contentRequest == nil {
+                        Button("Search File Contents") {
+                            contentRequest = ContentRequest(query: windowState.conversationsSearchQuery, rows: windowState.libraryRows,
+                                                            historyComplete: windowState.libraryDiscoveryComplete && windowState.unavailableLibraryRoots.isEmpty)
+                        }
+                        .disabled(windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        Button("Stop Content Search", action: cancelContentSearch)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .labelStyle(.iconOnly)
             }
         }
-        .onChange(of: windowState.focusRequestCounter) { _, _ in
-            if windowState.focusTarget == .conversations {
-                isSearchFocused = true
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+    }
+
+    @ViewBuilder private var discoveryStatus: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !windowState.unavailableLibraryRoots.isEmpty {
+                HStack {
+                    Text("Some folders unavailable").help(windowState.unavailableLibraryRoots.map(\.path).joined(separator: "\n"))
+                    Button("Retry") { windowState.refreshLibrary() }
+                }
+            }
+            if !windowState.libraryDiscoveryComplete { Text("Loading history...") }
+            if windowState.pendingOpen != nil { Text("Opening conversation…") }
+            if let error = windowState.libraryError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Button("Dismiss") { windowState.libraryError = nil }
+            }
+            if let request = contentRequest {
+                HStack {
+                    Text(contentSearchLabel(request))
+                    Button(contentResult == nil ? "Cancel" : "Clear", action: cancelContentSearch)
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+    }
+
+    private var rowsList: some View {
+        let matches = Set(contentResult?.matches.map(\.identity) ?? [])
+        let sections = windowState.librarySections(contentMatches: matches, now: currentDay)
+        let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: windowState.libraryRows.compactMap(\.workingDirectory))
+        return List(selection: $focusedRow) {
+            ForEach(sections) { section in
+                Section(isExpanded: expansion(for: section)) {
+                    ForEach(section.rows) { row in
+                        rowView(row, workspaceLabel: row.workingDirectory.flatMap { labels[LibrarySessionIdentity.canonicalPath(for: $0)] })
+                            .tag(row.identity)
+                    }
+                } header: {
+                    Text(section.title)
+                }
+            }
+            if sections.isEmpty && windowState.libraryDiscoveryComplete && (contentRequest == nil || contentResult != nil) {
+                Text(windowState.libraryRows.allSatisfy { $0.status == .draft } && windowState.conversationsSearchQuery.isEmpty
+                     && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly ? "No conversations yet" : "No matches")
+                    .foregroundStyle(.secondary)
+            } else if windowState.libraryDiscoveryComplete && sections.flatMap(\.rows).allSatisfy({ $0.status == .draft })
+                        && windowState.conversationsSearchQuery.isEmpty && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly {
+                Text("No conversations yet").foregroundStyle(.secondary)
+            }
+        }
+        .listStyle(.sidebar)
+        .onKeyPress(.return) {
+            let expanded = sections.lazy.filter { !windowState.collapsedLibrarySections.contains($0.id) }
+            guard let focusedRow, let row = expanded.flatMap(\.rows).first(where: { $0.identity == focusedRow }) else { return .ignored }
+            Task { await windowState.activateLibraryRow(row) }
+            return .handled
+        }
+    }
+
+    private func rowView(_ row: LibraryConversationRow, workspaceLabel: String?) -> some View {
+        let isSelected = windowState.isSelected(row)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                focusedRow = row.id
+                Task { await windowState.activateLibraryRow(row) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title).fontWeight(isSelected ? .semibold : .regular).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(row.isMissingFile ? "Missing File" : row.status.displayName)
+                            .foregroundStyle(row.status == .needsInput ? Color.orange : Color.secondary)
+                        if row.isEphemeral { Text("Unsaved") }
+                        Spacer(minLength: 4)
+                        if row.lastUpdated != .distantPast { Text(row.lastUpdated, style: .date).lineLimit(1) }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    if let workspaceLabel {
+                        Text(workspaceLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            if row.isMissingFile {
+                HStack {
+                    Button("Locate…") { windowState.locateMissingPin(row) }
+                    Button("Unpin") { windowState.togglePin(row) }
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+            }
+        }
+        .listRowBackground(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+        .contextMenu { rowActions(row) }
+    }
+
+    @ViewBuilder private func rowActions(_ row: LibraryConversationRow) -> some View {
+        Button(row.isPinned ? "Unpin" : "Pin") { windowState.togglePin(row) }
+        if !row.isMissingFile {
+            Button(row.hasActiveWorker ? "Rename…" : "Resume and Rename…") {
+                renameText = row.hasExplicitName ? row.title : ""
+                renameTarget = row
+            }
+            .disabled(!row.hasActiveWorker && row.sessionFile == nil)
+            if let target = windowState.libraryCoordinator(row), row.hasActiveWorker {
+                Button(target.keepLive ? "Allow Worker to Park" : "Keep Worker Live") { target.keepLive.toggle() }
+                Button("End Worker…") { endTarget = row }
+            }
+            if row.sessionFile != nil {
+                Button("Reveal in Finder") { windowState.revealLibraryFile(row) }
+                Button("Move to Trash…", role: .destructive) { trashTarget = row }
+                    .disabled(row.hasActiveWorker)
             }
         }
     }
 
-    private var filteredDrafts: [DraftConversation] {
-        let query = windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            return windowState.drafts
-        }
-        return windowState.drafts.filter {
-            $0.title.localizedCaseInsensitiveContains(query)
-                || $0.text.localizedCaseInsensitiveContains(query)
+    private func rename(_ row: LibraryConversationRow, to name: String) async {
+        if !row.hasActiveWorker { await windowState.activateLibraryRow(row) }
+        guard let target = windowState.libraryCoordinator(row), target.controls.workerPhase == .ready else { return }
+        do { try await target.renameSession(name) }
+        catch { windowState.libraryError = error.localizedDescription }
+    }
+
+    private func expansion(for section: LibrarySection) -> Binding<Bool> {
+        Binding {
+            !windowState.collapsedLibrarySections.contains(section.id)
+        } set: { expanded in
+            if expanded { windowState.collapsedLibrarySections.remove(section.id) }
+            else { windowState.collapsedLibrarySections.insert(section.id) }
         }
     }
 
-    private var groupingBinding: Binding<ConversationGroupingMode> {
-        Binding(
-            get: { windowState.preferences.groupingMode },
-            set: { windowState.setGroupingMode($0) }
-        )
+    private func presenting<T>(_ target: Binding<T?>) -> Binding<Bool> {
+        Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } })
+    }
+
+    private func cancelContentSearch() {
+        contentRequest = nil
+        contentResult = nil
+    }
+
+    private func contentSearchLabel(_ request: ContentRequest) -> String {
+        guard let contentResult else { return "Searching file contents…" }
+        if !contentResult.isComplete || contentResult.truncatedFiles > 0 || !request.historyComplete {
+            return "Partial content results"
+        }
+        return "Content search complete"
+    }
+
+    private struct ContentRequest {
+        let id = UUID()
+        let query: String
+        let rows: [LibraryConversationRow]
+        let historyComplete: Bool
     }
 }

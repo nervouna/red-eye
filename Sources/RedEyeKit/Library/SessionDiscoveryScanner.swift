@@ -66,6 +66,8 @@ public actor SessionDiscoveryScanner {
     public func discover(
         roots: [URL],
         pinnedReferences: [String] = [],
+        recentReferences: [String] = [],
+        knownPaths: Set<String> = [],
         batchSize: Int = SessionDiscoveryScanner.defaultBatchSize,
         maxHeaderBytes: Int = SessionDiscoveryScanner.defaultMaxHeaderBytes
     ) -> AsyncStream<DiscoveryBatchResult> {
@@ -73,10 +75,11 @@ public actor SessionDiscoveryScanner {
             scanner: self,
             roots: roots,
             pinnedReferences: pinnedReferences,
+            recentReferences: recentReferences,
             effectiveBatchSize: max(1, batchSize),
             effectiveMaxBytes: max(1024, maxHeaderBytes),
             alreadyDiscovered: discoveredIdentities,
-            alreadySeenPaths: discoveredCanonicalPaths
+            alreadySeenPaths: discoveredCanonicalPaths.union(knownPaths)
         )
 
         return AsyncStream {
@@ -101,6 +104,7 @@ public actor SessionDiscoveryScanner {
         private let scanner: SessionDiscoveryScanner
         private let roots: [URL]
         private let pinnedReferences: [String]
+        private let recentReferences: [String]
         private let pinnedPathSet: Set<String>
         private let effectiveBatchSize: Int
         private let effectiveMaxBytes: Int
@@ -118,6 +122,7 @@ public actor SessionDiscoveryScanner {
             scanner: SessionDiscoveryScanner,
             roots: [URL],
             pinnedReferences: [String],
+            recentReferences: [String],
             effectiveBatchSize: Int,
             effectiveMaxBytes: Int,
             alreadyDiscovered: Set<LibrarySessionIdentity>,
@@ -126,6 +131,7 @@ public actor SessionDiscoveryScanner {
             self.scanner = scanner
             self.roots = roots
             self.pinnedReferences = pinnedReferences
+            self.recentReferences = recentReferences
             self.pinnedPathSet = Set(
                 pinnedReferences.map {
                     LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: $0))
@@ -144,8 +150,9 @@ public actor SessionDiscoveryScanner {
 
             if candidates == nil {
                 let rootsToScan = roots
+                let references = pinnedReferences + recentReferences
                 let scanTask = Task.detached(priority: .utility) {
-                    SessionDiscoveryScanner.collectCandidates(roots: rootsToScan)
+                    SessionDiscoveryScanner.collectCandidates(roots: rootsToScan, references: references)
                 }
                 let outcome = await withTaskCancellationHandler {
                     await scanTask.value
@@ -172,7 +179,7 @@ public actor SessionDiscoveryScanner {
                 }
                 let candidate = candidates[candidateIndex]
                 candidateIndex += 1
-                if alreadyDiscovered.contains(candidate.identity) {
+                if alreadyDiscovered.contains(candidate.identity) || alreadySeenPaths.contains(candidate.canonicalFilePath) {
                     continue
                 }
 
@@ -321,7 +328,7 @@ public actor SessionDiscoveryScanner {
         let unreadableRoots: [URL]
     }
 
-    private static func collectCandidates(roots: [URL]) -> CandidateCollection {
+    private static func collectCandidates(roots: [URL], references: [String]) -> CandidateCollection {
         let fileManager = FileManager.default
         var candidates: [CandidateFile] = []
         var unreadableRoots: [URL] = []
@@ -333,6 +340,20 @@ public actor SessionDiscoveryScanner {
             if seenUnreadablePaths.insert(canonical).inserted {
                 unreadableRoots.append(url)
             }
+        }
+
+        let rootPaths = roots.map { LibrarySessionIdentity.canonicalPath(for: $0) }
+        for reference in references where reference.hasPrefix("/") {
+            if Task.isCancelled { break }
+            let url = URL(fileURLWithPath: reference)
+            let path = LibrarySessionIdentity.canonicalPath(for: url)
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  seenFilePaths.insert(path).inserted else { continue }
+            let root = rootPaths.first { path.hasPrefix($0 + "/") }
+                ?? URL(fileURLWithPath: path).deletingLastPathComponent().path
+            candidates.append(CandidateFile(fileURL: URL(fileURLWithPath: path),
+                                            identity: .saved(profileRoot: root, canonicalFilePath: path),
+                                            canonicalFilePath: path))
         }
 
         for root in roots {
@@ -395,7 +416,7 @@ public actor SessionDiscoveryScanner {
                 )
                 candidates.append(
                     CandidateFile(
-                        fileURL: fileURL,
+                        fileURL: URL(fileURLWithPath: canonicalFile),
                         identity: identity,
                         canonicalFilePath: canonicalFile
                     )
