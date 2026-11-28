@@ -161,14 +161,13 @@ public enum SessionReducer {
             return []
 
         case let .workerStarting(generation):
+            if generation != state.generation {
+                endWorkerActivity(state: &state, reason: "Worker replaced")
+            } else {
+                resetWorkerRequests(state: &state)
+            }
             state.generation = generation
             state.workerPhase = .starting
-            state.blockingDialogs.removeAll()
-            state.stopRunState = .idle
-            state.isReconcilingHistory = false
-            state.pendingReconciliationCommandId = nil
-            state.reconciliationStartedRevision = nil
-            state.needsDeferredReconciliation = false
             return []
 
         case let .workerReady(generation):
@@ -184,45 +183,14 @@ public enum SessionReducer {
         case let .workerClosed(generation):
             guard generation == state.generation else { return [] }
             state.workerPhase = .closed
-            state.blockingDialogs.removeAll()
-            state.stopRunState = .idle
-            state.directShellCommandId = nil
-            state.isReconcilingHistory = false
-            state.pendingReconciliationCommandId = nil
-            state.reconciliationStartedRevision = nil
-            state.needsDeferredReconciliation = false
+            endWorkerActivity(state: &state, reason: "Worker closed")
             return []
 
-        case let .workerUnexpectedExit(generation, reason):
+        case let .workerUnexpectedExit(generation, reason), let .workerFailed(generation, reason):
             guard generation == state.generation else { return [] }
             state.workerPhase = .failed(reason)
-            if case .sending = state.submission {
-                state.submission = .unknownOutcome(reason)
-            }
-            if state.runPhase != .idle {
-                state.runPhase = .interrupted(reason)
-            }
             state.lastError = reason
-            state.blockingDialogs.removeAll()
-            state.stopRunState = .idle
-            state.directShellCommandId = nil
-            state.isReconcilingHistory = false
-            state.pendingReconciliationCommandId = nil
-            state.reconciliationStartedRevision = nil
-            state.needsDeferredReconciliation = false
-            return []
-
-        case let .workerFailed(generation, error):
-            guard generation == state.generation else { return [] }
-            state.workerPhase = .failed(error)
-            state.lastError = error
-            state.blockingDialogs.removeAll()
-            state.stopRunState = .idle
-            state.directShellCommandId = nil
-            state.isReconcilingHistory = false
-            state.pendingReconciliationCommandId = nil
-            state.reconciliationStartedRevision = nil
-            state.needsDeferredReconciliation = false
+            endWorkerActivity(state: &state, reason: reason)
             return []
 
         case let .rpcEvent(generation, event):
@@ -244,7 +212,7 @@ public enum SessionReducer {
 
         case let .commandLost(generation, commandId, reason):
             guard generation == state.generation else { return [] }
-            if state.submission == .sending(commandId: commandId) {
+            if state.pendingSubmissionCommandIds.remove(commandId) != nil {
                 state.submission = .unknownOutcome(reason)
             }
             if state.directShellCommandId == commandId {
@@ -292,6 +260,37 @@ public enum SessionReducer {
         }
     }
 
+    private static func resetWorkerRequests(state: inout SessionState) {
+        state.blockingDialogs.removeAll()
+        state.stopRunState = .idle
+        state.isReconcilingHistory = false
+        state.pendingReconciliationCommandId = nil
+        state.reconciliationStartedRevision = nil
+        state.needsDeferredReconciliation = false
+    }
+
+    private static func endWorkerActivity(state: inout SessionState, reason: String) {
+        resetWorkerRequests(state: &state)
+        if !state.pendingSubmissionCommandIds.isEmpty {
+            state.pendingSubmissionCommandIds.removeAll()
+            state.submission = .unknownOutcome(reason)
+        }
+        switch state.runPhase {
+        case .working, .retrying, .compacting, .stopping:
+            state.runPhase = .interrupted(reason)
+        case .idle, .interrupted:
+            break
+        }
+        for (id, tool) in state.tools where tool.isActive {
+            state.tools[id]?.isActive = false
+        }
+        state.queue.recoveredQueueText.append(contentsOf: state.queue.steering)
+        state.queue.recoveredQueueText.append(contentsOf: state.queue.followUp)
+        state.queue.steering.removeAll()
+        state.queue.followUp.removeAll()
+        state.directShellCommandId = nil
+    }
+
     private static func handleSend(
         state: inout SessionState,
         command: PiRPCCommand,
@@ -306,6 +305,7 @@ public enum SessionReducer {
         guard state.workerPhase != .stopping && state.workerPhase != .closed else {
             return []
         }
+        state.pendingSubmissionCommandIds.insert(commandId)
         state.submission = .sending(commandId: commandId)
         return [.sendCommand(generation: state.generation, id: commandId, command: command)]
     }
@@ -594,6 +594,46 @@ public enum SessionReducer {
         }
     }
 
+    private static func handleSubmissionResponse(
+        state: inout SessionState,
+        command: PiRPCCommand,
+        commandId: String,
+        response: PiRPCResponse
+    ) -> [SessionEffect] {
+        guard state.pendingSubmissionCommandIds.remove(commandId) != nil else { return [] }
+        let isLatest = state.submission == .sending(commandId: commandId)
+        if !response.success {
+            if isLatest {
+                let fallback: String
+                if case .prompt = command {
+                    fallback = "Prompt rejected"
+                } else {
+                    fallback = "Queued input rejected"
+                }
+                state.submission = .rejected(response.error ?? fallback)
+            }
+            return []
+        }
+
+        let acceptance: PromptAcceptanceKind?
+        if case .prompt = command {
+            acceptance = (try? response.decodePromptDisposition()).map(PromptAcceptanceKind.init(disposition:))
+        } else {
+            acceptance = (try? response.decodeQueuedInputDisposition()).map(PromptAcceptanceKind.init(disposition:))
+        }
+        if isLatest {
+            if let acceptance {
+                state.submission = .accepted(acceptance)
+            } else {
+                state.submission = .unknownOutcome("Invalid submission receipt")
+            }
+        }
+        if acceptance == .handled {
+            return [.refreshSessionState(generation: state.generation)]
+        }
+        return []
+    }
+
     private static func handleCommandResponse(
         state: inout SessionState,
         command: PiRPCCommand,
@@ -601,29 +641,8 @@ public enum SessionReducer {
         response: PiRPCResponse
     ) -> [SessionEffect] {
         switch command {
-        case .prompt:
-            if response.success, let disposition = try? response.decodePromptDisposition() {
-                let acceptance = PromptAcceptanceKind(disposition: disposition)
-                state.submission = .accepted(acceptance)
-                if acceptance == .handled {
-                    return [.refreshSessionState(generation: state.generation)]
-                }
-            } else if !response.success {
-                state.submission = .rejected(response.error ?? "Prompt rejected")
-            }
-            return []
-
-        case .steer, .followUp:
-            if response.success, let disposition = try? response.decodeQueuedInputDisposition() {
-                let acceptance = PromptAcceptanceKind(disposition: disposition)
-                state.submission = .accepted(acceptance)
-                if acceptance == .handled {
-                    return [.refreshSessionState(generation: state.generation)]
-                }
-            } else if !response.success {
-                state.submission = .rejected(response.error ?? "Queued input rejected")
-            }
-            return []
+        case .prompt, .steer, .followUp:
+            return handleSubmissionResponse(state: &state, command: command, commandId: commandId, response: response)
 
         case .clearQueue:
             if response.success, let cleared = try? response.decodeClearQueue() {

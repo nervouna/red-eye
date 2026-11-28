@@ -78,6 +78,32 @@ struct SessionReconcilerTests {
         #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e4-active"), .entry("e6-leaf")])
     }
 
+    @Test("An authoritative nil leaf clears the active branch", arguments: [false, true])
+    func nilLeafClearsActiveBranch(wasIncremental: Bool) throws {
+        let entries = ["e1": makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Old branch")]
+        var state = SessionState(
+            entriesById: entries,
+            authoritativeRows: SessionReconciler.projectActiveBranch(entriesById: entries, leafId: "e1"),
+            lastAppendedEntryId: "e1",
+            activeLeafId: "e1"
+        )
+        let response = PiRPCResponse(
+            success: true,
+            data: .object(["entries": .array([]), "leafId": .null])
+        )
+        let result = try response.decodeEntries()
+
+        let applied = SessionReconciler.applyEntriesResult(
+            state: &state,
+            result: result,
+            wasIncremental: wasIncremental
+        )
+
+        #expect(applied)
+        #expect(state.activeLeafId == nil)
+        #expect(state.authoritativeRows.isEmpty)
+    }
+
     @Test("Incremental since uses lastAppendedEntryId and replaces streaming overlay with zero duplicates")
     func incrementalSinceReplacesStreamingOverlay() throws {
         let gen = WorkerGeneration(rawValue: 1)

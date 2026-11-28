@@ -158,6 +158,74 @@ struct SessionReducerTests {
         #expect(state.sidebarStatus == .interrupted)
     }
 
+    @Test("An older handled receipt leaves the newer submission pending", arguments: [
+        SessionAction.submit(message: "first", commandId: "cmd1"),
+        .steer(message: "first", commandId: "cmd1"),
+        .followUp(message: "first", commandId: "cmd1")
+    ])
+    func olderSubmissionReceipt(first: SessionAction) {
+        var state = SessionState(workerPhase: .ready)
+        let generation = state.generation
+        let sent = SessionReducer.reduce(state: &state, action: first)
+        guard case let .sendCommand(_, _, command)? = sent.first else {
+            Issue.record("Expected the first submission to send a command")
+            return
+        }
+        _ = SessionReducer.reduce(state: &state, action: .followUp(message: "second", commandId: "cmd2"))
+
+        let effects = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(
+                generation: generation,
+                command: command,
+                commandId: "cmd1",
+                response: PiRPCResponse(success: true, data: .object(["disposition": .string("handled")]))
+            )
+        )
+        #expect(effects == [.refreshSessionState(generation: generation)])
+        #expect(state.submission == .sending(commandId: "cmd2"))
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandLost(generation: generation, commandId: "cmd1", reason: "Already resolved")
+        )
+        #expect(state.submission == .sending(commandId: "cmd2"))
+
+        let lostEffects = SessionReducer.reduce(
+            state: &state,
+            action: .commandLost(generation: generation, commandId: "cmd2", reason: "Lost reply")
+        )
+        #expect(state.submission == .unknownOutcome("Lost reply"))
+        #expect(lostEffects.isEmpty)
+    }
+
+    @Test("A lost older submission remains visible after the newer receipt")
+    func olderSubmissionLoss() {
+        var state = SessionState(workerPhase: .ready)
+        let generation = state.generation
+        _ = SessionReducer.reduce(state: &state, action: .followUp(message: "first", commandId: "cmd1"))
+        _ = SessionReducer.reduce(state: &state, action: .steer(message: "second", commandId: "cmd2"))
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandLost(generation: generation, commandId: "cmd1", reason: "Lost reply")
+        )
+        #expect(state.submission == .unknownOutcome("Lost reply"))
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(
+                generation: generation,
+                command: .steer(message: "second", images: nil),
+                commandId: "cmd2",
+                response: PiRPCResponse(success: true, data: .object(["disposition": .string("queued")]))
+            )
+        )
+        #expect(state.submission == .unknownOutcome("Lost reply"))
+        _ = SessionReducer.reduce(state: &state, action: .dismissError)
+        #expect(state.sidebarStatus == .ready)
+    }
+
     @Test("Sidebar status precedence covers all six states")
     func sidebarStatusPrecedence() {
         var state = SessionState(handle: SessionHandle())
@@ -496,6 +564,51 @@ struct SessionReducerTests {
         #expect(state.blockingDialogs.isEmpty)
         #expect(state.sidebarStatus == .interrupted)
         #expect(effects.isEmpty)
+    }
+
+    @Test("Ending or replacing a worker recovers its queue and ends live work", arguments: [
+        SessionAction.workerUnexpectedExit(generation: .initial, reason: "Lost worker"),
+        .workerClosed(generation: .initial),
+        .workerFailed(generation: .initial, error: "Worker failed"),
+        .workerStarting(generation: WorkerGeneration(rawValue: 2))
+    ])
+    func workerEndsLiveWork(action: SessionAction) {
+        let nextGeneration = WorkerGeneration(rawValue: 2)
+        var state = SessionState(
+            workerPhase: .ready,
+            runPhase: .working,
+            queue: QueueState(steering: ["steer"], followUp: ["follow up", "follow up"], recoveredQueueText: ["prior"]),
+            directShellCommandId: "sh-1"
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: state.generation,
+                event: .toolExecutionStart(
+                    toolCallId: "tc-1",
+                    toolName: "read",
+                    args: .object(["path": .string("README.md")]),
+                    parentToolCallId: nil
+                )
+            )
+        )
+
+        let effects = SessionReducer.reduce(state: &state, action: action)
+        #expect(effects.isEmpty)
+        #expect(state.tools["tc-1"]?.isActive == false)
+        #expect(state.queue.steering.isEmpty)
+        #expect(state.queue.followUp.isEmpty)
+        #expect(state.queue.recoveredQueueText == ["prior", "steer", "follow up", "follow up"])
+        #expect(state.directShellCommandId == nil)
+
+        if state.generation != nextGeneration {
+            _ = SessionReducer.reduce(state: &state, action: .workerStarting(generation: nextGeneration))
+        }
+        _ = SessionReducer.reduce(state: &state, action: .workerReady(generation: nextGeneration))
+        _ = SessionReducer.reduce(state: &state, action: .dismissError)
+
+        #expect(state.queue.recoveredQueueText == ["prior", "steer", "follow up", "follow up"])
+        #expect(state.sidebarStatus == .ready)
     }
 
     @Test("Queue update replaces lists and direct shell correlates by commandId")

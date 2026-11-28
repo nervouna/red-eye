@@ -106,9 +106,7 @@ public enum SessionReconciler {
             }
         }
 
-        if let leafId = result.leafId {
-            state.activeLeafId = leafId
-        }
+        state.activeLeafId = result.leafId
 
         if let leafId = state.activeLeafId, state.entriesById[leafId] == nil {
             return false

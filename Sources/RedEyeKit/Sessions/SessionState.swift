@@ -190,6 +190,7 @@ public struct SessionState: Equatable, Sendable {
     public var workerPhase: WorkerPhase
     public var runPhase: RunPhase
     public var submission: SubmissionState
+    var pendingSubmissionCommandIds: Set<String> = []
     public var queue: QueueState
     public var tools: [String: ToolCallItem]
 
@@ -277,6 +278,9 @@ public struct SessionState: Equatable, Sendable {
         self.workerPhase = workerPhase
         self.runPhase = runPhase
         self.submission = submission
+        if case let .sending(commandId) = submission {
+            pendingSubmissionCommandIds.insert(commandId)
+        }
         self.queue = queue
         self.tools = tools
         self.blockingDialogs = blockingDialogs
@@ -351,7 +355,7 @@ public struct SessionState: Equatable, Sendable {
         case .idle, .interrupted:
             break
         }
-        if case .sending = submission {
+        if !pendingSubmissionCommandIds.isEmpty {
             return true
         }
         if !queue.steering.isEmpty || !queue.followUp.isEmpty {
