@@ -194,7 +194,62 @@ struct WorkspaceInspectorTests {
         }
     }
 
+    @Test("Subprocess runner drains large stdout and stderr concurrently without deadlocking")
+    func subprocessLargeStdoutAndStderr() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let scriptURL = dir.appending(path: "large-output")
+        let script = """
+        #!/bin/sh
+        python3 -c 'import sys; sys.stdout.write("O" * 163840); sys.stdout.flush(); sys.stderr.write("E" * 163840); sys.stderr.flush()'
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let runner = SystemPullRequestCommandRunner(searchPaths: [dir.path])
+        let output = try await runner.run(
+            executableName: "large-output",
+            arguments: [],
+            workingDirectory: dir.path
+        )
+
+        #expect(output.exitCode == 0)
+        #expect(output.stdout.utf8.count == 163_840)
+        #expect(output.stderr.utf8.count == 163_840)
+    }
+
     // MARK: - PullRequestService
+
+    @Test("PullRequestService passes --repo explicitly for github.com and enterprise hosts")
+    func pullRequestServicePassesRepoFlag() async throws {
+        let repoPath = "/tmp/fake-repo"
+        let context = WorkspaceLookupContext(sessionHandle: SessionHandle(), directoryPath: repoPath)
+
+        let githubRemote = SafeRemoteURL(remote: "https://user:secret@github.com/nervouna/red-eye.git")!
+        let githubRunner = MockPRRunner(responses: [.success(CommandOutput(exitCode: 0, stdout: "[]"))])
+        let githubService = PullRequestService(commandRunner: githubRunner)
+        _ = try await githubService.lookupPullRequests(
+            context: context,
+            canonicalRepoPath: repoPath,
+            remoteURL: githubRemote,
+            branch: .branch("main")
+        )
+        let githubArgs = await githubRunner.recordedArguments.first ?? []
+        #expect(githubArgs.prefix(4) == ["pr", "list", "--repo", "nervouna/red-eye"])
+
+        let enterpriseRemote = SafeRemoteURL(remote: "git@github.enterprise.com:acme/widget.git")!
+        let enterpriseRunner = MockPRRunner(responses: [.success(CommandOutput(exitCode: 0, stdout: "[]"))])
+        let enterpriseService = PullRequestService(commandRunner: enterpriseRunner)
+        _ = try await enterpriseService.lookupPullRequests(
+            context: context,
+            canonicalRepoPath: repoPath,
+            remoteURL: enterpriseRemote,
+            branch: .branch("feature/test")
+        )
+        let enterpriseArgs = await enterpriseRunner.recordedArguments.first ?? []
+        #expect(enterpriseArgs.prefix(4) == ["pr", "list", "--repo", "github.enterprise.com/acme/widget"])
+    }
 
     @Test("PullRequestService handles loaded, noMatch, and error states via mock runner")
     func pullRequestServiceStates() async throws {
@@ -361,6 +416,7 @@ struct WorkspaceInspectorTests {
 private actor MockPRRunner: PullRequestCommandRunning {
     private var responses: [Result<CommandOutput, Error>]
     private(set) var invocationCount = 0
+    private(set) var recordedArguments: [[String]] = []
 
     init(responses: [Result<CommandOutput, Error>]) {
         self.responses = responses
@@ -368,6 +424,7 @@ private actor MockPRRunner: PullRequestCommandRunning {
 
     func run(executableName: String, arguments: [String], workingDirectory: String) async throws -> CommandOutput {
         invocationCount += 1
+        recordedArguments.append(arguments)
         guard !responses.isEmpty else {
             return CommandOutput(exitCode: 0, stdout: "[]")
         }

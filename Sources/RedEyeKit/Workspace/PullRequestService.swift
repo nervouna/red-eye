@@ -222,6 +222,7 @@ public actor PullRequestService {
             return PullRequestLookupResponse(context: context, state: cached)
         }
 
+        let repoSpecifier = Self.repoSpecifier(for: remoteURL)
         let output: CommandOutput
         do {
             output = try await commandRunner.run(
@@ -229,6 +230,8 @@ public actor PullRequestService {
                 arguments: [
                     "pr",
                     "list",
+                    "--repo",
+                    repoSpecifier,
                     "--head",
                     branchName,
                     "--state",
@@ -308,6 +311,13 @@ public actor PullRequestService {
         let loadedState = PullRequestLookupState.loaded(result)
         cache[cacheKey] = loadedState
         return PullRequestLookupResponse(context: context, state: loadedState)
+    }
+
+    private static func repoSpecifier(for remoteURL: SafeRemoteURL) -> String {
+        if remoteURL.host == "github.com" {
+            return remoteURL.repositoryPath
+        }
+        return remoteURL.displayHostAndRepo
     }
 
     private func classifyCLIError(_ stderr: String) -> PullRequestLookupState {

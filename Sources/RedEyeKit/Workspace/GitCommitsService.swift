@@ -321,6 +321,37 @@ enum CancellableSubprocess {
         }
     }
 
+    private final class OutputBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var exitCode: Int32 = 0
+        private var stdoutData = Data()
+        private var stderrData = Data()
+
+        func setExitCode(_ code: Int32) {
+            lock.lock()
+            exitCode = code
+            lock.unlock()
+        }
+
+        func setStdout(_ data: Data) {
+            lock.lock()
+            stdoutData = data
+            lock.unlock()
+        }
+
+        func setStderr(_ data: Data) {
+            lock.lock()
+            stderrData = data
+            lock.unlock()
+        }
+
+        func snapshot() -> (exitCode: Int32, stdoutData: Data, stderrData: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (exitCode, stdoutData, stderrData)
+        }
+    }
+
     static func run(
         executableURL: URL,
         arguments: [String],
@@ -352,45 +383,82 @@ enum CancellableSubprocess {
                 process.standardError = stderrPipe
 
                 guard controller.attach(process) else {
+                    closePipes(stdoutPipe, stderrPipe)
                     continuation.resume(throwing: CancellationError())
                     return
                 }
 
+                let group = DispatchGroup()
+                let outputBox = OutputBox()
+
+                group.enter()
                 process.terminationHandler = { terminated in
-                    let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                    let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-
-                    if controller.wasCancelled || Task.isCancelled {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-
-                    let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-                    let stderr = String(data: stderrData, encoding: .utf8) ?? ""
-                    continuation.resume(
-                        returning: SubprocessOutput(
-                            exitCode: terminated.terminationStatus,
-                            stdout: stdout,
-                            stderr: stderr
-                        )
-                    )
+                    outputBox.setExitCode(terminated.terminationStatus)
+                    group.leave()
                 }
 
                 do {
                     try process.run()
-                    if controller.wasCancelled && process.isRunning {
-                        process.terminate()
-                    }
                 } catch {
+                    group.leave()
+                    closePipes(stdoutPipe, stderrPipe)
                     if controller.wasCancelled || Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                     } else {
                         continuation.resume(throwing: error)
                     }
+                    return
+                }
+
+                let readQueue = DispatchQueue.global(qos: .userInitiated)
+
+                group.enter()
+                readQueue.async {
+                    let data = (try? stdoutPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    try? stdoutPipe.fileHandleForReading.close()
+                    outputBox.setStdout(data)
+                    group.leave()
+                }
+
+                group.enter()
+                readQueue.async {
+                    let data = (try? stderrPipe.fileHandleForReading.readToEnd()) ?? Data()
+                    try? stderrPipe.fileHandleForReading.close()
+                    outputBox.setStderr(data)
+                    group.leave()
+                }
+
+                if controller.wasCancelled && process.isRunning {
+                    process.terminate()
+                }
+
+                group.notify(queue: readQueue) {
+                    if controller.wasCancelled || Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    let result = outputBox.snapshot()
+                    let stdout = String(data: result.stdoutData, encoding: .utf8) ?? ""
+                    let stderr = String(data: result.stderrData, encoding: .utf8) ?? ""
+                    continuation.resume(
+                        returning: SubprocessOutput(
+                            exitCode: result.exitCode,
+                            stdout: stdout,
+                            stderr: stderr
+                        )
+                    )
                 }
             }
         } onCancel: {
             controller.cancel()
         }
+    }
+
+    private static func closePipes(_ stdoutPipe: Pipe, _ stderrPipe: Pipe) {
+        try? stdoutPipe.fileHandleForReading.close()
+        try? stdoutPipe.fileHandleForWriting.close()
+        try? stderrPipe.fileHandleForReading.close()
+        try? stderrPipe.fileHandleForWriting.close()
     }
 }
