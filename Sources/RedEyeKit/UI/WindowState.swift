@@ -78,7 +78,12 @@ public final class WindowState {
                 librarySelectionRevision += 1
                 composerPicker = nil
                 composerError = nil
+                inspector.select(inspectorContext)
+                presentation = nil
+                handoff = nil
                 terminalHandoff = nil
+                transcriptNavigation = nil
+                transcriptSelection = nil
                 concurrentSubmission = nil
                 composerRenamePresented = false
                 explicitPiSlash = nil
@@ -103,14 +108,35 @@ public final class WindowState {
     var pendingOpen: LibrarySessionIdentity?
     var librarySelectionRevision = 0
     var libraryError: String?
+    var missingWorkspaceFile: URL?
     var contextFocusRequest = 0
+    let application: RedEyeApplicationState?
+    @ObservationIgnored lazy var inspector = WindowInspector(currentContext: { [weak self] in self?.inspectorContext })
+    var explicitlyOpenedWorkspace: SessionHandle?
+    var inspectorScrollTarget: InspectorSection?
+    var inspectorScrollRevision = 0
+    var presentation: WindowPresentation?
+    var handoff: TerminalHandoff?
     var terminalHandoff: String?
+    var settingsRequest = 0
+    var shortcutsRequest = 0
+    var temporaryDrafts: Set<SessionHandle> = []
+    var showThinking = true
+    var toolExpansion = ToolExpansion()
+    var transcriptNavigation: TranscriptNavigation?
+    var transcriptSelection: TimelineRowIdentity?
+    var contentSearchRequest = 0
+    var findRequest = 0
+    var insertPathRequest = 0
+    var requestFocusRevision = 0
+    var libraryTarget: LibrarySessionIdentity?
     var composerPicker: ComposerPicker?
     var composerError: String?
     var concurrentSubmission: ConcurrentSubmission?
     var composerRenamePresented = false
     var explicitPiSlash: String?
     @ObservationIgnored var transcriptAnchors: [SessionHandle: CGFloat] = [:]
+    @ObservationIgnored var contextRefreshTask: (key: ContextRefreshKey, task: Task<Void, Error>)?
 
     public init(
         draftText: String = "",
@@ -118,12 +144,18 @@ public final class WindowState {
         preferencesStore: PreferencesStore? = PreferencesStore(),
         windowWidth: Double = 1280,
         sessionRegistry: SessionRegistry = .shared,
-        libraryEnvironment: [String: String] = ProcessInfo.processInfo.environment
+        libraryEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        application: RedEyeApplicationState? = nil
     ) {
+        self.application = application
         self.libraryEnvironment = libraryEnvironment
         self.preferencesStore = preferencesStore
         self.sessionRegistry = sessionRegistry
-        let loadedPreferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
+        var loadedPreferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
+        if let application {
+            loadedPreferences.customPiExecutablePath = application.executablePath
+            loadedPreferences.extraSessionRoots = application.historyRoots
+        }
         self.preferences = loadedPreferences
         self.windowWidth = windowWidth
         self.lastExplicitlyShownPanel = nil
@@ -218,6 +250,7 @@ public final class WindowState {
             let coordinator = session
             coordinator.chooseWorkspace(newValue.map { URL(fileURLWithPath: $0, isDirectory: true) })
             let path = coordinator.controls.workingDirectory?.path
+            inspector.select(inspectorContext)
             updateActiveDraft { draft in
                 draft.workspacePath = path
                 draft.updatedAt = Date()
@@ -310,6 +343,11 @@ public final class WindowState {
         addConversation()
     }
 
+    func newTemporaryConversation() {
+        addConversation()
+        temporaryDrafts.insert(activeDraftHandle)
+    }
+
     private func addConversation() {
         let draft = DraftConversation()
         drafts.append(draft)
@@ -338,6 +376,7 @@ public final class WindowState {
         panel.showsHiddenFiles = true
         guard panel.runModal() == .OK, let executable = panel.url else { return }
         preferences.customPiExecutablePath = executable.path
+        application?.executablePath = executable.path
         persistPreferences()
         sessionRegistry.chooseExecutable(executable)
     }
@@ -355,7 +394,9 @@ public final class WindowState {
     }
 
     public func chooseWorkspace() {
-        if let directory = pickWorkspace() { selectedWorkspacePath = directory.path }
+        guard canChooseWorkspace, let directory = pickWorkspace() else { return }
+        explicitlyOpenedWorkspace = activeDraftHandle
+        selectedWorkspacePath = directory.path
     }
 
     private func pickWorkspace() -> URL? {
@@ -396,15 +437,17 @@ public final class WindowState {
     }
 
     nonisolated static func recordedWorkspace(for sessionFile: URL) -> URL? {
+        guard let cwd = sessionHeader(for: sessionFile)?["cwd"]?.stringValue, cwd.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: cwd, isDirectory: true)
+    }
+
+    nonisolated static func sessionHeader(for sessionFile: URL) -> JSONValue? {
         guard let handle = try? FileHandle(forReadingFrom: sessionFile) else { return nil }
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: 16_384), let end = bytes.firstIndex(of: 10),
               let header = try? JSONDecoder().decode(JSONValue.self, from: bytes.prefix(upTo: end)),
-              header["type"]?.stringValue == "session", let cwd = header["cwd"]?.stringValue,
-              cwd.hasPrefix("/") else { return nil }
-        let directory = URL(fileURLWithPath: cwd, isDirectory: true)
-        guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-        return directory
+              header["type"]?.stringValue == "session" else { return nil }
+        return header
     }
 
     public func copyLastReply() async {
@@ -452,6 +495,7 @@ public final class WindowState {
 
     public func findInConversation() {
         isTranscriptSearchPresented = true
+        findRequest += 1
     }
 
     public func searchConversations() {
@@ -477,7 +521,12 @@ public final class WindowState {
 
     func persistPreferences() {
         guard let preferencesStore else { return }
-        try? preferencesStore.save(preferences)
+        var snapshot = preferences
+        if let application {
+            snapshot.customPiExecutablePath = application.executablePath
+            snapshot.extraSessionRoots = application.historyRoots
+        }
+        try? preferencesStore.save(snapshot)
     }
 }
 

@@ -3,18 +3,22 @@ import SwiftUI
 struct ExtensionDialogCardView: View {
     let dialog: PendingExtensionDialog
     let remaining: Int
+    let focusRequest: Int
     let answer: (ExtensionUIResponse) -> Void
     let cancel: () -> Void
     @State private var text: String
+    @FocusState private var focused: Bool
 
     init(
         dialog: PendingExtensionDialog,
         remaining: Int,
+        focusRequest: Int = 0,
         answer: @escaping (ExtensionUIResponse) -> Void,
         cancel: @escaping () -> Void
     ) {
         self.dialog = dialog
         self.remaining = remaining
+        self.focusRequest = focusRequest
         self.answer = answer
         self.cancel = cancel
         if case let .editor(_, _, prefill) = dialog.request {
@@ -38,11 +42,14 @@ struct ExtensionDialogCardView: View {
                 }
             }
             requestContent
-            Button("Cancel", action: cancel)
+            Button("Cancel") { cancel() }
         }
         .padding(10)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .focusable()
+        .focused($focused)
         .focusSection()
+        .onChange(of: focusRequest) { focused = true }
         .onExitCommand(perform: cancel)
     }
 

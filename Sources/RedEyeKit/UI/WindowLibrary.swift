@@ -155,6 +155,12 @@ extension WindowState {
             libraryError = "The recorded workspace for \(row.title) could not be read."
             return
         }
+        guard workspaceDirectoryExists(directory) else {
+            missingWorkspaceFile = file
+            libraryError = "The recorded workspace for \(row.title) is missing: \(directory.path)"
+            return
+        }
+        missingWorkspaceFile = nil
         let coordinator = sessionRegistry.coordinator(forSessionFile: file) ?? sessionRegistry.coordinator(
             for: SessionHandle(), workingDirectory: directory,
             executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
@@ -216,6 +222,7 @@ extension WindowState {
         let path = LibrarySessionIdentity.canonicalPath(for: folder)
         guard !preferences.extraSessionRoots.contains(path) else { return }
         preferences.extraSessionRoots.append(path)
+        application?.historyRoots = preferences.extraSessionRoots
         persistPreferences()
         refreshLibrary()
     }

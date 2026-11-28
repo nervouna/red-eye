@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ComposerPicker: String, Identifiable {
-    case model, thinking, fork
+    case model, thinking
     var id: String { rawValue }
 }
 
@@ -29,19 +29,18 @@ extension WindowState {
         composerError = nil
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first
-        if let chosen = explicitPiSlash, let token, token == chosen, !requiresTerminal(chosen),
-           palette.entries.contains(where: { $0.slashName == chosen && $0.nativeAction == nil && $0.handoffAction == nil }) {
+        if let chosen = explicitPiSlash, let token, token == chosen, !requiresTerminal(chosen) {
             sendComposer(steering: steering, prompt: trimmed)
             return
         }
         explicitPiSlash = nil
         switch palette.resolveSubmission(input: draftText) {
         case let .nativeAction(action, arguments):
-            runNativeSlash(action, arguments: arguments)
+            runNativeSlash(action, arguments: arguments, consumeDraft: true)
         case let .terminalHandoff(action, _):
-            showTerminalHandoff(action.rawValue)
-        case let .unsupportedTUIOnly(command):
-            showTerminalHandoff(command)
+            presentHandoff(action.operation)
+        case .unsupportedTUIOnly:
+            presentHandoff(.open)
         case let .sendPromptToPi(_, rawInput):
             sendComposer(steering: steering, prompt: rawInput)
         case .notASlashCommand:
@@ -49,14 +48,18 @@ extension WindowState {
         }
     }
 
-    func selectSlashEntry(_ entry: SlashCommandEntry) {
+    func selectSlashEntry(_ entry: SlashCommandEntry, replacingDraft: Bool = true) {
         if let action = entry.nativeAction {
-            runNativeSlash(action, arguments: nil)
+            runNativeSlash(action, arguments: nil, consumeDraft: replacingDraft)
         } else if let handoff = entry.handoffAction {
-            showTerminalHandoff(handoff.rawValue)
+            presentHandoff(handoff.operation)
         } else if requiresTerminal(entry.slashName) {
-            showTerminalHandoff(entry.name)
+            presentHandoff(.open)
         } else {
+            guard replacingDraft || draftText.isEmpty else {
+                composerError = "Send or clear the current draft before inserting \(entry.slashName)."
+                return
+            }
             explicitPiSlash = entry.slashName
             draftText = entry.slashName + " "
             focusComposer()
@@ -66,11 +69,6 @@ extension WindowState {
     private func requiresTerminal(_ slashName: String) -> Bool {
         let name = String(slashName.dropFirst()).lowercased()
         return TerminalHandoffAction(rawValue: name) != nil || SlashCommandPalette.excludedTUIOnlyCommands.contains(name)
-            || NativeSlashAction(rawValue: name)?.terminalFallback == true
-    }
-
-    private func showTerminalHandoff(_ command: String) {
-        terminalHandoff = "Run /\(command) in Pi in Terminal. Red Eye did not send it. End the Red Eye worker before opening the same saved conversation in Terminal."
     }
 
     private func sendComposer(steering: Bool, prompt: String? = nil) {
@@ -82,14 +80,20 @@ extension WindowState {
                                                         conflicts: conflicts)
             return
         }
-        session.submitComposerDraft(steering: steering, text: prompt)
+        launchComposer(steering: steering, prompt: prompt)
     }
 
     func confirmConcurrentSubmission(_ pending: ConcurrentSubmission) {
         concurrentSubmission = nil
         guard activeDraftHandle == pending.handle, session.librarySummary.directory == pending.directory,
               draftText == pending.draft, session.attachments == pending.attachments else { return }
-        session.submitComposerDraft(steering: pending.steering, text: pending.prompt)
+        launchComposer(steering: pending.steering, prompt: pending.prompt)
+    }
+
+    private func launchComposer(steering: Bool, prompt: String?) {
+        LaunchIntent.$temporary.withValue(temporaryDrafts.contains(activeDraftHandle)) {
+            session.submitComposerDraft(steering: steering, text: prompt)
+        }
     }
 
     func showSessionInfo(atContext: Bool = false) {
@@ -97,7 +101,7 @@ extension WindowState {
         if atContext { contextFocusRequest += 1 }
     }
 
-    private func runNativeSlash(_ action: NativeSlashAction, arguments: String?) {
+    private func runNativeSlash(_ action: NativeSlashAction, arguments: String?, consumeDraft: Bool) {
         let target = session
         let original = target.draftText
         switch action {
@@ -112,7 +116,8 @@ extension WindowState {
         case .thinking:
             composerPicker = .thinking
         case .fork:
-            composerPicker = .fork
+            if canModifyBinding { presentation = .fork }
+            else { composerError = "Start or resume an idle conversation before forking." }
         case .name:
             if let arguments {
                 Task { await runComposerAction(on: target) { try await target.renameSession(arguments) } }
@@ -122,28 +127,29 @@ extension WindowState {
         case .copy:
             Task { await copyLastReply() }
         case .compact:
-            Task { await runComposerAction(on: target) { _ = try await target.compact(instructions: arguments) } }
+            if let arguments { runSessionAction { _ = try await $0.compact(instructions: arguments) } }
+            else if canModifyBinding { presentation = .compact }
         case .clone:
             Task { await runComposerAction(on: target) { try await target.cloneCurrentBranch() } }
         case .export:
-            Task {
-                await runComposerAction(on: target) {
-                    let result = try await target.exportHTML()
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: result.path)])
-                }
-            }
-        case .tree, .scopedModels, .settings, .changelog:
-            showTerminalHandoff(action.rawValue)
-            return
+            if canInspectPi { Task { await exportHTML() } }
+        case .tree:
+            browseTree()
+        case .scopedModels:
+            showSettings(.defaults)
+        case .settings:
+            showSettings(.general)
+        case .changelog:
+            Task { await showReleaseNotes() }
         case .hotkeys:
-            composerError = "Return sends • Shift-Return inserts a newline • Command-N creates a conversation • Command-Shift-F opens library search."
+            shortcutsRequest += 1
         case .debug:
-            composerError = "Worker: \(target.librarySummary.status.displayName). Context: \(target.contextUsage.accessibleLabel)."
+            presentation = .diagnostics
         case .quit:
-            RedEyeCommands.requestQuit(from: self)
+            RedEyeCommands.requestQuit()
             return
         }
-        if target.draftText == original { target.draftText = "" }
+        if consumeDraft, target.draftText == original { target.draftText = "" }
     }
 
     func runComposerAction(on target: SessionCoordinator, action: () async throws -> Void) async {

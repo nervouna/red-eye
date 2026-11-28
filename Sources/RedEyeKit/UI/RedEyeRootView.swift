@@ -2,6 +2,9 @@ import SwiftUI
 
 public struct RedEyeRootView: View {
     @State private var windowState: WindowState
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     public init(draftText: String = "", preferencesStore: PreferencesStore? = PreferencesStore()) {
         _windowState = State(initialValue: WindowState(draftText: draftText, preferencesStore: preferencesStore))
@@ -79,6 +82,21 @@ public struct RedEyeRootView: View {
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
         .navigationTitle(windowState.selectedConversationTitle)
+        .onChange(of: appearsActive, initial: true) {
+            if appearsActive { windowState.application?.keyWindow = windowState }
+        }
+        .onDisappear { windowState.inspector.cancel() }
+        .onChange(of: windowState.application?.historyRoots) { _, roots in
+            guard let roots else { return }
+            windowState.preferences.extraSessionRoots = roots
+            windowState.refreshLibrary()
+        }
+        .onChange(of: windowState.settingsRequest) { openSettings() }
+        .onChange(of: windowState.shortcutsRequest) { openWindow(id: RedEyeCommands.shortcutsWindowID) }
+        .sheet(item: $windowState.presentation) { presentation in
+            WindowSheet(window: windowState, presentation: presentation, session: windowState.session)
+                .id(presentation)
+        }
         .task(id: LibraryDiscoveryTask(visible: windowState.canDiscoverLibrary, revision: windowState.libraryScanRevision)) {
             await windowState.discoverLibrary()
         }

@@ -24,7 +24,16 @@ public enum PiCLIOperation: Sendable, Equatable {
 }
 
 public enum TerminalHandoffOperation: Sendable, Equatable, Hashable {
+    case open
     case login
+    case logout
+    case configuration
+    case packages
+    case install(source: String)
+    case remove(source: String)
+    case update
+    case forkWorkspace(source: URL)
+    case help
     case importSession
     case share
     case bug
@@ -37,8 +46,12 @@ public enum TerminalHandoffOperation: Sendable, Equatable, Hashable {
 
     public var slashCommand: String? {
         switch self {
+        case .open, .configuration, .packages, .install, .remove, .update, .forkWorkspace, .help:
+            return nil
         case .login:
             return "/login"
+        case .logout:
+            return "/logout"
         case .importSession:
             return "/import"
         case .share:
@@ -62,9 +75,9 @@ public enum TerminalHandoffOperation: Sendable, Equatable, Hashable {
 
     public var canMutateSessionFile: Bool {
         switch self {
-        case .tree, .importSession, .reload, .oversizedHistory:
+        case .open, .tree, .importSession, .reload, .oversizedHistory:
             return true
-        case .login, .share, .bug, .mcpManager, .llamaManager, .trust:
+        default:
             return false
         }
     }
@@ -210,8 +223,17 @@ public struct PiCLIHandoffService: Sendable {
         executablePath: String = "pi"
     ) -> TerminalHandoffPlan {
         var arguments: [String] = []
-        if let sessionFile {
-            arguments.append(contentsOf: ["--session", sessionFile.path])
+        switch operation {
+        case .configuration: arguments = ["config"]
+        case .packages: arguments = ["list"]
+        case let .install(source): arguments = ["install", source]
+        case let .remove(source): arguments = ["remove", source]
+        case .update: arguments = ["update"]
+        case let .forkWorkspace(source): arguments = ["--fork", source.path]
+        case .help: arguments = ["--help"]
+        default:
+            if let sessionFile { arguments = ["--session", sessionFile.path] }
+            else { arguments = ["--no-session"] }
         }
 
         var warnings: [String] = []
@@ -232,7 +254,9 @@ public struct PiCLIHandoffService: Sendable {
             } else {
                 warnings.append("History exceeds GUI export/display limits; continuing in Terminal.")
             }
-        case .login, .importSession, .tree, .mcpManager, .llamaManager, .reload:
+        case .install:
+            warnings.append("Installing a package can load executable code. Run this command only for a source you trust.")
+        default:
             break
         }
 

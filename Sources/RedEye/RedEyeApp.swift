@@ -1,15 +1,56 @@
+import AppKit
 import RedEyeKit
 import SwiftUI
 
 @main
 struct RedEyeApp: App {
+    @NSApplicationDelegateAdaptor(RedEyeAppDelegate.self) private var delegate
+    private let application = RedEyeApplicationState.shared
+
     var body: some Scene {
         WindowGroup(id: RedEyeCommands.mainWindowID) {
-            RedEyeRootView()
+            RedEyeRootView(windowState: WindowState(sessionRegistry: application.registry, application: application))
+                .modifier(RedEyeAppearanceModifier())
         }
         .defaultSize(width: 1280, height: 800)
-        .commands {
-            RedEyeCommands()
+        .commands { RedEyeCommands() }
+
+        Settings {
+            SettingsView(application: application)
         }
+
+        Window("Keyboard Shortcuts", id: RedEyeCommands.shortcutsWindowID) {
+            KeyboardShortcutsView().modifier(RedEyeAppearanceModifier())
+        }
+        .defaultSize(width: 650, height: 490)
+        .commandsRemoved()
+    }
+}
+
+@MainActor
+private final class RedEyeAppDelegate: NSObject, NSApplicationDelegate {
+    private var terminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminating else { return .terminateLater }
+        let registry = RedEyeApplicationState.shared.registry
+        let summary = registry.quitConfirmationSummary()
+        terminating = true
+        if summary.activeRuns > 0 || summary.unsentDrafts > 0 {
+            let alert = NSAlert()
+            alert.messageText = "Quit Red Eye?"
+            alert.informativeText = "Active conversations: \(summary.activeRuns). Unsent drafts: \(summary.unsentDrafts). Quitting stops Pi workers and discards unsent drafts."
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+            alert.addButton(withTitle: "Quit").keyEquivalent = ""
+            guard alert.runModal() == .alertSecondButtonReturn else {
+                terminating = false
+                return .terminateCancel
+            }
+        }
+        Task {
+            await registry.shutdownAllWorkers()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 }
