@@ -99,9 +99,12 @@ public struct RedEyeRootView: View {
             }
 
             ToolbarItem(placement: .principal) {
-                Text(windowState.selectedConversationTitle)
-                    .font(.headline)
-                    .lineLimit(1)
+                VStack(spacing: 1) {
+                    Text(windowState.selectedConversationTitle).font(.headline).lineLimit(1)
+                    if let activity {
+                        Text(activity).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
             }
 
             ToolbarItem(placement: .primaryAction) {
@@ -114,6 +117,13 @@ public struct RedEyeRootView: View {
             }
 
             ToolbarItem(placement: .primaryAction) {
+                if windowState.session.isRunActive {
+                    Button("Stop Run", systemImage: "stop.circle", action: windowState.session.stopRun)
+                        .disabled(!windowState.session.canStopRun)
+                }
+            }
+
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     windowState.toggleSessionInfo()
                 } label: {
@@ -123,6 +133,19 @@ public struct RedEyeRootView: View {
             }
         }
         .focusedSceneValue(\.windowState, windowState)
+    }
+
+    private var activity: String? {
+        let state = windowState.session.controls
+        if !state.blockingDialogs.isEmpty { return "Needs Input" }
+        switch state.runPhase {
+        case .working: return "Working"
+        case .retrying: return "Retrying"
+        case .compacting: return "Compacting"
+        case .stopping: return "Stopping"
+        case .interrupted: return "Interrupted"
+        case .idle: return nil
+        }
     }
 
     private func overlayContainer<Content: View>(
