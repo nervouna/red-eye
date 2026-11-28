@@ -69,6 +69,7 @@ public final class SessionCoordinator {
 
     public var isRunActive: Bool { Self.isActive(controls.runPhase) || controls.stopRunState != .idle || awaitingRunStart }
     public var canSubmit: Bool { controls.canSubmit && !awaitingRunStart && !replacingBinding && !closing && acceptsWork }
+    public var needsExplicitResume: Bool { controls.needsExplicitResume }
 
     var ownsWorker: Bool { launch != nil || worker != nil || closingTask != nil }
 
@@ -1014,6 +1015,16 @@ struct SessionControls: Equatable {
     let directShellCommandId: String?
     let stopRunState: StopRunState
     let canSubmit: Bool
+
+    var needsExplicitResume: Bool {
+        guard sessionFile != nil else { return false }
+        switch workerPhase {
+        case .dormant, .closed, .failed:
+            return true
+        case .starting, .ready, .stopping:
+            return false
+        }
+    }
 
     @MainActor init(_ state: SessionState) {
         workerPhase = state.workerPhase

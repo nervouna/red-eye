@@ -339,6 +339,68 @@ struct MultiWorkerConcurrencyTests {
         }
     }
 
+    @Test func windowStateSelectDraftSyncsDisplayedHandlesAndParksBackground() async throws {
+        try await withWorkers(grace: .milliseconds(100)) { registry, workers, directory in
+            let window = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+            let a = window.openSavedSession(sessionFile: workers[0].file, workingDirectory: directory)
+            try await ready(a)
+            #expect(registry.displayedHandles == [a.state.handle])
+
+            a.keepLive = true
+            let b = window.openSavedSession(sessionFile: workers[1].file, workingDirectory: directory)
+            try await ready(b)
+            a.keepLive = false
+            #expect(registry.displayedHandles == [b.state.handle])
+
+            window.selectDraft(a.state.handle)
+            #expect(registry.displayedHandles == [a.state.handle])
+
+            try await eventually { b.state.workerPhase == .dormant }
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(a.state.workerPhase == .ready)
+            #expect(b.state.workerPhase == .dormant)
+        }
+    }
+
+    @Test func parkedSavedSessionNeedsExplicitResumeAndRestartsCleanly() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "saved.jsonl")
+        var generation: UInt64 = 0
+        let registry = SessionRegistry(parkingPolicy: WorkerParkingPolicy(idleGracePeriod: .milliseconds(50))) { _, _ in
+            generation += 1
+            return ScriptedSessionWorker(generation: generation, file: file)
+        }
+        defer { Task { await registry.shutdownAllWorkers() } }
+
+        let window = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        let session = window.openSavedSession(sessionFile: file, workingDirectory: directory)
+        try await ready(session)
+        #expect(!session.needsExplicitResume)
+
+        window.newConversation()
+        try await eventually { session.state.workerPhase == .dormant }
+
+        window.selectDraft(session.state.handle)
+        #expect(session.state.workerPhase == .dormant)
+        #expect(session.needsExplicitResume)
+        #expect(generation == 1)
+
+        session.draftText = "Should not send while parked"
+        session.submitDraft()
+        #expect(session.state.workerPhase == .dormant)
+        #expect(session.state.lastError != nil)
+        #expect(generation == 1)
+
+        session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
+        try await ready(session)
+        #expect(!session.needsExplicitResume)
+        #expect(session.state.workerPhase == .ready)
+        #expect(generation == 2)
+
+        await registry.shutdownAllWorkers()
+    }
+
     private func offlineFlags(_ root: URL) -> [String] {
         ["--agent-dir", root.appending(path: "agent").path, "--no-tools", "--no-context-files",
          "--no-skills", "--no-prompt-templates", "--no-themes"]

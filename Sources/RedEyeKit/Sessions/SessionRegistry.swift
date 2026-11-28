@@ -28,6 +28,7 @@ public final class SessionRegistry {
     @ObservationIgnored private let workerFactory: SessionCoordinator.WorkerFactory?
     @ObservationIgnored private let parkingPolicy: WorkerParkingPolicy
     @ObservationIgnored private var parkTimers: [SessionHandle: Task<Void, Never>] = [:]
+    @ObservationIgnored private var displayedByWindow: [UUID: SessionHandle] = [:]
     @ObservationIgnored private var previousHandles: Set<SessionHandle> = []
     @ObservationIgnored private var shuttingDown = false
 
@@ -92,6 +93,16 @@ public final class SessionRegistry {
 
     public func selectSession(_ handle: SessionHandle) {
         setDisplayedSessions([handle])
+    }
+
+    public func setDisplayedSession(_ handle: SessionHandle, forWindow windowID: UUID) {
+        displayedByWindow[windowID] = handle
+        setDisplayedSessions(Set(displayedByWindow.values))
+    }
+
+    public func unregisterWindow(_ windowID: UUID) {
+        guard displayedByWindow.removeValue(forKey: windowID) != nil else { return }
+        setDisplayedSessions(Set(displayedByWindow.values))
     }
 
     public func setDisplayedSessions(_ handles: Set<SessionHandle>) {
