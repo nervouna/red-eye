@@ -161,6 +161,51 @@ struct InspectorAndMenuTests {
         await registry.shutdownAllWorkers()
         #expect(registry.quitConfirmationSummary().activeRuns == 0)
     }
+
+    @Test func inspectOutputReadsPersistedToolResultsAfterHistoryHydration() {
+        let assistantRow = TimelineRow(
+            id: .entry("assistant-1"),
+            entryId: "assistant-1",
+            content: .assistant(
+                blocks: [
+                    .text(id: "text-1", text: "Checking directory"),
+                    .toolCall(id: "block-1", toolCallId: "call-1", name: "bash", argumentsText: "{\"command\":\"ls\"}", arguments: nil)
+                ],
+                isStreaming: false,
+                stopReason: "toolUse",
+                errorMessage: nil
+            )
+        )
+        let resultRow = TimelineRow(
+            id: .entry("result-1"),
+            entryId: "result-1",
+            parentId: "assistant-1",
+            content: .toolResult(
+                toolCallId: "call-1",
+                toolName: "bash",
+                content: [.text(id: "res-1", text: "persisted output line")],
+                isError: false,
+                details: nil
+            )
+        )
+        let hydratedState = SessionState(tools: [:], authoritativeRows: [assistantRow, resultRow])
+        let persisted = transcriptOutputText(for: assistantRow, rows: hydratedState.timelineRows, tools: hydratedState.tools)
+        #expect(persisted == "persisted output line")
+
+        let liveAssistantRow = TimelineRow(
+            id: .stream("assistant-2"),
+            content: .assistant(
+                blocks: [.toolCall(id: "block-2", toolCallId: "call-2", name: "read", argumentsText: "a.txt", arguments: nil)],
+                isStreaming: true,
+                stopReason: nil,
+                errorMessage: nil
+            )
+        )
+        let liveTool = ToolCallItem(toolCallId: "call-2", toolName: "read", argsSummary: "a.txt", output: "live output")
+        let liveState = SessionState(tools: ["call-2": liveTool], authoritativeRows: [])
+        let live = transcriptOutputText(for: liveAssistantRow, rows: liveState.timelineRows, tools: liveState.tools)
+        #expect(live == "live output")
+    }
 }
 
 @MainActor

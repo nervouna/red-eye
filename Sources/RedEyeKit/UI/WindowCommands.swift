@@ -302,7 +302,9 @@ struct WindowSheet: View {
         case .commands: PiCommandsSheet(window: window, session: session)
         case .draftEditor: ExternalDraftEditor(window: window)
         case .transcriptOutput:
-            if let row = window.selectedTranscriptRow { TranscriptOutputSheet(row: row, tools: session.transcript.tools) }
+            if let row = window.selectedTranscriptRow {
+                TranscriptOutputSheet(row: row, rows: session.transcript.rows, tools: session.transcript.tools)
+            }
         }
     }
 }
@@ -370,6 +372,7 @@ private struct ExternalDraftEditor: View {
 
 private struct TranscriptOutputSheet: View {
     let row: TimelineRow
+    let rows: [TimelineRow]
     let tools: [String: ToolCallItem]
     @Environment(\.dismiss) private var dismiss
 
@@ -392,15 +395,28 @@ private struct TranscriptOutputSheet: View {
     }
 
     private var output: String {
-        if case let .assistant(blocks, _, _, _) = row.content {
-            let outputs = blocks.compactMap { block -> String? in
-                guard case let .toolCall(_, id, _, _, _) = block else { return nil }
-                return tools[id]?.output
-            }.filter { !$0.isEmpty }
-            if !outputs.isEmpty { return outputs.joined(separator: "\n\n") }
-        }
-        return row.copyableText
+        transcriptOutputText(for: row, rows: rows, tools: tools)
     }
+}
+
+func transcriptOutputText(for row: TimelineRow, rows: [TimelineRow], tools: [String: ToolCallItem]) -> String {
+    if case let .assistant(blocks, _, _, _) = row.content {
+        var results: [String: TimelineRow] = [:]
+        for candidate in rows {
+            if case let .toolResult(id, _, _, _, _) = candidate.content, !id.isEmpty {
+                results[id] = candidate
+            }
+        }
+        let outputs = blocks.compactMap { block -> String? in
+            guard case let .toolCall(_, id, _, _, _) = block else { return nil }
+            if !id.isEmpty, let result = results[id] {
+                return result.copyableText
+            }
+            return tools[id]?.output
+        }.filter { !$0.isEmpty }
+        if !outputs.isEmpty { return outputs.joined(separator: "\n\n") }
+    }
+    return row.copyableText
 }
 
 private struct MessagesSheet: View {
