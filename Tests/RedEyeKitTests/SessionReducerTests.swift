@@ -907,4 +907,140 @@ struct SessionReducerTests {
         #expect(dirtyDraftState.pendingPrefill == "original prompt")
         #expect(cancelledEffects.isEmpty)
     }
+
+    @Test("runDirectShell rejects overlapping command while preserving active command and abort")
+    func runDirectShellRejectsOverlappingCommand() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let firstEffects = SessionReducer.reduce(
+            state: &state,
+            action: .runDirectShell(command: "sleep 5", excludeFromContext: false, commandId: "sh-1")
+        )
+        #expect(firstEffects == [
+            .sendCommand(generation: gen, id: "sh-1", command: .bash(command: "sleep 5", excludeFromContext: false))
+        ])
+        #expect(state.directShellCommandId == "sh-1")
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .bashExecutionUpdate(id: "sh-1", delta: "running...\n"))
+        )
+        #expect(state.directShellOutput == "running...\n")
+
+        let secondEffects = SessionReducer.reduce(
+            state: &state,
+            action: .runDirectShell(command: "ls", excludeFromContext: true, commandId: "sh-2")
+        )
+        #expect(secondEffects.isEmpty)
+        #expect(state.submission == .rejected("A shell command is already running."))
+        #expect(state.directShellCommandId == "sh-1")
+        #expect(state.directShellOutput == "running...\n")
+
+        let abortEffects = SessionReducer.reduce(
+            state: &state,
+            action: .abortDirectShell(commandId: "abort-1")
+        )
+        #expect(abortEffects == [
+            .sendCommand(generation: gen, id: "abort-1", command: .abortBash)
+        ])
+    }
+
+    @Test("entry_appended reconciles immediately when idle and defers when working or reconciling")
+    func entryAppendedImmediateWhenIdleAndDeferredWhenBusy() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready,
+            lastAppendedEntryId: "entry-10"
+        )
+
+        let idleEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .entryAppended(entry: .object([
+                    "type": .string("custom_message"),
+                    "id": .string("entry-11"),
+                    "parentId": .string("entry-10"),
+                    "customType": .string("note"),
+                    "content": .string("hello"),
+                    "display": .bool(true)
+                ]))
+            )
+        )
+        #expect(idleEffects == [
+            .reconcileEntries(generation: gen, sinceEntryId: "entry-10")
+        ])
+        #expect(state.lastAppendedEntryId == "entry-10")
+        #expect(state.isReconcilingHistory == true)
+        #expect(state.needsDeferredReconciliation == false)
+
+        state.isReconcilingHistory = false
+        state.runPhase = .working
+        let busyEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .entryAppended(entry: .object([
+                    "type": .string("custom_message"),
+                    "id": .string("entry-12"),
+                    "parentId": .string("entry-11"),
+                    "customType": .string("note"),
+                    "content": .string("world"),
+                    "display": .bool(true)
+                ]))
+            )
+        )
+        #expect(busyEffects.isEmpty)
+        #expect(state.lastAppendedEntryId == "entry-10")
+        #expect(state.needsDeferredReconciliation == true)
+
+        let settledEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        #expect(settledEffects == [
+            .reconcileEntries(generation: gen, sinceEntryId: "entry-10"),
+            .refreshSessionState(generation: gen)
+        ])
+        #expect(state.needsDeferredReconciliation == false)
+        #expect(state.isReconcilingHistory == true)
+
+        state.isReconcilingHistory = false
+        state.needsDeferredReconciliation = true
+        let getStateResponse = PiRPCResponse(
+            id: "gs-1",
+            command: "get_state",
+            success: true,
+            data: .object([
+                "thinkingLevel": .string("medium"),
+                "isStreaming": .bool(false),
+                "isCompacting": .bool(false),
+                "steeringMode": .string("one-at-a-time"),
+                "followUpMode": .string("all"),
+                "sessionFile": .string("/tmp/sess-1.jsonl"),
+                "sessionId": .string("sess-1"),
+                "autoCompactionEnabled": .bool(true),
+                "messageCount": .number(2),
+                "pendingMessageCount": .number(0)
+            ])
+        )
+        let getStateEffects = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getState, commandId: "gs-1", response: getStateResponse)
+        )
+        #expect(getStateEffects == [
+            .reconcileEntries(generation: gen, sinceEntryId: "entry-10")
+        ])
+        #expect(state.needsDeferredReconciliation == false)
+        #expect(state.isReconcilingHistory == true)
+    }
 }

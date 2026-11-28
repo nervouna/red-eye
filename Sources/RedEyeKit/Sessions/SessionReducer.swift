@@ -131,6 +131,10 @@ public enum SessionReducer {
             guard state.stopRunState == .idle else {
                 return []
             }
+            if state.directShellCommandId != nil {
+                state.submission = .rejected("A shell command is already running.")
+                return []
+            }
             state.directShellCommandId = commandId
             state.directShellOutput = ""
             return [
@@ -436,6 +440,16 @@ public enum SessionReducer {
             return []
 
         case .entryAppended:
+            if state.workerPhase == .ready,
+               state.runPhase == .idle,
+               !state.isReconcilingHistory,
+               !state.historyTruncated,
+               !state.historyOversizeBlocked {
+                state.isReconcilingHistory = true
+                state.reconciliationStartedRevision = state.activityRevision
+                state.needsDeferredReconciliation = false
+                return [.reconcileEntries(generation: state.generation, sinceEntryId: state.lastAppendedEntryId)]
+            }
             state.needsDeferredReconciliation = true
             return []
 
@@ -684,7 +698,19 @@ public enum SessionReducer {
             if state.workerPhase == .starting {
                 state.workerPhase = .ready
             }
-            return SessionReconciler.reconcileSessionIdentity(state: &state, rpcState: rpcState)
+            var effects = SessionReconciler.reconcileSessionIdentity(state: &state, rpcState: rpcState)
+            if state.needsDeferredReconciliation,
+               state.workerPhase == .ready,
+               state.runPhase == .idle,
+               !state.isReconcilingHistory,
+               !state.historyTruncated,
+               !state.historyOversizeBlocked {
+                state.isReconcilingHistory = true
+                state.reconciliationStartedRevision = state.activityRevision
+                state.needsDeferredReconciliation = false
+                effects.append(.reconcileEntries(generation: state.generation, sinceEntryId: state.lastAppendedEntryId))
+            }
+            return effects
 
         case let .getEntries(since):
             state.pendingReconciliationCommandId = nil
