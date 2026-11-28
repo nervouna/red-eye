@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Streaming Benchmark & Behavioral Gate Tests")
 struct StreamingBenchmarkTests {
-    @Test("10,000-row conversation hydrates and replays 1,000 text deltas well under 50ms p95 with zero duplicates")
+    @Test("Reducer microbenchmark: 10,000-row conversation hydrates and replays 1,000 text deltas under 50ms p95 with zero duplicates")
     func streaming10000RowsReplayAndSettlementLatency() throws {
         let generation = WorkerGeneration(rawValue: 1)
         var state = SessionState(
@@ -88,6 +88,11 @@ struct StreamingBenchmarkTests {
                 + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
             latenciesMs.append(ms)
         }
+
+        #expect(state.streamingOverlay.rows.count == 1)
+        #expect(Self.assistantText(in: state.streamingOverlay.rows.last) == expectedText)
+        #expect(state.timelineRows.count == 10_001)
+        #expect(Self.assistantText(in: state.timelineRows.last) == expectedText)
 
         _ = SessionReducer.reduce(
             state: &state,
@@ -173,7 +178,7 @@ struct StreamingBenchmarkTests {
         let p50 = try #require(PerformanceBudgets.p50(latenciesMs))
         let p95 = try #require(PerformanceBudgets.p95(latenciesMs))
         print(String(
-            format: "STREAMING_BENCHMARK rows=10000 deltas=1000 p50_ms=%.4f p95_ms=%.4f budget_ms=%.1f",
+            format: "REDUCER_STREAMING_MICROBENCHMARK rows=10000 deltas=1000 reducer_p50_ms=%.4f reducer_p95_ms=%.4f budget_ms=%.1f",
             p50,
             p95,
             PerformanceBudgets.maxStreamingEventToPaintP95Ms
@@ -252,6 +257,15 @@ struct StreamingBenchmarkTests {
             await workerA.emit(event)
             await workerB.emit(event)
         }
+
+        try await Self.eventually {
+            Self.assistantText(in: coordA.state.streamingOverlay.rows.last) == expectedText
+                && Self.assistantText(in: coordB.state.streamingOverlay.rows.last) == expectedText
+        }
+        #expect(Self.assistantText(in: coordA.state.streamingOverlay.rows.last) == expectedText)
+        #expect(Self.assistantText(in: coordB.state.streamingOverlay.rows.last) == expectedText)
+        #expect(Self.assistantText(in: coordA.state.timelineRows.last) == expectedText)
+        #expect(Self.assistantText(in: coordB.state.timelineRows.last) == expectedText)
 
         let finalMessage = JSONValue.object([
             "role": .string("assistant"),
@@ -542,9 +556,9 @@ struct StreamingBenchmarkTests {
         let executable = try await PiExecutableResolver().resolve()
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
         let workspace = root.appending(path: "workspace")
-        let agentDir = root.appending(path: "agent")
+        let sessionsDir = root.appending(path: "sessions")
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: agentDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sessionsDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
         var children: [Int32] = []
@@ -558,12 +572,13 @@ struct StreamingBenchmarkTests {
                 model: "gpt-6-luna",
                 provider: "openai",
                 extraFlags: [
-                    "--agent-dir", agentDir.path,
+                    "--session-dir", sessionsDir.path,
                     "--no-context-files",
                     "--no-extensions",
                     "--no-skills",
                     "--no-prompt-templates",
-                    "--no-themes"
+                    "--no-themes",
+                    "--no-tools"
                 ]
             ))
             children.append(worker.processIdentifier)
@@ -578,12 +593,19 @@ struct StreamingBenchmarkTests {
             initial.submitDraft()
 
             try await Self.eventually(timeout: .seconds(90)) {
-                !initial.isRunActive
+                if initial.state.lastError != nil {
+                    return true
+                }
+                return !initial.isRunActive
                     && initial.state.workerPhase == .ready
                     && initial.state.authoritativeRows.contains {
                         Self.assistantText(in: $0)?.contains("RED_EYE_LUNA_OK") == true
                     }
             }
+            if let lastError = initial.state.lastError {
+                Issue.record("initial.state.lastError: \(lastError)")
+            }
+            try #require(initial.state.lastError == nil)
 
             let sessionFile = try #require(initial.state.sessionFile)
             let initialGeneration = initial.state.generation
@@ -591,12 +613,19 @@ struct StreamingBenchmarkTests {
 
             reopened.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
             try await Self.eventually(timeout: .seconds(30)) {
-                reopened.state.workerPhase == .ready
+                if reopened.state.lastError != nil {
+                    return true
+                }
+                return reopened.state.workerPhase == .ready
                     && reopened.state.authoritativeRows.contains(where: { $0.role == .user })
                     && reopened.state.authoritativeRows.contains {
                         Self.assistantText(in: $0)?.contains("RED_EYE_LUNA_OK") == true
                     }
             }
+            if let lastError = reopened.state.lastError {
+                Issue.record("reopened.state.lastError: \(lastError)")
+            }
+            try #require(reopened.state.lastError == nil)
 
             #expect(reopened.state.generation != initialGeneration)
             let rows = reopened.state.timelineRows
@@ -604,6 +633,12 @@ struct StreamingBenchmarkTests {
             #expect(rows.filter { Self.assistantText(in: $0)?.contains("RED_EYE_LUNA_OK") == true }.count == 1)
             #expect(Set(rows.map(\.id)).count == rows.count)
         } catch {
+            if let lastError = initial.state.lastError {
+                Issue.record("initial.state.lastError: \(lastError)")
+            }
+            if let lastError = reopened.state.lastError {
+                Issue.record("reopened.state.lastError: \(lastError)")
+            }
             await initial.shutdown()
             await reopened.shutdown()
             throw error
