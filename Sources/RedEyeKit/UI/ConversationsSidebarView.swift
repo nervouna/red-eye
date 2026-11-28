@@ -38,30 +38,58 @@ public struct ConversationsSidebarView: View {
 
             List {
                 Section("Drafts") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(windowState.selectedConversationTitle)
-                                .font(.body)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Text("Draft")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    ForEach(filteredDrafts) { draft in
+                        let isSelected = draft.handle == windowState.activeDraftHandle
+                        Button {
+                            windowState.selectDraft(draft.handle)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(draft.title)
+                                        .font(.body)
+                                        .fontWeight(isSelected ? .semibold : .regular)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Text("Draft")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                         }
-                        Spacer()
+                        .buttonStyle(.plain)
+                        .listRowBackground(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("\(draft.title), Draft")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                    .padding(.vertical, 2)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(windowState.selectedConversationTitle), Draft")
                 }
             }
             .listStyle(.sidebar)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            if windowState.focusTarget == .conversations {
+                isSearchFocused = true
+            }
+        }
         .onChange(of: windowState.focusRequestCounter) { _, _ in
             if windowState.focusTarget == .conversations {
                 isSearchFocused = true
             }
+        }
+    }
+
+    private var filteredDrafts: [DraftConversation] {
+        let query = windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            return windowState.drafts
+        }
+        return windowState.drafts.filter {
+            $0.title.localizedCaseInsensitiveContains(query)
+                || $0.text.localizedCaseInsensitiveContains(query)
         }
     }
 

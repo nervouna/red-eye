@@ -8,10 +8,54 @@ public enum WindowFocusTarget: String, Sendable, Equatable, Hashable {
     case sessionInfo
 }
 
+public struct DraftConversation: Sendable, Equatable, Identifiable {
+    public let handle: SessionHandle
+    public var text: String
+    public let createdAt: Date
+    public var updatedAt: Date
+    public var title: String
+    public var workspacePath: String?
+
+    public var id: SessionHandle { handle }
+
+    public init(
+        handle: SessionHandle = SessionHandle(),
+        text: String = "",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        title: String? = nil,
+        workspacePath: String? = nil
+    ) {
+        self.handle = handle
+        self.text = text
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.title = title ?? Self.defaultTitle(for: text)
+        self.workspacePath = workspacePath
+    }
+
+    public static func defaultTitle(for text: String) -> String {
+        let firstLine = text
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        guard let firstLine, !firstLine.isEmpty else {
+            return "New Conversation"
+        }
+        if firstLine.count <= 60 {
+            return firstLine
+        }
+        return String(firstLine.prefix(60))
+    }
+
+    public var isEmptyAndUnused: Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && workspacePath == nil
+    }
+}
+
 @Observable
 @MainActor
 public final class WindowState {
-    public var draftText: String
     public var preferences: AppPreferences
     public var windowWidth: Double {
         didSet {
@@ -24,9 +68,8 @@ public final class WindowState {
     public var conversationsSearchQuery: String
     public var focusTarget: WindowFocusTarget
     public var focusRequestCounter: Int
+    public private(set) var drafts: [DraftConversation]
     public var activeDraftHandle: SessionHandle
-    public var selectedConversationTitle: String
-    public var selectedWorkspacePath: String?
 
     private let preferencesStore: PreferencesStore?
 
@@ -36,7 +79,7 @@ public final class WindowState {
         preferencesStore: PreferencesStore? = PreferencesStore(),
         windowWidth: Double = 1280
     ) {
-        self.draftText = draftText
+        let initialDraft = DraftConversation(text: draftText)
         self.preferencesStore = preferencesStore
         self.preferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
         self.windowWidth = windowWidth
@@ -46,9 +89,49 @@ public final class WindowState {
         self.conversationsSearchQuery = ""
         self.focusTarget = .composer
         self.focusRequestCounter = 0
-        self.activeDraftHandle = SessionHandle()
-        self.selectedConversationTitle = "New Conversation"
-        self.selectedWorkspacePath = nil
+        self.drafts = [initialDraft]
+        self.activeDraftHandle = initialDraft.handle
+    }
+
+    public var draftText: String {
+        get {
+            activeDraft?.text ?? ""
+        }
+        set {
+            updateActiveDraft { draft in
+                draft.text = newValue
+                draft.updatedAt = Date()
+                draft.title = DraftConversation.defaultTitle(for: newValue)
+            }
+        }
+    }
+
+    public var selectedConversationTitle: String {
+        get {
+            activeDraft?.title ?? "New Conversation"
+        }
+        set {
+            updateActiveDraft { draft in
+                draft.title = newValue
+                draft.updatedAt = Date()
+            }
+        }
+    }
+
+    public var selectedWorkspacePath: String? {
+        get {
+            activeDraft?.workspacePath
+        }
+        set {
+            updateActiveDraft { draft in
+                draft.workspacePath = newValue
+                draft.updatedAt = Date()
+            }
+        }
+    }
+
+    private var activeDraft: DraftConversation? {
+        drafts.first(where: { $0.handle == activeDraftHandle })
     }
 
     public var effectiveLayout: WindowLayoutResult {
@@ -125,11 +208,52 @@ public final class WindowState {
     }
 
     public func newConversation() {
-        activeDraftHandle = SessionHandle()
-        draftText = ""
-        selectedConversationTitle = "New Conversation"
-        selectedWorkspacePath = nil
+        if let current = activeDraft, current.isEmptyAndUnused {
+            focusComposer()
+            return
+        }
+        let freshDraft = DraftConversation()
+        drafts.append(freshDraft)
+        activeDraftHandle = freshDraft.handle
         focusComposer()
+    }
+
+    public func selectDraft(_ handle: SessionHandle) {
+        guard drafts.contains(where: { $0.handle == handle }) else { return }
+        activeDraftHandle = handle
+        focusComposer()
+    }
+
+    public func updatePanelWidth(panel: PanelKind, width: Double) {
+        guard width.isFinite else { return }
+        let clampedWidth: Double
+        switch panel {
+        case .conversations:
+            clampedWidth = min(
+                max(width, AppPreferences.conversationsWidthRange.lowerBound),
+                AppPreferences.conversationsWidthRange.upperBound
+            )
+            guard abs(preferences.conversationsWidth - clampedWidth) > 0.001 else { return }
+            preferences.conversationsWidth = clampedWidth
+        case .sessionInfo:
+            clampedWidth = min(
+                max(width, AppPreferences.sessionInfoWidthRange.lowerBound),
+                AppPreferences.sessionInfoWidthRange.upperBound
+            )
+            guard abs(preferences.sessionInfoWidth - clampedWidth) > 0.001 else { return }
+            preferences.sessionInfoWidth = clampedWidth
+        }
+        persistPreferences()
+    }
+
+    private func updateActiveDraft(_ mutate: (inout DraftConversation) -> Void) {
+        if let index = drafts.firstIndex(where: { $0.handle == activeDraftHandle }) {
+            mutate(&drafts[index])
+        } else {
+            var freshDraft = DraftConversation(handle: activeDraftHandle)
+            mutate(&freshDraft)
+            drafts.append(freshDraft)
+        }
     }
 
     public func focusComposer() {
