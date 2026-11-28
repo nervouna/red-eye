@@ -9,6 +9,7 @@
 .swiftpm/
 DerivedData/
 build/
+*.xcodeproj
 xcuserdata/
 *.xcuserstate
 *.xcscmblueprint

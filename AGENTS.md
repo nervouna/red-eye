@@ -22,4 +22,10 @@ Orchestrator standing grants: push, create issues and comments, dispatch without
 
 ## Verification
 
-There is no app build or test target yet. For documentation changes, render the Markdown and check relative links and heading anchors. Report the checks you ran. GUI performance budgets are targets, not measured results.
+Run the Swift package build, unit tests, and `.app` bundle builder:
+
+- `swift build`
+- `swift test`
+- `./scripts/build-app.sh --configuration release`
+
+For documentation changes, render the Markdown and check relative links and heading anchors. Report the checks you ran. GUI performance budgets are targets, not measured results.
