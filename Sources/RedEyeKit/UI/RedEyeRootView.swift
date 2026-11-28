@@ -1,23 +1,131 @@
 import SwiftUI
 
 public struct RedEyeRootView: View {
-    @State private var draftText: String
+    @State private var windowState: WindowState
 
-    public init(draftText: String = "") {
-        _draftText = State(initialValue: draftText)
+    public init(draftText: String = "", preferencesStore: PreferencesStore? = PreferencesStore()) {
+        _windowState = State(initialValue: WindowState(draftText: draftText, preferencesStore: preferencesStore))
+    }
+
+    public init(windowState: WindowState) {
+        _windowState = State(initialValue: windowState)
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Red Eye")
-                .font(.title2)
-                .fontWeight(.semibold)
-            TextEditor(text: $draftText)
-                .font(.body)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        let layout = windowState.effectiveLayout
+
+        GeometryReader { geometry in
+            ZStack {
+                HSplitView {
+                    if layout.conversations == .inline {
+                        ConversationsSidebarView(windowState: windowState)
+                            .frame(
+                                minWidth: AppPreferences.conversationsWidthRange.lowerBound,
+                                idealWidth: layout.conversationsWidth,
+                                maxWidth: AppPreferences.conversationsWidthRange.upperBound
+                            )
+                    }
+
+                    ConversationWorkspaceView(windowState: windowState)
+
+                    if layout.sessionInfo == .inline {
+                        SessionInfoInspectorView(windowState: windowState)
+                            .frame(
+                                minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
+                                idealWidth: layout.sessionInfoWidth,
+                                maxWidth: AppPreferences.sessionInfoWidthRange.upperBound
+                            )
+                    }
+                }
+
+                if layout.conversations == .overlay {
+                    overlayContainer(alignment: .leading) {
+                        ConversationsSidebarView(windowState: windowState)
+                            .frame(width: layout.conversationsWidth)
+                            .background(.regularMaterial)
+                    } onDismiss: {
+                        windowState.dismissOverlay(.conversations)
+                    }
+                }
+
+                if layout.sessionInfo == .overlay {
+                    overlayContainer(alignment: .trailing) {
+                        SessionInfoInspectorView(windowState: windowState)
+                            .frame(width: layout.sessionInfoWidth)
+                            .background(.regularMaterial)
+                    } onDismiss: {
+                        windowState.dismissOverlay(.sessionInfo)
+                    }
+                }
+            }
+            .onAppear {
+                windowState.windowWidth = geometry.size.width
+            }
+            .onChange(of: geometry.size.width) { _, newWidth in
+                windowState.windowWidth = newWidth
+            }
         }
-        .padding()
-        .frame(minWidth: 480, minHeight: 320)
-        .navigationTitle("Red Eye")
+        .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
+        .navigationTitle(windowState.selectedConversationTitle)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    windowState.toggleConversations()
+                } label: {
+                    Label("Conversations", systemImage: "sidebar.left")
+                }
+                .accessibilityLabel("Show or Hide Conversations")
+            }
+
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    windowState.newConversation()
+                } label: {
+                    Label("New", systemImage: "square.and.pencil")
+                }
+                .accessibilityLabel("New Conversation")
+            }
+
+            ToolbarItem(placement: .principal) {
+                Text(windowState.selectedConversationTitle)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    windowState.findInConversation()
+                } label: {
+                    Label("Find", systemImage: "magnifyingglass")
+                }
+                .accessibilityLabel("Find in Conversation")
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    windowState.toggleSessionInfo()
+                } label: {
+                    Label("Session Info", systemImage: "sidebar.right")
+                }
+                .accessibilityLabel("Show or Hide Session Info")
+            }
+        }
+        .focusedSceneValue(\.windowState, windowState)
+    }
+
+    private func overlayContainer<Content: View>(
+        alignment: Alignment,
+        @ViewBuilder content: () -> Content,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        ZStack(alignment: alignment) {
+            Color.black.opacity(0.18)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+
+            content()
+                .frame(maxHeight: .infinity)
+                .shadow(radius: 8)
+        }
     }
 }
