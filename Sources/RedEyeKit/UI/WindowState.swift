@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import UniformTypeIdentifiers
 import Observation
 import SwiftUI
 
@@ -72,16 +74,19 @@ public final class WindowState {
     public var activeDraftHandle: SessionHandle
 
     private let preferencesStore: PreferencesStore?
+    private let sessionRegistry: SessionRegistry
 
     public init(
         draftText: String = "",
         preferences: AppPreferences? = nil,
         preferencesStore: PreferencesStore? = PreferencesStore(),
-        windowWidth: Double = 1280
+        windowWidth: Double = 1280,
+        sessionRegistry: SessionRegistry = .shared
     ) {
-        let initialDraft = DraftConversation(text: draftText)
         self.preferencesStore = preferencesStore
-        self.preferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
+        self.sessionRegistry = sessionRegistry
+        let loadedPreferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
+        self.preferences = loadedPreferences
         self.windowWidth = windowWidth
         self.lastExplicitlyShownPanel = nil
         self.isTranscriptSearchPresented = false
@@ -89,15 +94,57 @@ public final class WindowState {
         self.conversationsSearchQuery = ""
         self.focusTarget = .composer
         self.focusRequestCounter = 0
-        self.drafts = [initialDraft]
-        self.activeDraftHandle = initialDraft.handle
+
+        let executableURL = loadedPreferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        if draftText.isEmpty, !sessionRegistry.orderedHandles.isEmpty {
+            let existingDrafts = sessionRegistry.orderedHandles.compactMap { handle in
+                sessionRegistry.sessions[handle].map(Self.makeDraft(from:))
+            }
+            self.drafts = existingDrafts
+            let preferredHandle = existingDrafts.last(where: { draft in
+                guard let coordinator = sessionRegistry.sessions[draft.handle] else { return false }
+                return coordinator.state.workerPhase != .dormant || !coordinator.draftText.isEmpty
+            })?.handle ?? existingDrafts.last!.handle
+            self.activeDraftHandle = preferredHandle
+        } else {
+            let initialDraft = DraftConversation(text: draftText)
+            self.drafts = [initialDraft]
+            self.activeDraftHandle = initialDraft.handle
+            _ = sessionRegistry.coordinator(
+                for: initialDraft.handle,
+                workingDirectory: initialDraft.workspacePath.map { URL(fileURLWithPath: $0) },
+                draftText: initialDraft.text,
+                executableURL: executableURL
+            )
+        }
+    }
+
+    public var session: SessionCoordinator {
+        sessionRegistry.coordinator(
+            for: activeDraftHandle,
+            workingDirectory: activeDraft?.workspacePath.map { URL(fileURLWithPath: $0) },
+            draftText: activeDraft?.text ?? "",
+            executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        )
+    }
+
+    private static func makeDraft(from coordinator: SessionCoordinator) -> DraftConversation {
+        let text = coordinator.draftText
+        let title = coordinator.controls.temporaryTitle
+            ?? coordinator.controls.sessionName
+            ?? DraftConversation.defaultTitle(for: text)
+        return DraftConversation(
+            handle: coordinator.state.handle,
+            text: text,
+            title: title,
+            workspacePath: coordinator.controls.workingDirectory?.path
+        )
     }
 
     public var draftText: String {
-        get {
-            activeDraft?.text ?? ""
-        }
+        get { session.draftText }
         set {
+            session.draftText = newValue
             updateActiveDraft { draft in
                 draft.text = newValue
                 draft.updatedAt = Date()
@@ -108,7 +155,7 @@ public final class WindowState {
 
     public var selectedConversationTitle: String {
         get {
-            activeDraft?.title ?? "New Conversation"
+            session.controls.temporaryTitle ?? session.controls.sessionName ?? activeDraft?.title ?? "New Conversation"
         }
         set {
             updateActiveDraft { draft in
@@ -120,11 +167,12 @@ public final class WindowState {
 
     public var selectedWorkspacePath: String? {
         get {
-            activeDraft?.workspacePath
+            session.controls.workingDirectory?.path
         }
         set {
+            session.chooseWorkspace(newValue.map { URL(fileURLWithPath: $0, isDirectory: true) })
             updateActiveDraft { draft in
-                draft.workspacePath = newValue
+                draft.workspacePath = session.controls.workingDirectory?.path
                 draft.updatedAt = Date()
             }
         }
@@ -208,20 +256,124 @@ public final class WindowState {
     }
 
     public func newConversation() {
-        if let current = activeDraft, current.isEmptyAndUnused {
+        if draftText.isEmpty, selectedWorkspacePath == nil, session.controls.workerPhase == .dormant {
             focusComposer()
             return
         }
-        let freshDraft = DraftConversation()
-        drafts.append(freshDraft)
-        activeDraftHandle = freshDraft.handle
+        addConversation()
+    }
+
+    private func addConversation() {
+        let draft = DraftConversation()
+        drafts.append(draft)
+        _ = sessionRegistry.coordinator(
+            for: draft.handle,
+            workingDirectory: draft.workspacePath.map { URL(fileURLWithPath: $0) },
+            draftText: draft.text,
+            executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        )
+        activeDraftHandle = draft.handle
         focusComposer()
     }
 
     public func selectDraft(_ handle: SessionHandle) {
+        if let existing = sessionRegistry.sessions[handle], !drafts.contains(where: { $0.handle == handle }) {
+            drafts.append(Self.makeDraft(from: existing))
+        }
         guard drafts.contains(where: { $0.handle == handle }) else { return }
         activeDraftHandle = handle
         focusComposer()
+    }
+
+    func choosePiExecutable() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Pi Executable"
+        panel.showsHiddenFiles = true
+        guard panel.runModal() == .OK, let executable = panel.url else { return }
+        preferences.customPiExecutablePath = executable.path
+        persistPreferences()
+        sessionRegistry.chooseExecutable(executable)
+    }
+
+    var hasUnsentDrafts: Bool {
+        sessionRegistry.hasUnsentDrafts
+    }
+
+    func submitDraft() {
+        guard session.canSubmit, !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if selectedWorkspacePath == nil {
+            guard let directory = pickWorkspace() else { return }
+            selectedWorkspacePath = directory.path
+        }
+        session.submitDraft()
+    }
+
+    public func chooseWorkspace() {
+        if let directory = pickWorkspace() { selectedWorkspacePath = directory.path }
+    }
+
+    private func pickWorkspace() -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Workspace"
+        panel.prompt = "Choose"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    @discardableResult
+    public func openSavedSession(sessionFile: URL, workingDirectory: URL) -> SessionCoordinator {
+        let executableURL = preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        let coordinator = sessionRegistry.openSavedSession(
+            sessionFile: sessionFile,
+            workingDirectory: workingDirectory,
+            executableURL: executableURL
+        )
+        if !drafts.contains(where: { $0.handle == coordinator.state.handle }) {
+            drafts.append(Self.makeDraft(from: coordinator))
+        }
+        activeDraftHandle = coordinator.state.handle
+        focusComposer()
+        return coordinator
+    }
+
+    public func openConversation() async {
+        let panel = NSOpenPanel()
+        panel.title = "Open Pi Conversation"
+        if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        let file = SessionRegistry.canonicalSessionFileURL(selected)
+        if let existing = sessionRegistry.coordinator(forSessionFile: file) {
+            if !drafts.contains(where: { $0.handle == existing.state.handle }) {
+                drafts.append(Self.makeDraft(from: existing))
+            }
+            selectDraft(existing.state.handle)
+            if let directory = existing.controls.workingDirectory {
+                existing.resumeSavedSession(sessionFile: file, workingDirectory: directory)
+            }
+            return
+        }
+        let recorded = await Task.detached(priority: .userInitiated) { Self.recordedWorkspace(for: file) }.value
+        guard let directory = recorded ?? pickWorkspace() else { return }
+        _ = openSavedSession(sessionFile: file, workingDirectory: directory)
+    }
+
+    nonisolated private static func recordedWorkspace(for sessionFile: URL) -> URL? {
+        guard let handle = try? FileHandle(forReadingFrom: sessionFile) else { return nil }
+        defer { try? handle.close() }
+        guard let bytes = try? handle.read(upToCount: 16_384), let end = bytes.firstIndex(of: 10),
+              let header = try? JSONDecoder().decode(JSONValue.self, from: bytes.prefix(upTo: end)),
+              header["type"]?.stringValue == "session", let cwd = header["cwd"]?.stringValue,
+              cwd.hasPrefix("/") else { return nil }
+        let directory = URL(fileURLWithPath: cwd, isDirectory: true)
+        guard (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
+        return directory
+    }
+
+    public func copyLastReply() async {
+        guard let reply = await session.copyLastReply(), !reply.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(reply, forType: .string)
     }
 
     public func updatePanelWidth(panel: PanelKind, width: Double) {

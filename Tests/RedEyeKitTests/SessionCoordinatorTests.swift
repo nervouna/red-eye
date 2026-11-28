@@ -1,0 +1,288 @@
+import Darwin
+import Foundation
+import RedEyeKit
+import Testing
+
+@MainActor
+struct SessionCoordinatorTests {
+    @Test func routesLiveInteractionAndReopensWithoutReplaying() async throws {
+        let first = ConversationWorker(generation: 1)
+        let second = ConversationWorker(generation: 2)
+        var launches = 0
+        let session = SessionCoordinator { _, _ in
+            launches += 1
+            return launches == 1 ? first : second
+        }
+        do {
+            let workspace = FileManager.default.temporaryDirectory
+            session.chooseWorkspace(workspace)
+            session.draftText = "Initial turn"
+            #expect(launches == 0)
+            session.submitDraft()
+            try await eventually { await first.promptCount == 1 }
+            #expect(launches == 1)
+            await first.emit(.agentStart)
+            await first.emit(.messageStart(message: .object(["role": .string("assistant")])))
+            for token in ["Streaming", " ", "reply"] { await first.emit(try update(token)) }
+            for id in ["a", "b"] {
+                await first.emit(.toolExecutionStart(toolCallId: id, toolName: "read", args: .object([:]), parentToolCallId: nil))
+            }
+            try await eventually {
+                guard case let .assistant(blocks, streaming, _, _) = session.state.timelineRows.last?.content,
+                      case let .text(_, text) = blocks.first else { return false }
+                return Set(session.state.tools.keys) == ["a", "b"] && streaming && text == "Streaming reply"
+            }
+
+            let requests: [(ExtensionUIRequest, ExtensionUIResponse)] = [
+                (.confirm(id: "confirm", title: "Confirm", message: "Continue?", timeout: nil), .confirmed(id: "confirm", confirmed: true)),
+                (.select(id: "select", title: "Select", options: ["choice"], timeout: nil), .value(id: "select", value: "choice")),
+                (.input(id: "input", title: "Input", placeholder: nil, timeout: nil), .value(id: "input", value: "text")),
+                (.editor(id: "editor", title: "Editor", prefill: nil), .value(id: "editor", value: "first\nsecond"))
+            ]
+            for (request, _) in requests { await first.request(request) }
+            try await eventually { session.state.blockingDialogs.count == requests.count }
+            for (request, response) in requests {
+                let dialog = try #require(session.state.blockingDialogs.first)
+                #expect(dialog.requestId == request.id)
+                session.answerDialog(dialog.id, response: response)
+                session.cancelDialog(dialog.id)
+                try await eventually { await first.answers.contains(response) }
+            }
+            #expect(await first.answers == requests.map(\.1))
+            #expect(await first.promptCount == 1)
+            await first.acceptPrompt()
+            try await eventually { session.state.submission == .accepted(.started) }
+            session.draftText = "Keep this draft"
+            session.stopRun()
+            try await eventually { session.state.stopRunState == .idle && session.canSubmit }
+            #expect(await first.commands.filter { $0 == .clearQueue || $0 == .abort } == [.clearQueue, .abort])
+            #expect(session.state.queue.recoveredQueueText == ["undelivered"])
+            #expect(session.draftText == "Keep this draft")
+
+            session.submitDraft()
+            try await eventually { await first.promptCount == 2 }
+            await first.crash()
+            try await eventually {
+                if case .unknownOutcome = session.state.submission { return true }
+                return false
+            }
+            session.resumeSavedSession(sessionFile: ConversationWorker.file, workingDirectory: workspace)
+            try await eventually { session.state.timelineRows.map(\.id) == [.entry("saved")] }
+            #expect(session.draftText == "Keep this draft")
+            #expect(await second.promptCount == 0)
+            #expect(launches == 2)
+        } catch {
+            await session.shutdown()
+            throw error
+        }
+        await session.shutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func realPiPersistsShellAndReopensHistory() async throws {
+        let executable: ResolvedPiExecutable
+        do {
+            executable = try await PiExecutableResolver().resolve()
+        } catch PiExecutableResolverError.missingExecutable(nil) {
+            return
+        }
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var children: [Int32] = []
+        let factory: SessionCoordinator.WorkerFactory = { directory, mode in
+            let worker = try PiRPCWorker(options: PiWorkerLaunchOptions(
+                executableURL: executable.executableURL, workingDirectoryURL: directory, sessionMode: mode,
+                trustOverride: .noApprove, offline: true,
+                extraFlags: ["--agent-dir", root.appending(path: "agent").path, "--no-context-files", "--no-extensions",
+                             "--no-tools", "--no-skills", "--no-prompt-templates", "--no-themes"]
+            ))
+            children.append(worker.processIdentifier)
+            return worker
+        }
+        let seedFile = try savedConversation(in: root, workspace: workspace)
+        let initial = SessionCoordinator(workerFactory: factory)
+        let reopened = SessionCoordinator(workerFactory: factory)
+        do {
+            initial.resumeSavedSession(sessionFile: seedFile, workingDirectory: workspace)
+            try await eventually { initial.state.workerPhase == .ready && initial.state.authoritativeRows.count == 1 }
+            #expect(initial.state.sessionId == "session-fixture")
+            #expect(initial.state.sessionFile == seedFile)
+            initial.draftText = "!echo hello-red-eye"
+            initial.submitDraft()
+            try await eventually { initial.state.authoritativeRows.contains(where: Self.isHello) }
+            let file = try #require(initial.state.sessionFile)
+            let generation = initial.state.generation
+            await initial.shutdown()
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            reopened.resumeSavedSession(sessionFile: file, workingDirectory: workspace)
+            try await eventually { reopened.state.authoritativeRows.contains(where: Self.isHello) }
+            #expect(reopened.state.generation != generation)
+            let rows = reopened.state.timelineRows
+            #expect(rows.filter { $0.role == .user }.count == 1)
+            #expect(rows.filter(Self.isHello).count == 1)
+            #expect(Set(rows.map(\.id)).count == rows.count)
+        } catch {
+            await initial.shutdown()
+            await reopened.shutdown()
+            throw error
+        }
+        await reopened.shutdown()
+        #expect(children.count == 2)
+        for child in children {
+            #expect(kill(child, 0) == -1 && errno == ESRCH)
+        }
+    }
+
+    @Test func failedResumeRetainsSessionFileAndWorkspaceAndRetriesResume() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seedFile = try savedConversation(in: root, workspace: workspace)
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(seedFile)
+        let canonicalWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath()
+
+        @MainActor final class ResumeFactoryState {
+            var shouldFail = true
+            var launchedModes: [PiWorkerLaunchOptions.SessionMode] = []
+        }
+        let factoryState = ResumeFactoryState()
+        let worker = ConversationWorker(generation: 1, sessionFile: canonicalFile)
+        let session = SessionCoordinator { _, mode in
+            factoryState.launchedModes.append(mode)
+            if factoryState.shouldFail {
+                throw PiExecutableResolverError.missingExecutable(nil)
+            }
+            return worker
+        }
+
+        session.resumeSavedSession(sessionFile: seedFile, workingDirectory: workspace)
+        #expect(session.state.sessionFile == canonicalFile)
+        #expect(session.state.workingDirectory == canonicalWorkspace)
+
+        try await eventually {
+            if case .failed = session.state.workerPhase { return true }
+            return false
+        }
+        #expect(session.state.sessionFile == canonicalFile)
+        #expect(session.state.workingDirectory == canonicalWorkspace)
+
+        session.draftText = "Do not create new session"
+        session.submitDraft()
+        #expect(factoryState.launchedModes == [.resume(sessionFile: canonicalFile)])
+        #expect(session.state.lastError == "Resume the saved conversation before sending. Your draft has not been sent.")
+
+        factoryState.shouldFail = false
+        session.resumeSavedSession(sessionFile: seedFile, workingDirectory: workspace)
+        try await eventually { session.state.workerPhase == .ready }
+        #expect(factoryState.launchedModes == [.resume(sessionFile: canonicalFile), .resume(sessionFile: canonicalFile)])
+        #expect(session.state.sessionFile == canonicalFile)
+        #expect(session.state.workingDirectory == canonicalWorkspace)
+        #expect(session.draftText == "Do not create new session")
+        await session.shutdown()
+    }
+
+    private func savedConversation(in root: URL, workspace: URL) throws -> URL {
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "session-fixture", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "seed", "parentId": NSNull(), "timestamp": timestamp,
+             "message": ["role": "user", "content": "Existing saved turn", "timestamp": 1_767_225_600_000]]
+        ]
+        let file = root.appending(path: "saved.jsonl")
+        var body = Data()
+        for record in records {
+            body.append(try JSONSerialization.data(withJSONObject: record))
+            body.append(10)
+        }
+        try body.write(to: file)
+        return file
+    }
+
+    private static func isHello(_ row: TimelineRow) -> Bool {
+        guard case let .bashExecution(command, output, exitCode, _, _, _) = row.content else { return false }
+        return command == "echo hello-red-eye" && output.contains("hello-red-eye") && exitCode == 0
+    }
+
+    private func eventually(_ predicate: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while !(await predicate()) {
+            try #require(ContinuousClock.now < deadline, "Timed out waiting for the conversation")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func update(_ text: String) throws -> PiRPCEvent {
+        let record = try PiRPCInboundRecord.decode(line: """
+            {"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"\(text)"}}
+            """)
+        guard case let .event(event) = record else { throw CancellationError() }
+        return event
+    }
+}
+
+private actor ConversationWorker: PiRPCWorkerClient {
+    static let file = URL(fileURLWithPath: "/mock/saved.jsonl")
+    nonisolated let generation: WorkerGeneration
+    nonisolated let events: AsyncStream<PiRPCWorkerEvent>
+    private let stream: AsyncStream<PiRPCWorkerEvent>.Continuation
+    private let sessionFile: URL
+    private var prompt: CheckedContinuation<PiRPCResponse, Error>?
+    private(set) var commands: [PiRPCCommand] = []
+    private(set) var answers: [ExtensionUIResponse] = []
+    private(set) var promptCount = 0
+
+    init(generation: UInt64, sessionFile: URL = ConversationWorker.file) {
+        self.generation = WorkerGeneration(rawValue: generation)
+        self.sessionFile = sessionFile
+        (events, stream) = AsyncStream.makeStream()
+    }
+
+    func send(_ command: PiRPCCommand, timeout: Duration?) async throws -> PiRPCResponse {
+        commands.append(command)
+        switch command {
+        case .getState:
+            return PiRPCResponse(success: true, data: .object([
+                "sessionId": .string("saved"), "sessionFile": .string(sessionFile.path), "thinkingLevel": .string("off"),
+                "isStreaming": .bool(false), "isCompacting": .bool(false), "autoCompactionEnabled": .bool(true),
+                "steeringMode": .string("one-at-a-time"), "followUpMode": .string("one-at-a-time"),
+                "messageCount": .number(0), "pendingMessageCount": .number(0)
+            ]))
+        case .prompt:
+            promptCount += 1
+            return try await withCheckedThrowingContinuation { prompt = $0 }
+        case .clearQueue:
+            emit(.agentSettled(aborted: false))
+            return PiRPCResponse(success: true, data: .object(["steering": .array([]), "followUp": .array([.string("undelivered")])]))
+        case .getEntries:
+            return PiRPCResponse(success: true, data: .object(["leafId": .string("saved"), "entries": .array([
+                .object(["id": .string("saved"), "type": .string("message"), "message": .object([
+                    "role": .string("user"), "content": .string("Initial turn")
+                ])])
+            ])]))
+        default:
+            return PiRPCResponse(success: true)
+        }
+    }
+
+    func sendExtensionUIResponse(_ response: ExtensionUIResponse) { answers.append(response) }
+    func emit(_ event: PiRPCEvent) { stream.yield(.inbound(.event(event))) }
+    func request(_ request: ExtensionUIRequest) { stream.yield(.inbound(.extensionUIRequest(request))) }
+
+    func acceptPrompt() {
+        prompt?.resume(returning: PiRPCResponse(success: true, data: .object(["disposition": .string("started")])))
+        prompt = nil
+    }
+
+    func crash() { finish(unexpected: true) }
+    func shutdown() { finish(unexpected: false) }
+
+    private func finish(unexpected: Bool) {
+        prompt?.resume(throwing: PiRPCWorkerError.unknownOutcome(commandId: "wire-id", commandType: "prompt"))
+        prompt = nil
+        stream.yield(.terminated(exitCode: unexpected ? 1 : 0, unexpected: unexpected))
+        stream.finish()
+    }
+}

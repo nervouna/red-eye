@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public struct RedEyeCommands: Commands {
@@ -5,15 +6,28 @@ public struct RedEyeCommands: Commands {
 
     @FocusedValue(\.windowState) private var windowState
     @Environment(\.openWindow) private var openWindow
+    @State private var quitting = false
 
     public init() {}
 
     public var body: some Commands {
+        CommandGroup(replacing: .appTermination) {
+            Button("Quit Red Eye") { quit() }
+                .keyboardShortcut("q", modifiers: .command)
+                .disabled(quitting)
+        }
+
         CommandGroup(replacing: .newItem) {
             Button("New Conversation") {
                 windowState?.newConversation()
             }
             .keyboardShortcut("n", modifiers: .command)
+            .disabled(windowState == nil)
+
+            Button("Open Pi Conversation…") {
+                Task { await windowState?.openConversation() }
+            }
+            .keyboardShortcut("o", modifiers: .command)
             .disabled(windowState == nil)
 
             Button("New Window") {
@@ -38,6 +52,17 @@ public struct RedEyeCommands: Commands {
             .disabled(windowState == nil)
         }
 
+        CommandMenu("Conversation") {
+            Button("Stop Run") { windowState?.session.stopRun() }
+                .disabled(windowState?.session.canStopRun != true)
+            Button("Stop Shell Command") { windowState?.session.stopDirectShell() }
+                .disabled(windowState?.session.controls.directShellCommandId == nil)
+            Button("Copy Last Reply") {
+                Task { await windowState?.copyLastReply() }
+            }
+            .disabled(windowState == nil)
+        }
+
         CommandGroup(after: .sidebar) {
             Button("Show/Hide Conversations") {
                 windowState?.toggleConversations()
@@ -57,6 +82,22 @@ public struct RedEyeCommands: Commands {
                 windowState?.focusComposer()
             }
             .disabled(windowState == nil)
+        }
+    }
+
+    private func quit() {
+        if SessionCoordinator.hasOwnedWorkers || windowState?.hasUnsentDrafts == true {
+            let alert = NSAlert()
+            alert.messageText = "Quit Red Eye?"
+            alert.informativeText = "Pi workers will stop. Unsent drafts will not be saved."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        quitting = true
+        Task {
+            await SessionCoordinator.shutdownOwnedWorkers()
+            NSApplication.shared.terminate(nil)
         }
     }
 }
