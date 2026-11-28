@@ -437,6 +437,10 @@ public struct SessionContentSearcher: Sendable {
         query: String,
         useRegex: Bool = false
     ) async -> ContentSearchResult {
+        if Task.isCancelled {
+            return ContentSearchResult(matches: [], isComplete: false, truncatedFiles: 0)
+        }
+
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return ContentSearchResult(matches: [], isComplete: true, truncatedFiles: 0)
@@ -452,7 +456,11 @@ public struct SessionContentSearcher: Sendable {
             compiledRegex = nil
         }
 
-        return await Task.detached(priority: .utility) {
+        let workerTask = Task.detached(priority: .utility) {
+            if Task.isCancelled {
+                return ContentSearchResult(matches: [], isComplete: false, truncatedFiles: 0)
+            }
+
             var matches: [ContentSearchMatch] = []
             var truncatedFiles = 0
             var isComplete = true
@@ -469,6 +477,10 @@ public struct SessionContentSearcher: Sendable {
                 guard let fileURL = row.sessionFile, !row.isMissingFile else {
                     continue
                 }
+                if Task.isCancelled {
+                    isComplete = false
+                    break
+                }
                 guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
                     continue
                 }
@@ -476,6 +488,11 @@ public struct SessionContentSearcher: Sendable {
                 let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 let data = (try? handle.read(upToCount: maxBytesPerFile)) ?? Data()
                 try? handle.close()
+
+                if Task.isCancelled {
+                    isComplete = false
+                    break
+                }
 
                 var fileWasTruncated = fileSize > data.count
                 let text = String(decoding: data, as: UTF8.self)
@@ -518,6 +535,11 @@ public struct SessionContentSearcher: Sendable {
                     }
                 }
 
+                if Task.isCancelled {
+                    isComplete = false
+                    break
+                }
+
                 if fileWasTruncated {
                     truncatedFiles += 1
                     isComplete = false
@@ -529,6 +551,12 @@ public struct SessionContentSearcher: Sendable {
                 isComplete: isComplete,
                 truncatedFiles: truncatedFiles
             )
-        }.value
+        }
+
+        return await withTaskCancellationHandler {
+            await workerTask.value
+        } onCancel: {
+            workerTask.cancel()
+        }
     }
 }

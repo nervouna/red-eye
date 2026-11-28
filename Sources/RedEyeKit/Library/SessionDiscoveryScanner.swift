@@ -69,70 +69,156 @@ public actor SessionDiscoveryScanner {
         batchSize: Int = SessionDiscoveryScanner.defaultBatchSize,
         maxHeaderBytes: Int = SessionDiscoveryScanner.defaultMaxHeaderBytes
     ) -> AsyncStream<DiscoveryBatchResult> {
-        let effectiveBatchSize = max(1, batchSize)
-        let effectiveMaxBytes = max(1024, maxHeaderBytes)
-        let alreadyDiscovered = discoveredIdentities
-        let alreadySeenPaths = discoveredCanonicalPaths
+        let cursor = DiscoveryStreamCursor(
+            scanner: self,
+            roots: roots,
+            pinnedReferences: pinnedReferences,
+            effectiveBatchSize: max(1, batchSize),
+            effectiveMaxBytes: max(1024, maxHeaderBytes),
+            alreadyDiscovered: discoveredIdentities,
+            alreadySeenPaths: discoveredCanonicalPaths
+        )
 
-        return AsyncStream { continuation in
-            let worker = Task.detached(priority: .utility) {
-                let outcome = Self.collectCandidates(roots: roots)
-                let unreadableRoots = outcome.unreadableRoots
-                let pinnedPathSet = Set(
-                    pinnedReferences.map {
-                        LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: $0))
-                    }
-                )
+        return AsyncStream {
+            await cursor.nextBatch()
+        }
+    }
 
-                var batch: [LibraryConversationRow] = []
-                batch.reserveCapacity(effectiveBatchSize)
+    private func recordEmittedIfNotCancelled(_ rows: [LibraryConversationRow]) -> Bool {
+        if Task.isCancelled {
+            return false
+        }
+        for row in rows {
+            discoveredIdentities.insert(row.identity)
+            if let path = row.identity.canonicalFilePath {
+                discoveredCanonicalPaths.insert(path)
+            }
+        }
+        return true
+    }
 
-                for candidate in outcome.candidates {
-                    if Task.isCancelled {
-                        return
-                    }
-                    if alreadyDiscovered.contains(candidate.identity) {
-                        continue
-                    }
+    private actor DiscoveryStreamCursor {
+        private let scanner: SessionDiscoveryScanner
+        private let roots: [URL]
+        private let pinnedReferences: [String]
+        private let pinnedPathSet: Set<String>
+        private let effectiveBatchSize: Int
+        private let effectiveMaxBytes: Int
+        private let alreadyDiscovered: Set<LibrarySessionIdentity>
+        private let alreadySeenPaths: Set<String>
 
-                    let row = Self.parseSessionRow(
+        private var candidates: [CandidateFile]?
+        private var unreadableRoots: [URL] = []
+        private var candidateIndex = 0
+        private var missingPinnedURLs: [URL]?
+        private var missingPinIndex = 0
+        private var isFinished = false
+
+        init(
+            scanner: SessionDiscoveryScanner,
+            roots: [URL],
+            pinnedReferences: [String],
+            effectiveBatchSize: Int,
+            effectiveMaxBytes: Int,
+            alreadyDiscovered: Set<LibrarySessionIdentity>,
+            alreadySeenPaths: Set<String>
+        ) {
+            self.scanner = scanner
+            self.roots = roots
+            self.pinnedReferences = pinnedReferences
+            self.pinnedPathSet = Set(
+                pinnedReferences.map {
+                    LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: $0))
+                }
+            )
+            self.effectiveBatchSize = effectiveBatchSize
+            self.effectiveMaxBytes = effectiveMaxBytes
+            self.alreadyDiscovered = alreadyDiscovered
+            self.alreadySeenPaths = alreadySeenPaths
+        }
+
+        func nextBatch() async -> DiscoveryBatchResult? {
+            if isFinished || Task.isCancelled {
+                return nil
+            }
+
+            if candidates == nil {
+                let rootsToScan = roots
+                let scanTask = Task.detached(priority: .utility) {
+                    SessionDiscoveryScanner.collectCandidates(roots: rootsToScan)
+                }
+                let outcome = await withTaskCancellationHandler {
+                    await scanTask.value
+                } onCancel: {
+                    scanTask.cancel()
+                }
+                if Task.isCancelled {
+                    return nil
+                }
+                candidates = outcome.candidates
+                unreadableRoots = outcome.unreadableRoots
+            }
+
+            guard let candidates else {
+                return nil
+            }
+
+            var batch: [LibraryConversationRow] = []
+            batch.reserveCapacity(effectiveBatchSize)
+
+            while candidateIndex < candidates.count, batch.count < effectiveBatchSize {
+                if Task.isCancelled {
+                    return nil
+                }
+                let candidate = candidates[candidateIndex]
+                candidateIndex += 1
+                if alreadyDiscovered.contains(candidate.identity) {
+                    continue
+                }
+
+                let maxBytes = effectiveMaxBytes
+                let isPinned = pinnedPathSet.contains(candidate.canonicalFilePath)
+                let parseTask = Task.detached(priority: .utility) {
+                    SessionDiscoveryScanner.parseSessionRow(
                         fileURL: candidate.fileURL,
                         identity: candidate.identity,
-                        isPinned: pinnedPathSet.contains(candidate.canonicalFilePath),
-                        maxHeaderBytes: effectiveMaxBytes
+                        isPinned: isPinned,
+                        maxHeaderBytes: maxBytes
                     )
-                    batch.append(row)
-
-                    if batch.count >= effectiveBatchSize {
-                        if Task.isCancelled {
-                            return
-                        }
-                        let emitted = batch
-                        batch.removeAll(keepingCapacity: true)
-                        await self.recordEmitted(emitted)
-                        continuation.yield(
-                            DiscoveryBatchResult(
-                                rows: emitted,
-                                unreadableRoots: unreadableRoots,
-                                isComplete: false
-                            )
-                        )
-                    }
                 }
-
+                let row = await withTaskCancellationHandler {
+                    await parseTask.value
+                } onCancel: {
+                    parseTask.cancel()
+                }
                 if Task.isCancelled {
-                    return
+                    return nil
                 }
+                batch.append(row)
+            }
 
+            if batch.count >= effectiveBatchSize {
+                let recorded = await scanner.recordEmittedIfNotCancelled(batch)
+                guard recorded else {
+                    return nil
+                }
+                return DiscoveryBatchResult(
+                    rows: batch,
+                    unreadableRoots: unreadableRoots,
+                    isComplete: false
+                )
+            }
+
+            if missingPinnedURLs == nil {
                 var foundPaths = alreadySeenPaths
-                for candidate in outcome.candidates {
+                for candidate in candidates {
                     foundPaths.insert(candidate.canonicalFilePath)
                 }
-
                 let fileManager = FileManager.default
+                var missing: [URL] = []
                 for pinnedReference in pinnedReferences {
                     if Task.isCancelled {
-                        return
+                        return nil
                     }
                     let pinnedURL = URL(fileURLWithPath: pinnedReference)
                     let canonical = LibrarySessionIdentity.canonicalPath(for: pinnedURL)
@@ -152,6 +238,26 @@ public actor SessionDiscoveryScanner {
                     if alreadyDiscovered.contains(identity) {
                         continue
                     }
+                    missing.append(pinnedURL)
+                }
+                missingPinnedURLs = missing
+            }
+
+            if let missingPinnedURLs {
+                while missingPinIndex < missingPinnedURLs.count, batch.count < effectiveBatchSize {
+                    if Task.isCancelled {
+                        return nil
+                    }
+                    let pinnedURL = missingPinnedURLs[missingPinIndex]
+                    missingPinIndex += 1
+                    let canonical = LibrarySessionIdentity.canonicalPath(for: pinnedURL)
+                    let rootPath = LibrarySessionIdentity.canonicalPath(
+                        for: pinnedURL.deletingLastPathComponent()
+                    )
+                    let identity = LibrarySessionIdentity.saved(
+                        profileRoot: rootPath,
+                        canonicalFilePath: canonical
+                    )
                     let missingRow = LibraryConversationRow(
                         identity: identity,
                         sessionId: nil,
@@ -171,36 +277,36 @@ public actor SessionDiscoveryScanner {
                     batch.append(missingRow)
                 }
 
-                if Task.isCancelled {
-                    return
-                }
-
-                if !batch.isEmpty {
-                    await self.recordEmitted(batch)
-                }
-
-                continuation.yield(
-                    DiscoveryBatchResult(
+                if batch.count >= effectiveBatchSize && missingPinIndex < missingPinnedURLs.count {
+                    let recorded = await scanner.recordEmittedIfNotCancelled(batch)
+                    guard recorded else {
+                        return nil
+                    }
+                    return DiscoveryBatchResult(
                         rows: batch,
                         unreadableRoots: unreadableRoots,
-                        isComplete: true
+                        isComplete: false
                     )
-                )
-                continuation.finish()
+                }
             }
 
-            continuation.onTermination = { _ in
-                worker.cancel()
+            if Task.isCancelled {
+                return nil
             }
-        }
-    }
 
-    private func recordEmitted(_ rows: [LibraryConversationRow]) {
-        for row in rows {
-            discoveredIdentities.insert(row.identity)
-            if let path = row.identity.canonicalFilePath {
-                discoveredCanonicalPaths.insert(path)
+            if !batch.isEmpty {
+                let recorded = await scanner.recordEmittedIfNotCancelled(batch)
+                guard recorded else {
+                    return nil
+                }
             }
+
+            isFinished = true
+            return DiscoveryBatchResult(
+                rows: batch,
+                unreadableRoots: unreadableRoots,
+                isComplete: true
+            )
         }
     }
 

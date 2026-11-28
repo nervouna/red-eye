@@ -474,6 +474,50 @@ struct SessionLibraryTests {
         #expect(uniqueIds.count == 6)
     }
 
+    @Test("Discovery scanner only marks consumed batches as discovered when consumer stops after batch 1")
+    func discoveryScannerPullBasedBatchConsumption() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let root = tempDir.appendingPathComponent("sessions", isDirectory: true)
+        for index in 0..<20 {
+            let file = root.appendingPathComponent(String(format: "session-%02d.jsonl", index))
+            try writeSessionFile(
+                at: file,
+                sessionId: String(format: "00000000-0000-0000-0000-%012d", index),
+                cwd: "/tmp/proj"
+            )
+        }
+
+        let scanner = SessionDiscoveryScanner()
+        let firstTask = Task {
+            var collected: [LibraryConversationRow] = []
+            for await batch in await scanner.discover(roots: [root], batchSize: 2) {
+                collected.append(contentsOf: batch.rows)
+                break
+            }
+            return collected
+        }
+        let firstBatchRows = await firstTask.value
+        #expect(firstBatchRows.count == 2)
+
+        try await Task.sleep(for: .milliseconds(50))
+
+        var resumedRows: [LibraryConversationRow] = []
+        var isComplete = false
+        for await batch in await scanner.discover(roots: [root], batchSize: 2) {
+            resumedRows.append(contentsOf: batch.rows)
+            isComplete = batch.isComplete
+        }
+
+        #expect(isComplete == true)
+        #expect(resumedRows.count == 18)
+
+        let combined = firstBatchRows + resumedRows
+        #expect(combined.count == 20)
+        #expect(Set(combined.map(\.identity)).count == 20)
+    }
+
     @Test("Default session roots honor PI_CODING_AGENT_SESSION_DIR and PI_CODING_AGENT_DIR")
     func defaultSessionRootsResolution() {
         let home = URL(fileURLWithPath: "/Users/tester", isDirectory: true)
@@ -618,6 +662,34 @@ struct SessionLibraryTests {
         #expect(result.matches.first?.identity == rowA.identity)
         #expect(result.truncatedFiles == 1)
         #expect(result.isComplete == false)
+    }
+
+    @Test("Content searcher stops immediately and returns incomplete when called from a cancelled task")
+    func contentSearcherRespectsTaskCancellation() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileA = tempDir.appendingPathComponent("a.jsonl")
+        try writeSessionFile(
+            at: fileA,
+            sessionId: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            cwd: "/tmp/a",
+            extraLines: [
+                #"{"type":"message","id":"1","parentId":null,"timestamp":"2025-05-01T10:00:01.000Z","message":{"role":"user","content":"needle in file"}}"#
+            ]
+        )
+
+        let rowA = makeRow(filePath: fileA.path, title: "A", lastUpdated: Date())
+        let searcher = SessionContentSearcher()
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await searcher.search(rows: [rowA], query: "needle")
+        }
+        let result = await task.value
+
+        #expect(result.isComplete == false)
+        #expect(result.matches.isEmpty)
     }
 
     @Test("Safe trash refuses active or ephemeral sessions and trashes closed saved files")
