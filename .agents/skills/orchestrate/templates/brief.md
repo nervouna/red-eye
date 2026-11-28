@@ -6,7 +6,7 @@ Implement issue #<N> exactly as specified. The issue body is the spec; read all 
 
     gh issue view <N> --repo <owner/repo>
 
-Start from the latest main, whatever your workspace was created from:
+Start from the latest main, whatever your workspace was created from (if this worktree is already on `<N>-<slug>`, verify it starts from `origin/main`):
 
     git fetch origin
     git switch -c <N>-<slug> origin/main
@@ -16,8 +16,8 @@ Then read `AGENTS.md` in full, `.github/pull_request_template.md`, and <the file
 ## Environment facts
 
 - <Toolchain and versions. No new dependencies and no tool installs unless the issue says so.>
-- <Sandbox and network: run local build and test commands inside the sandbox (`BypassSandbox: false`). Run `git fetch`, `git push`, and `gh` as separate prefix-matchable commands without `$(...)` or shell variable wrappers.>
-- <Machine-wide resources and queues (for example desktop test locks or device queues): which command holds the lock, `WaitMsBeforeAsync` and `NotificationTimeoutSeconds` for long runs, how long a run takes, how often to run it.>
+- <Harness and sandbox rules. In `agy`: run local build and test commands inside the sandbox (`BypassSandbox: false`), and run `git fetch`, `git push`, and `gh` as separate prefix-matchable commands without `$(...)` or shell variable wrappers. In `pi`: run commands directly in this worktree without modifying files outside it.>
+- <Machine-wide resources and queues (for example desktop test locks or device queues): which command holds the lock, timeout settings for long runs, how long a run takes, how often to run it.>
 - <Whether the user is at the machine. No screenshots, input events, AppleScript or permission changes.>
 - <Parallel work: which files belong to another implementer, where your shared registration goes.>
 
@@ -35,7 +35,7 @@ Then read `AGENTS.md` in full, `.github/pull_request_template.md`, and <the file
 - If the spec is wrong or contradictory, or you are blocked, stop and report. Do not improvise, and never bend a check until it passes.
 - Do not expand the scope beyond the issue.
 - Do not add verification runs beyond the acceptance commands (scratch tests, screenshot comparisons, probes). Say in Deviations what you could not check.
-- Stop every background task (`manage_task`) and child process you started (log streams, watchers, loops, servers) before you report.
+- Stop every background task and child process you started (log streams, watchers, loops, servers; including `manage_task` jobs in `agy`) before you report.
 
 ## Report (your final message, in this structure)
 
