@@ -262,6 +262,9 @@ struct PiRPCWorkerTests {
                 emit(type='message_update', assistantMessageEvent={'type': 'text_delta', 'contentIndex': 0, 'delta': f'd{i}'})
             emit(type='agent_settled', aborted=False)
             reply(command, 'done')
+            sys.stdout.flush()
+            sys.stderr.flush()
+            sys.stdin.read()
             """, inboundEventBufferLimit: 8) { worker in
             let response = try await worker.send(.getState, timeout: .seconds(3))
             #expect(response.data == .string("done"))
