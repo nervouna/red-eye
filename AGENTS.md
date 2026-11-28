@@ -16,6 +16,8 @@ Update the spec that owns a decision and link to it elsewhere. Discuss changes i
 
 Red Eye is developed with the [orchestrate](.agents/skills/orchestrate/SKILL.md) skill.
 
+Ownership: the orchestrator owns this repository's codebase, architecture, product/technical decisions and ongoing maintenance. The user acts as product requester and should not be interrupted for implementation or design choices; any task requiring human action (OS permissions, signing, cold-boot/Gatekeeper checks, releases or repo visibility) is tracked in a dedicated issue without blocking development.
+
 Orchestrator standing grants: push, create issues and comments, dispatch without showing each spec and merge accepted pull requests. Ask the user before tagging or publishing releases, making the repository public or taking any action outside these grants.
 
 ## Verification
