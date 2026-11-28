@@ -101,7 +101,9 @@ public struct RedEyeRootView: View {
 
             ToolbarItem(placement: .navigation) {
                 if windowState.backgroundNeedsInput.count > 0 {
-                    Button(action: windowState.jumpToNeedsInput) {
+                    Button {
+                        windowState.jumpToNeedsInput()
+                    } label: {
                         Label("Needs Input (\(windowState.backgroundNeedsInput.count))", systemImage: "exclamationmark.bubble")
                     }
                     .help("Jump to the next conversation needing input")
@@ -137,7 +139,7 @@ public struct RedEyeRootView: View {
 
             ToolbarItem(placement: .primaryAction) {
                 if windowState.session.isRunActive {
-                    Button("Stop Run", systemImage: "stop.circle", action: windowState.session.stopRun)
+                    Button("Stop Run", systemImage: "stop.circle") { windowState.session.stopRun() }
                         .disabled(!windowState.session.canStopRun)
                 }
             }

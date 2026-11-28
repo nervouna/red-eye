@@ -69,7 +69,9 @@ public struct ConversationWorkspaceView: View {
         let state = session.controls
         return HStack {
             if state.sessionFile == nil && state.workerPhase != .ready {
-                Button(action: windowState.chooseWorkspace) {
+                Button {
+                    windowState.chooseWorkspace()
+                } label: {
                     Label(windowState.selectedWorkspacePath ?? "Choose Workspace…", systemImage: "folder")
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -128,7 +130,7 @@ private struct ConversationInputView: View {
                     if state.workerPhase == .ready || state.workerPhase == .starting {
                         Button("Disconnect Pi") { Task { await session.shutdown() } }
                     } else if case .failed = state.workerPhase, state.sessionFile == nil {
-                        Button("Choose Pi…", action: windowState.choosePiExecutable)
+                        Button("Choose Pi…") { windowState.choosePiExecutable() }
                     }
                     Button("Dismiss", systemImage: "xmark") { session.dismissError() }
                         .labelStyle(.iconOnly)
@@ -305,7 +307,7 @@ private struct ConversationInputView: View {
                 thinkingPicker(state)
                 Spacer(minLength: 0)
                 if state.directShellCommandId != nil {
-                    Button("Stop Shell Command", action: session.stopDirectShell)
+                    Button("Stop Shell Command") { session.stopDirectShell() }
                 } else {
                     if session.isRunActive && !shell {
                         Button("Steer Next Turn") { windowState.routeComposerSubmission(steering: true, palette: palette) }

@@ -23,8 +23,8 @@ public struct ConversationsSidebarView: View {
                 Spacer()
                 Menu("Library Actions", systemImage: "ellipsis.circle") {
                     Button("Open Pi Conversation…") { Task { await windowState.openConversation() } }
-                    Button("Add History Folder…", action: windowState.addHistoryFolder)
-                    Button("Refresh History", action: windowState.refreshLibrary)
+                    Button("Add History Folder…") { windowState.addHistoryFolder() }
+                    Button("Refresh History") { windowState.refreshLibrary() }
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -84,7 +84,10 @@ public struct ConversationsSidebarView: View {
                 .focused($isSearchFocused)
                 .accessibilityLabel("Search conversations")
             HStack {
-                Picker("Group by", selection: Binding(get: { windowState.preferences.groupingMode }, set: windowState.setGroupingMode)) {
+                Picker("Group by", selection: Binding(
+                    get: { windowState.preferences.groupingMode },
+                    set: { windowState.setGroupingMode($0) }
+                )) {
                     ForEach(ConversationGroupingMode.allCases) { mode in Text(mode.displayName).tag(mode) }
                 }
                 .labelsHidden()
@@ -121,7 +124,7 @@ public struct ConversationsSidebarView: View {
             if !windowState.unavailableLibraryRoots.isEmpty {
                 HStack {
                     Text("Some folders unavailable").help(windowState.unavailableLibraryRoots.map(\.path).joined(separator: "\n"))
-                    Button("Retry", action: windowState.refreshLibrary)
+                    Button("Retry") { windowState.refreshLibrary() }
                 }
             }
             if !windowState.libraryDiscoveryComplete { Text("Loading history...") }
