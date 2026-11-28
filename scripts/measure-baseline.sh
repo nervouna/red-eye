@@ -105,62 +105,52 @@ fi
 BUNDLE_BYTES="$(find "$APP_PATH" -type f -exec stat -f %z {} + | awk '{sum += $1} END {print sum + 0}')"
 
 LAUNCH_SAMPLES_JSON="$(python3 - "$EXEC_PATH" "$LAUNCH_RUNS" <<'PYEOF'
-import ctypes
-import ctypes.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import time
 
 exec_path = sys.argv[1]
 runs = int(sys.argv[2])
 
-class RUsageInfoV4(ctypes.Structure):
-    _fields_ = [
-        ("ri_uuid", ctypes.c_uint8 * 16),
-        ("ri_user_time", ctypes.c_uint64),
-        ("ri_system_time", ctypes.c_uint64),
-        ("ri_pkg_idle_wkups", ctypes.c_uint64),
-        ("ri_interrupt_wkups", ctypes.c_uint64),
-        ("ri_pageins", ctypes.c_uint64),
-        ("ri_wired_size", ctypes.c_uint64),
-        ("ri_resident_size", ctypes.c_uint64),
-        ("ri_phys_footprint", ctypes.c_uint64),
-        ("ri_reserved", ctypes.c_uint64 * 27),
-    ]
-
-libsystem = ctypes.CDLL(ctypes.util.find_library("System") or "/usr/lib/libSystem.B.dylib")
-libsystem.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(RUsageInfoV4)]
-libsystem.proc_pid_rusage.restype = ctypes.c_int
-
 samples = []
 for _ in range(runs):
-    t0 = time.monotonic_ns()
-    proc = subprocess.Popen(
-        [exec_path],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    try:
-        info = RUsageInfoV4()
-        deadline = t0 + 10_000_000_000
-        while time.monotonic_ns() < deadline:
-            if proc.poll() is not None:
-                raise RuntimeError(f"RedEye exited prematurely with code {proc.returncode}")
-            rc = libsystem.proc_pid_rusage(proc.pid, 4, ctypes.byref(info))
-            if rc == 0 and info.ri_phys_footprint > 0:
-                break
-            time.sleep(0.002)
-        t1 = time.monotonic_ns()
-        samples.append(round((t1 - t0) / 1_000_000.0, 2))
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=3.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+    with tempfile.TemporaryDirectory(prefix="redeye-launch-") as tmpdir:
+        ready_file = os.path.join(tmpdir, "ready")
+        env = os.environ.copy()
+        env["REDEYE_LAUNCH_READY_FILE"] = ready_file
+
+        t0 = time.monotonic_ns()
+        proc = subprocess.Popen(
+            [exec_path],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = t0 + 10_000_000_000
+            ready = False
+            while time.monotonic_ns() < deadline:
+                if os.path.exists(ready_file) and os.path.getsize(ready_file) > 0:
+                    ready = True
+                    break
+                if proc.poll() is not None:
+                    raise RuntimeError(f"RedEye exited prematurely with code {proc.returncode}")
+                time.sleep(0.002)
+            if not ready:
+                raise RuntimeError("Timed out waiting for REDEYE_LAUNCH_READY_FILE after 10s")
+            t1 = time.monotonic_ns()
+            samples.append(round((t1 - t0) / 1_000_000.0, 2))
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 print(json.dumps(samples))
 PYEOF

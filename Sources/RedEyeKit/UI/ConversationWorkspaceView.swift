@@ -5,6 +5,7 @@ public struct ConversationWorkspaceView: View {
     @FocusState private var isComposerFocused: Bool
     @State private var selectedModelPlaceholder = "Pi default"
     @State private var selectedThinkingPlaceholder = "Default"
+    @MainActor private static var hasReportedLaunchReady = false
 
     public init(windowState: WindowState) {
         self.windowState = windowState
@@ -33,6 +34,9 @@ public struct ConversationWorkspaceView: View {
             Divider()
 
             composerView
+                .onAppear {
+                    reportLaunchReadyIfNeeded()
+                }
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
@@ -151,5 +155,17 @@ public struct ConversationWorkspaceView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Context not available")
+    }
+
+    private func reportLaunchReadyIfNeeded() {
+        guard !Self.hasReportedLaunchReady else { return }
+        guard let readyPath = ProcessInfo.processInfo.environment["REDEYE_LAUNCH_READY_FILE"],
+              !readyPath.isEmpty else {
+            return
+        }
+        Self.hasReportedLaunchReady = true
+        let timestamp = String(format: "%.6f", Date().timeIntervalSince1970)
+        let url = URL(fileURLWithPath: readyPath)
+        try? Data(timestamp.utf8).write(to: url, options: [.atomic])
     }
 }

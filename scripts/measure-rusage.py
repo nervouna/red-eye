@@ -89,7 +89,7 @@ def get_timebase_ns_per_tick() -> float:
 def read_rusage(pid: int) -> RUsageInfoV4 | None:
     info = RUsageInfoV4()
     rc = libsystem.proc_pid_rusage(pid, RUSAGE_INFO_V4, ctypes.byref(info))
-    if rc != 0:
+    if rc != 0 or info.ri_proc_exit_abstime != 0:
         return None
     return info
 
@@ -173,10 +173,13 @@ def main() -> int:
 
     deadline = start_wall + args.duration
     while True:
-        now = time.monotonic()
         info = read_rusage(args.pid)
         if info is None:
-            break
+            print(
+                f"Target process {args.pid} exited before sampling duration ({args.duration}s) completed",
+                file=sys.stderr,
+            )
+            return 1
         end_info = info
         app_footprints.append(int(info.ri_phys_footprint))
 

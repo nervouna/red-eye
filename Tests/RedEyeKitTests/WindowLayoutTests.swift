@@ -162,4 +162,78 @@ struct WindowLayoutTests {
         #expect(state.effectiveLayout.conversations == .inline)
         #expect(state.effectiveLayout.sessionInfo == .inline)
     }
+
+    @MainActor
+    @Test("WindowState newConversation preserves non-empty prior drafts and switching restores exact text")
+    func newConversationPreservesDraftsAndSwitchingRestoresText() {
+        let state = WindowState(preferencesStore: nil, windowWidth: 1280)
+        let firstHandle = state.activeDraftHandle
+        state.draftText = "First unsent prompt"
+
+        state.newConversation()
+        let secondHandle = state.activeDraftHandle
+        #expect(secondHandle != firstHandle)
+        #expect(state.draftText.isEmpty)
+        #expect(state.drafts.count == 2)
+        #expect(state.drafts.first(where: { $0.handle == firstHandle })?.text == "First unsent prompt")
+
+        state.draftText = "Second unsent prompt"
+        state.newConversation()
+        let thirdHandle = state.activeDraftHandle
+        #expect(thirdHandle != secondHandle)
+        #expect(state.draftText.isEmpty)
+        #expect(state.drafts.count == 3)
+
+        state.newConversation()
+        #expect(state.activeDraftHandle == thirdHandle)
+        #expect(state.drafts.count == 3)
+
+        state.selectDraft(firstHandle)
+        #expect(state.activeDraftHandle == firstHandle)
+        #expect(state.draftText == "First unsent prompt")
+
+        state.selectDraft(secondHandle)
+        #expect(state.activeDraftHandle == secondHandle)
+        #expect(state.draftText == "Second unsent prompt")
+    }
+
+    @MainActor
+    @Test("WindowState updatePanelWidth clamps and persists without redundant writes")
+    func updatePanelWidthClampsAndPersistsWithoutRedundantWrites() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RedEyePanelWidthTests-\(UUID().uuidString)", isDirectory: true)
+        let prefsURL = tempDir.appendingPathComponent("preferences.json")
+        let store = PreferencesStore(fileURL: prefsURL)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let state = WindowState(
+            preferences: AppPreferences(conversationsWidth: 250, sessionInfoWidth: 290),
+            preferencesStore: store,
+            windowWidth: 1280
+        )
+
+        state.updatePanelWidth(panel: .conversations, width: 280)
+        #expect(state.preferences.conversationsWidth == 280)
+        #expect(store.load().conversationsWidth == 280)
+
+        try FileManager.default.removeItem(at: prefsURL)
+        state.updatePanelWidth(panel: .conversations, width: 280)
+        #expect(!FileManager.default.fileExists(atPath: prefsURL.path))
+
+        state.updatePanelWidth(panel: .conversations, width: 100)
+        #expect(state.preferences.conversationsWidth == AppPreferences.conversationsWidthRange.lowerBound)
+        #expect(store.load().conversationsWidth == AppPreferences.conversationsWidthRange.lowerBound)
+
+        state.updatePanelWidth(panel: .conversations, width: 500)
+        #expect(state.preferences.conversationsWidth == AppPreferences.conversationsWidthRange.upperBound)
+        #expect(store.load().conversationsWidth == AppPreferences.conversationsWidthRange.upperBound)
+
+        state.updatePanelWidth(panel: .sessionInfo, width: 100)
+        #expect(state.preferences.sessionInfoWidth == AppPreferences.sessionInfoWidthRange.lowerBound)
+        #expect(store.load().sessionInfoWidth == AppPreferences.sessionInfoWidthRange.lowerBound)
+
+        state.updatePanelWidth(panel: .sessionInfo, width: 600)
+        #expect(state.preferences.sessionInfoWidth == AppPreferences.sessionInfoWidthRange.upperBound)
+        #expect(store.load().sessionInfoWidth == AppPreferences.sessionInfoWidthRange.upperBound)
+    }
 }

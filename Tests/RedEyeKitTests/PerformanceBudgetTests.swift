@@ -200,4 +200,40 @@ struct PerformanceBudgetTests {
         #expect(!spawnedChildren.passesBudgets())
         #expect(spawnedChildren.budgetViolations().count == 1)
     }
+
+    @Test("measure-rusage.py exits non-zero when target process exits before duration")
+    func measureRusageExitsNonZeroOnEarlyProcessExit() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let scriptURL = repoRoot.appendingPathComponent("scripts/measure-rusage.py")
+        #expect(FileManager.default.fileExists(atPath: scriptURL.path))
+
+        let shortLived = Process()
+        shortLived.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        shortLived.arguments = ["0.2"]
+        try shortLived.run()
+        defer {
+            if shortLived.isRunning {
+                shortLived.terminate()
+            }
+            shortLived.waitUntilExit()
+        }
+
+        let sampler = Process()
+        sampler.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        sampler.arguments = [
+            scriptURL.path,
+            "--pid", String(shortLived.processIdentifier),
+            "--duration", "2",
+            "--interval", "0.1"
+        ]
+        sampler.standardOutput = FileHandle.nullDevice
+        sampler.standardError = FileHandle.nullDevice
+        try sampler.run()
+        sampler.waitUntilExit()
+
+        #expect(sampler.terminationStatus != 0)
+    }
 }
