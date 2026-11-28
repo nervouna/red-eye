@@ -12,6 +12,12 @@
 
 Update the spec that owns a decision and link to it elsewhere. Discuss changes in Chinese; write code and repository documents in English.
 
+## Workflow
+
+Red Eye is developed with the [orchestrate](.agents/skills/orchestrate/SKILL.md) skill.
+
+Orchestrator standing grants: push, create issues and comments, dispatch without showing each spec and merge accepted pull requests. Ask the user before tagging or publishing releases, making the repository public or taking any action outside these grants.
+
 ## Verification
 
 There is no app build or test target yet. For documentation changes, render the Markdown and check relative links and heading anchors. Report the checks you ran. GUI performance budgets are targets, not measured results.
