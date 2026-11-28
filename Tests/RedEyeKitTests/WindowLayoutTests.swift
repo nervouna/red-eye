@@ -296,6 +296,38 @@ struct WindowLayoutTests {
 
         await firstSession.shutdown()
     }
+
+    @MainActor
+    @Test("WindowState syncs displayedHandles union across windows and unregisters on deinit")
+    func windowStateDisplayedHandlesUnionAndDeinit() async throws {
+        let registry = SessionRegistry()
+        var firstWindow: WindowState? = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        let handleA = try #require(firstWindow?.activeDraftHandle)
+        #expect(registry.displayedHandles == [handleA])
+
+        firstWindow?.draftText = "Draft A"
+        firstWindow?.newConversation()
+        let handleB = try #require(firstWindow?.activeDraftHandle)
+        #expect(handleB != handleA)
+        #expect(registry.displayedHandles == [handleB])
+
+        var secondWindow: WindowState? = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        secondWindow?.selectDraft(handleA)
+        #expect(registry.displayedHandles == [handleA, handleB])
+
+        secondWindow = nil
+        let deadline = ContinuousClock.now + .seconds(2)
+        while registry.displayedHandles != [handleB] {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        firstWindow = nil
+        while !registry.displayedHandles.isEmpty {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
 }
 
 private actor RegistryTestWorker: PiRPCWorkerClient {

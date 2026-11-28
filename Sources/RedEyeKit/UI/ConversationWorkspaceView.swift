@@ -48,7 +48,7 @@ public struct ConversationWorkspaceView: View {
     private func workspaceHeader(_ session: SessionCoordinator) -> some View {
         let state = session.controls
         return HStack {
-            if state.workerPhase == .dormant || (state.workerPhase != .ready && state.sessionFile == nil) {
+            if state.sessionFile == nil && state.workerPhase != .ready {
                 Button(action: windowState.chooseWorkspace) {
                     Label(windowState.selectedWorkspacePath ?? "Choose Workspace…", systemImage: "folder")
                         .lineLimit(1)
@@ -62,8 +62,7 @@ public struct ConversationWorkspaceView: View {
                     .help(path)
             }
             Spacer()
-            if let file = state.sessionFile, let directory = state.workingDirectory,
-               state.workerPhase == .closed || failed(state.workerPhase) {
+            if state.needsExplicitResume, let file = state.sessionFile, let directory = state.workingDirectory {
                 Button("Resume Conversation") {
                     session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
                 }
@@ -73,11 +72,6 @@ public struct ConversationWorkspaceView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-    }
-
-    private func failed(_ phase: WorkerPhase) -> Bool {
-        if case .failed = phase { return true }
-        return false
     }
 
     private func reportLaunchReadyIfNeeded() {

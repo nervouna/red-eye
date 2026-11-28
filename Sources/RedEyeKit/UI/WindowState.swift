@@ -70,8 +70,13 @@ public final class WindowState {
     public var conversationsSearchQuery: String
     public var focusTarget: WindowFocusTarget
     public var focusRequestCounter: Int
+    public let windowID = UUID()
     public private(set) var drafts: [DraftConversation]
-    public var activeDraftHandle: SessionHandle
+    public var activeDraftHandle: SessionHandle {
+        didSet {
+            sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
+        }
+    }
 
     private let preferencesStore: PreferencesStore?
     private let sessionRegistry: SessionRegistry
@@ -116,6 +121,15 @@ public final class WindowState {
                 draftText: initialDraft.text,
                 executableURL: executableURL
             )
+        }
+        sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
+    }
+
+    deinit {
+        let registry = sessionRegistry
+        let id = windowID
+        Task { @MainActor in
+            registry.unregisterWindow(id)
         }
     }
 
