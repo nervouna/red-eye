@@ -134,6 +134,56 @@ struct SessionCoordinatorTests {
         }
     }
 
+    @Test func failedResumeRetainsSessionFileAndWorkspaceAndRetriesResume() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seedFile = try savedConversation(in: root, workspace: workspace)
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(seedFile)
+        let canonicalWorkspace = workspace.standardizedFileURL.resolvingSymlinksInPath()
+
+        @MainActor final class ResumeFactoryState {
+            var shouldFail = true
+            var launchedModes: [PiWorkerLaunchOptions.SessionMode] = []
+        }
+        let factoryState = ResumeFactoryState()
+        let worker = ConversationWorker(generation: 1, sessionFile: canonicalFile)
+        let session = SessionCoordinator { _, mode in
+            factoryState.launchedModes.append(mode)
+            if factoryState.shouldFail {
+                throw PiExecutableResolverError.missingExecutable(nil)
+            }
+            return worker
+        }
+
+        session.resumeSavedSession(sessionFile: seedFile, workingDirectory: workspace)
+        #expect(session.state.sessionFile == canonicalFile)
+        #expect(session.state.workingDirectory == canonicalWorkspace)
+
+        try await eventually {
+            if case .failed = session.state.workerPhase { return true }
+            return false
+        }
+        #expect(session.state.sessionFile == canonicalFile)
+        #expect(session.state.workingDirectory == canonicalWorkspace)
+
+        session.draftText = "Do not create new session"
+        session.submitDraft()
+        #expect(factoryState.launchedModes == [.resume(sessionFile: canonicalFile)])
+        #expect(session.state.lastError == "Resume the saved conversation before sending. Your draft has not been sent.")
+
+        factoryState.shouldFail = false
+        session.resumeSavedSession(sessionFile: seedFile, workingDirectory: workspace)
+        try await eventually { session.state.workerPhase == .ready }
+        #expect(factoryState.launchedModes == [.resume(sessionFile: canonicalFile), .resume(sessionFile: canonicalFile)])
+        #expect(session.state.sessionFile == canonicalFile)
+        #expect(session.state.workingDirectory == canonicalWorkspace)
+        #expect(session.draftText == "Do not create new session")
+        await session.shutdown()
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [
@@ -178,13 +228,15 @@ private actor ConversationWorker: PiRPCWorkerClient {
     nonisolated let generation: WorkerGeneration
     nonisolated let events: AsyncStream<PiRPCWorkerEvent>
     private let stream: AsyncStream<PiRPCWorkerEvent>.Continuation
+    private let sessionFile: URL
     private var prompt: CheckedContinuation<PiRPCResponse, Error>?
     private(set) var commands: [PiRPCCommand] = []
     private(set) var answers: [ExtensionUIResponse] = []
     private(set) var promptCount = 0
 
-    init(generation: UInt64) {
+    init(generation: UInt64, sessionFile: URL = ConversationWorker.file) {
         self.generation = WorkerGeneration(rawValue: generation)
+        self.sessionFile = sessionFile
         (events, stream) = AsyncStream.makeStream()
     }
 
@@ -193,7 +245,7 @@ private actor ConversationWorker: PiRPCWorkerClient {
         switch command {
         case .getState:
             return PiRPCResponse(success: true, data: .object([
-                "sessionId": .string("saved"), "sessionFile": .string(Self.file.path), "thinkingLevel": .string("off"),
+                "sessionId": .string("saved"), "sessionFile": .string(sessionFile.path), "thinkingLevel": .string("off"),
                 "isStreaming": .bool(false), "isCompacting": .bool(false), "autoCompactionEnabled": .bool(true),
                 "steeringMode": .string("one-at-a-time"), "followUpMode": .string("one-at-a-time"),
                 "messageCount": .number(0), "pendingMessageCount": .number(0)

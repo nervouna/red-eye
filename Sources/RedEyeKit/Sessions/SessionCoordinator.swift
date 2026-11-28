@@ -162,7 +162,12 @@ public final class SessionCoordinator {
 
     public func resumeSavedSession(sessionFile: URL, workingDirectory: URL) {
         guard worker == nil, launch == nil, !closing else { return }
-        start(in: workingDirectory, mode: .resume(sessionFile: sessionFile))
+        let canonicalSessionFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let canonicalWorkspace = workingDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        live.sessionFile = canonicalSessionFile
+        live.workingDirectory = canonicalWorkspace
+        publish()
+        start(in: canonicalWorkspace, mode: .resume(sessionFile: canonicalSessionFile))
     }
 
     public func copyLastReply() async -> String? {

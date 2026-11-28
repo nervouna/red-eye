@@ -122,7 +122,8 @@ struct WindowLayoutTests {
         let state = WindowState(
             preferences: AppPreferences(showConversations: true, showSessionInfo: true),
             preferencesStore: store,
-            windowWidth: 1280
+            windowWidth: 1280,
+            sessionRegistry: SessionRegistry()
         )
         state.draftText = "Unsent prompt text"
         state.focusTarget = .conversations
@@ -149,7 +150,8 @@ struct WindowLayoutTests {
         let state = WindowState(
             preferences: AppPreferences(showConversations: true, showSessionInfo: true),
             preferencesStore: nil,
-            windowWidth: 1280
+            windowWidth: 1280,
+            sessionRegistry: SessionRegistry()
         )
 
         state.windowWidth = 650
@@ -166,7 +168,7 @@ struct WindowLayoutTests {
     @MainActor
     @Test("WindowState newConversation preserves non-empty prior drafts and switching restores exact text")
     func newConversationPreservesDraftsAndSwitchingRestoresText() {
-        let state = WindowState(preferencesStore: nil, windowWidth: 1280)
+        let state = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: SessionRegistry())
         let firstHandle = state.activeDraftHandle
         state.draftText = "First unsent prompt"
 
@@ -209,7 +211,8 @@ struct WindowLayoutTests {
         let state = WindowState(
             preferences: AppPreferences(conversationsWidth: 250, sessionInfoWidth: 290),
             preferencesStore: store,
-            windowWidth: 1280
+            windowWidth: 1280,
+            sessionRegistry: SessionRegistry()
         )
 
         state.updatePanelWidth(panel: .conversations, width: 280)
@@ -235,5 +238,117 @@ struct WindowLayoutTests {
         state.updatePanelWidth(panel: .sessionInfo, width: 600)
         #expect(state.preferences.sessionInfoWidth == AppPreferences.sessionInfoWidthRange.upperBound)
         #expect(store.load().sessionInfoWidth == AppPreferences.sessionInfoWidthRange.upperBound)
+    }
+
+    @MainActor
+    @Test("Shared SessionRegistry rebinds recreated WindowState and deduplicates saved sessions")
+    func sharedSessionRegistryRebindsAndDeduplicates() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RedEyeRegistryTests-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appendingPathComponent("saved.jsonl")
+        try Data("{\"type\":\"session\",\"version\":3,\"id\":\"shared-session\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"\(workspace.path)\"}\n".utf8)
+            .write(to: sessionFile)
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let symlinkFile = root.appendingPathComponent("alias.jsonl")
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: sessionFile)
+
+        var launches = 0
+        let worker = RegistryTestWorker(generation: 1, sessionFile: canonicalFile)
+        let registry = SessionRegistry { _, _ in
+            launches += 1
+            return worker
+        }
+
+        let firstWindow = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        let firstSession = firstWindow.openSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        defer { Task { await firstSession.shutdown() } }
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while firstSession.state.workerPhase != .ready {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        firstWindow.draftText = "Keep unsent draft"
+        await worker.emit(.extensionUIRequest(.confirm(id: "dlg-1", title: "Confirm", message: "Proceed?", timeout: nil)))
+        while firstSession.state.blockingDialogs.count != 1 {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(launches == 1)
+
+        let secondWindow = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        #expect(secondWindow.session === firstSession)
+        #expect(secondWindow.draftText == "Keep unsent draft")
+        #expect(secondWindow.session.state.blockingDialogs.count == 1)
+        #expect(secondWindow.session.state.timelineRows == firstSession.state.timelineRows)
+
+        let reopened = secondWindow.openSavedSession(sessionFile: symlinkFile, workingDirectory: workspace)
+        #expect(reopened === firstSession)
+        #expect(secondWindow.session === firstSession)
+        #expect(launches == 1)
+        #expect(secondWindow.draftText == "Keep unsent draft")
+        #expect(secondWindow.session.state.blockingDialogs.count == 1)
+
+        await firstSession.shutdown()
+    }
+}
+
+private actor RegistryTestWorker: PiRPCWorkerClient {
+    nonisolated let generation: WorkerGeneration
+    nonisolated let events: AsyncStream<PiRPCWorkerEvent>
+    private let stream: AsyncStream<PiRPCWorkerEvent>.Continuation
+    private let sessionFile: URL
+
+    init(generation: UInt64, sessionFile: URL) {
+        self.generation = WorkerGeneration(rawValue: generation)
+        self.sessionFile = sessionFile
+        (events, stream) = AsyncStream.makeStream()
+    }
+
+    func send(_ command: PiRPCCommand, timeout: Duration?) async throws -> PiRPCResponse {
+        switch command {
+        case .getState:
+            return PiRPCResponse(success: true, data: .object([
+                "sessionId": .string("shared-session"),
+                "sessionFile": .string(sessionFile.path),
+                "thinkingLevel": .string("off"),
+                "isStreaming": .bool(false),
+                "isCompacting": .bool(false),
+                "autoCompactionEnabled": .bool(true),
+                "steeringMode": .string("one-at-a-time"),
+                "followUpMode": .string("one-at-a-time"),
+                "messageCount": .number(0),
+                "pendingMessageCount": .number(0)
+            ]))
+        case .getEntries:
+            return PiRPCResponse(success: true, data: .object([
+                "leafId": .string("e1"),
+                "entries": .array([
+                    .object([
+                        "id": .string("e1"),
+                        "type": .string("message"),
+                        "message": .object(["role": .string("user"), "content": .string("Saved message")])
+                    ])
+                ])
+            ]))
+        default:
+            return PiRPCResponse(success: true)
+        }
+    }
+
+    func sendExtensionUIResponse(_ response: ExtensionUIResponse) {}
+
+    func emit(_ inbound: PiRPCInboundRecord) {
+        stream.yield(.inbound(inbound))
+    }
+
+    func shutdown() {
+        stream.yield(.terminated(exitCode: 0, unexpected: false))
+        stream.finish()
     }
 }

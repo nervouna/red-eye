@@ -74,16 +74,17 @@ public final class WindowState {
     public var activeDraftHandle: SessionHandle
 
     private let preferencesStore: PreferencesStore?
-    private var sessions: [SessionHandle: SessionCoordinator]
+    private let sessionRegistry: SessionRegistry
 
     public init(
         draftText: String = "",
         preferences: AppPreferences? = nil,
         preferencesStore: PreferencesStore? = PreferencesStore(),
-        windowWidth: Double = 1280
+        windowWidth: Double = 1280,
+        sessionRegistry: SessionRegistry = .shared
     ) {
-        let initialDraft = DraftConversation(text: draftText)
         self.preferencesStore = preferencesStore
+        self.sessionRegistry = sessionRegistry
         let loadedPreferences = (preferences ?? preferencesStore?.load() ?? AppPreferences()).clamped()
         self.preferences = loadedPreferences
         self.windowWidth = windowWidth
@@ -93,25 +94,50 @@ public final class WindowState {
         self.conversationsSearchQuery = ""
         self.focusTarget = .composer
         self.focusRequestCounter = 0
-        self.drafts = [initialDraft]
-        self.activeDraftHandle = initialDraft.handle
-        self.sessions = [initialDraft.handle: Self.makeSession(for: initialDraft, preferences: loadedPreferences)]
+
+        let executableURL = loadedPreferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        if draftText.isEmpty, !sessionRegistry.orderedHandles.isEmpty {
+            let existingDrafts = sessionRegistry.orderedHandles.compactMap { handle in
+                sessionRegistry.sessions[handle].map(Self.makeDraft(from:))
+            }
+            self.drafts = existingDrafts
+            let preferredHandle = existingDrafts.last(where: { draft in
+                guard let coordinator = sessionRegistry.sessions[draft.handle] else { return false }
+                return coordinator.state.workerPhase != .dormant || !coordinator.draftText.isEmpty
+            })?.handle ?? existingDrafts.last!.handle
+            self.activeDraftHandle = preferredHandle
+        } else {
+            let initialDraft = DraftConversation(text: draftText)
+            self.drafts = [initialDraft]
+            self.activeDraftHandle = initialDraft.handle
+            _ = sessionRegistry.coordinator(
+                for: initialDraft.handle,
+                workingDirectory: initialDraft.workspacePath.map { URL(fileURLWithPath: $0) },
+                draftText: initialDraft.text,
+                executableURL: executableURL
+            )
+        }
     }
 
     public var session: SessionCoordinator {
-        if let session = sessions[activeDraftHandle] { return session }
-        let draft = activeDraft ?? DraftConversation(handle: activeDraftHandle)
-        let session = Self.makeSession(for: draft, preferences: preferences)
-        sessions[activeDraftHandle] = session
-        return session
+        sessionRegistry.coordinator(
+            for: activeDraftHandle,
+            workingDirectory: activeDraft?.workspacePath.map { URL(fileURLWithPath: $0) },
+            draftText: activeDraft?.text ?? "",
+            executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        )
     }
 
-    private static func makeSession(for draft: DraftConversation, preferences: AppPreferences) -> SessionCoordinator {
-        SessionCoordinator(
-            state: SessionState(
-                handle: draft.handle, workingDirectory: draft.workspacePath.map { URL(fileURLWithPath: $0) }, draftText: draft.text
-            ),
-            executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+    private static func makeDraft(from coordinator: SessionCoordinator) -> DraftConversation {
+        let text = coordinator.draftText
+        let title = coordinator.controls.temporaryTitle
+            ?? coordinator.controls.sessionName
+            ?? DraftConversation.defaultTitle(for: text)
+        return DraftConversation(
+            handle: coordinator.state.handle,
+            text: text,
+            title: title,
+            workspacePath: coordinator.controls.workingDirectory?.path
         )
     }
 
@@ -240,12 +266,20 @@ public final class WindowState {
     private func addConversation() {
         let draft = DraftConversation()
         drafts.append(draft)
-        sessions[draft.handle] = Self.makeSession(for: draft, preferences: preferences)
+        _ = sessionRegistry.coordinator(
+            for: draft.handle,
+            workingDirectory: draft.workspacePath.map { URL(fileURLWithPath: $0) },
+            draftText: draft.text,
+            executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        )
         activeDraftHandle = draft.handle
         focusComposer()
     }
 
     public func selectDraft(_ handle: SessionHandle) {
+        if let existing = sessionRegistry.sessions[handle], !drafts.contains(where: { $0.handle == handle }) {
+            drafts.append(Self.makeDraft(from: existing))
+        }
         guard drafts.contains(where: { $0.handle == handle }) else { return }
         activeDraftHandle = handle
         focusComposer()
@@ -258,11 +292,11 @@ public final class WindowState {
         guard panel.runModal() == .OK, let executable = panel.url else { return }
         preferences.customPiExecutablePath = executable.path
         persistPreferences()
-        for session in sessions.values { session.chooseExecutable(executable) }
+        sessionRegistry.chooseExecutable(executable)
     }
 
     var hasUnsentDrafts: Bool {
-        sessions.values.contains { !$0.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        sessionRegistry.hasUnsentDrafts
     }
 
     func submitDraft() {
@@ -287,23 +321,41 @@ public final class WindowState {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
+    @discardableResult
+    public func openSavedSession(sessionFile: URL, workingDirectory: URL) -> SessionCoordinator {
+        let executableURL = preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+        let coordinator = sessionRegistry.openSavedSession(
+            sessionFile: sessionFile,
+            workingDirectory: workingDirectory,
+            executableURL: executableURL
+        )
+        if !drafts.contains(where: { $0.handle == coordinator.state.handle }) {
+            drafts.append(Self.makeDraft(from: coordinator))
+        }
+        activeDraftHandle = coordinator.state.handle
+        focusComposer()
+        return coordinator
+    }
+
     public func openConversation() async {
         let panel = NSOpenPanel()
         panel.title = "Open Pi Conversation"
         if let type = UTType(filenameExtension: "jsonl") { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let selected = panel.url else { return }
-        let file = selected.resolvingSymlinksInPath()
-        if let existing = sessions.first(where: { $0.value.controls.sessionFile?.resolvingSymlinksInPath() == file }) {
-            selectDraft(existing.key)
-            if let directory = session.controls.workingDirectory {
-                session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
+        let file = SessionRegistry.canonicalSessionFileURL(selected)
+        if let existing = sessionRegistry.coordinator(forSessionFile: file) {
+            if !drafts.contains(where: { $0.handle == existing.state.handle }) {
+                drafts.append(Self.makeDraft(from: existing))
+            }
+            selectDraft(existing.state.handle)
+            if let directory = existing.controls.workingDirectory {
+                existing.resumeSavedSession(sessionFile: file, workingDirectory: directory)
             }
             return
         }
         let recorded = await Task.detached(priority: .userInitiated) { Self.recordedWorkspace(for: file) }.value
         guard let directory = recorded ?? pickWorkspace() else { return }
-        addConversation()
-        session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
+        _ = openSavedSession(sessionFile: file, workingDirectory: directory)
     }
 
     nonisolated private static func recordedWorkspace(for sessionFile: URL) -> URL? {
