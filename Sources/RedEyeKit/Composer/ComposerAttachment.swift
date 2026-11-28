@@ -221,7 +221,7 @@ public enum ComposerAttachmentValidator {
         for attachment in attachments {
             switch attachment {
             case let .pathReference(_, displayPath):
-                if !trimmedText.contains(displayPath) {
+                if !containsStandalonePathToken(displayPath, in: trimmedText) {
                     referencedPaths.append(displayPath)
                 }
             case let .textFile(url, content, _):
@@ -241,6 +241,34 @@ public enum ComposerAttachmentValidator {
             message: sections.joined(separator: "\n\n"),
             images: images
         )
+    }
+
+    private static func containsStandalonePathToken(_ token: String, in text: String) -> Bool {
+        guard !token.isEmpty else { return false }
+        var searchStart = text.startIndex
+        while searchStart < text.endIndex,
+              let range = text.range(of: token, range: searchStart..<text.endIndex)
+        {
+            if isTokenStartBoundary(in: text, before: range.lowerBound),
+               isTokenEndBoundary(in: text, at: range.upperBound)
+            {
+                return true
+            }
+            searchStart = text.index(after: range.lowerBound)
+        }
+        return false
+    }
+
+    private static func isTokenStartBoundary(in text: String, before index: String.Index) -> Bool {
+        guard index > text.startIndex else { return true }
+        let previous = text[text.index(before: index)]
+        return previous.isWhitespace || ["@", "\"", "'", "`", "(", "[", "{"].contains(previous)
+    }
+
+    private static func isTokenEndBoundary(in text: String, at index: String.Index) -> Bool {
+        guard index < text.endIndex else { return true }
+        let next = text[index]
+        return next.isWhitespace || ["\"", "'", "`", ")", "]", "}", ",", ":", ";", "!", "?"].contains(next)
     }
 
     private static func validateImagePolicy(_ policy: ComposerImagePolicy) throws {

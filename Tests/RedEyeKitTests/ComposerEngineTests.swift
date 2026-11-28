@@ -135,6 +135,32 @@ struct ComposerEngineTests {
         ))
     }
 
+    @Test("ComposerAttachment only deduplicates standalone boundary-delimited path references")
+    func composePromptRespectsPathReferenceTokenBoundaries() throws {
+        let pathRef = ComposerAttachment.pathReference(
+            URL(fileURLWithPath: "/tmp/repo/app.swift"),
+            displayPath: "app.swift"
+        )
+
+        let substringBodyPayload = try ComposerAttachmentValidator.composePrompt(
+            text: "Review myapp.swift",
+            attachments: [pathRef]
+        )
+        #expect(substringBodyPayload.message == "Review myapp.swift\n\nReferenced files:\n- app.swift")
+
+        let standalonePayload = try ComposerAttachmentValidator.composePrompt(
+            text: "Review app.swift",
+            attachments: [pathRef]
+        )
+        #expect(standalonePayload.message == "Review app.swift")
+
+        let atPrefixedPayload = try ComposerAttachmentValidator.composePrompt(
+            text: "Review @app.swift",
+            attachments: [pathRef]
+        )
+        #expect(atPrefixedPayload.message == "Review @app.swift")
+    }
+
     @Test("AtPathSearcher finds workspace files and skips ignored directories")
     func atPathSearcherFindsFilesAndSkipsIgnoredDirectories() async throws {
         let root = FileManager.default.temporaryDirectory
