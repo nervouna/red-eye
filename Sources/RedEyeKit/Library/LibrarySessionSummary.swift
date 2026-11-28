@@ -1,0 +1,51 @@
+import Foundation
+
+struct LibrarySessionSummary: Equatable {
+    let handle: SessionHandle
+    let id: String?
+    let file: URL?
+    let directory: URL?
+    let name: String?
+    let status: LibraryConversationStatus
+    let isEphemeral: Bool
+    let hasWorker: Bool
+    let createdAt: Date
+    let lastActivity: Date?
+
+    init(_ state: SessionState, createdAt: Date, lastActivity: Date?, hasWorker: Bool) {
+        handle = state.handle
+        id = state.sessionId
+        file = state.sessionFile
+        directory = state.workingDirectory
+        name = state.sessionName
+        status = LibraryConversationStatus(rawValue: state.sidebarStatus.rawValue) ?? .draft
+        isEphemeral = state.isEphemeral
+        self.hasWorker = hasWorker
+        self.createdAt = createdAt
+        self.lastActivity = lastActivity
+    }
+
+    func row(identity: LibrarySessionIdentity, diskRow: LibraryConversationRow?, pinned: Bool) -> LibraryConversationRow {
+        let resolved = LibraryConversationRow.resolvedTitle(explicitName: name, firstUserLine: nil,
+                                                           sessionId: id, isDraft: file == nil && id == nil)
+        let title = resolved.hasExplicitName ? resolved.title : (diskRow?.title ?? resolved.title)
+        let created = diskRow?.createdAt ?? createdAt
+        let updated = lastActivity ?? diskRow?.lastUpdated ?? created
+        return LibraryConversationRow(identity: identity, sessionId: id ?? diskRow?.sessionId, sessionFile: file,
+                                      workingDirectory: directory ?? diskRow?.workingDirectory, title: title,
+                                      hasExplicitName: resolved.hasExplicitName || diskRow?.hasExplicitName == true,
+                                      isEphemeral: isEphemeral, isMissingFile: !hasWorker && diskRow?.isMissingFile == true,
+                                      isPinned: pinned, status: status, lastUpdated: updated, createdAt: created,
+                                      hasActiveWorker: hasWorker, hasUnreadableMetadata: directory == nil && file != nil)
+    }
+}
+
+extension LibraryConversationRow {
+    func withPin(_ pinned: Bool) -> LibraryConversationRow {
+        LibraryConversationRow(identity: identity, sessionId: sessionId, sessionFile: sessionFile,
+                               workingDirectory: workingDirectory, title: title, hasExplicitName: hasExplicitName,
+                               isEphemeral: isEphemeral, isMissingFile: isMissingFile, isPinned: pinned, status: status,
+                               lastUpdated: lastUpdated, createdAt: createdAt, hasActiveWorker: hasActiveWorker,
+                               hasUnreadableMetadata: hasUnreadableMetadata)
+    }
+}

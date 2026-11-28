@@ -79,14 +79,33 @@ public struct RedEyeRootView: View {
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
         .navigationTitle(windowState.selectedConversationTitle)
+        .task(id: LibraryDiscoveryTask(visible: windowState.canDiscoverLibrary, revision: windowState.libraryScanRevision)) {
+            await windowState.discoverLibrary()
+        }
+        .onChange(of: windowState.boundLibraryPaths) { old, new in
+            windowState.persistBoundLibraryReferences(new.filter { !old.contains($0) })
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button {
                     windowState.toggleConversations()
                 } label: {
-                    Label("Conversations", systemImage: "sidebar.left")
+                    Label(
+                        windowState.backgroundNeedsInput.count > 0 ? "Conversations: Needs Input" : "Conversations",
+                        systemImage: windowState.backgroundNeedsInput.count > 0 ? "sidebar.left.badge.exclamationmark" : "sidebar.left"
+                    )
                 }
-                .accessibilityLabel("Show or Hide Conversations")
+                .accessibilityLabel(windowState.backgroundNeedsInput.count > 0 ? "Show or Hide Conversations, Needs Input" : "Show or Hide Conversations")
+                .accessibilityAddTraits(layout.conversations != .collapsed ? .isSelected : [])
+            }
+
+            ToolbarItem(placement: .navigation) {
+                if windowState.backgroundNeedsInput.count > 0 {
+                    Button(action: windowState.jumpToNeedsInput) {
+                        Label("Needs Input (\(windowState.backgroundNeedsInput.count))", systemImage: "exclamationmark.bubble")
+                    }
+                    .help("Jump to the next conversation needing input")
+                }
             }
 
             ToolbarItem(placement: .navigation) {
@@ -133,6 +152,11 @@ public struct RedEyeRootView: View {
             }
         }
         .focusedSceneValue(\.windowState, windowState)
+    }
+
+    private struct LibraryDiscoveryTask: Equatable {
+        let visible: Bool
+        let revision: Int
     }
 
     private var activity: String? {

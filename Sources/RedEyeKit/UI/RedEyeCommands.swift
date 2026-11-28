@@ -6,15 +6,14 @@ public struct RedEyeCommands: Commands {
 
     @FocusedValue(\.windowState) private var windowState
     @Environment(\.openWindow) private var openWindow
-    @State private var quitting = false
+    @MainActor private static var quitting = false
 
     public init() {}
 
     public var body: some Commands {
         CommandGroup(replacing: .appTermination) {
-            Button("Quit Red Eye") { quit() }
+            Button("Quit Red Eye") { Self.requestQuit(from: windowState) }
                 .keyboardShortcut("q", modifiers: .command)
-                .disabled(quitting)
         }
 
         CommandGroup(replacing: .newItem) {
@@ -53,6 +52,8 @@ public struct RedEyeCommands: Commands {
         }
 
         CommandMenu("Conversation") {
+            Button("Jump to Conversation Needing Input") { windowState?.jumpToNeedsInput() }
+                .disabled((windowState?.backgroundNeedsInput.count ?? 0) == 0)
             Button("Stop Run") { windowState?.session.stopRun() }
                 .disabled(windowState?.session.canStopRun != true)
             Button("Stop Shell Command") { windowState?.session.stopDirectShell() }
@@ -85,7 +86,8 @@ public struct RedEyeCommands: Commands {
         }
     }
 
-    private func quit() {
+    @MainActor static func requestQuit(from windowState: WindowState?) {
+        guard !quitting else { return }
         if SessionCoordinator.hasOwnedWorkers || windowState?.hasUnsentDrafts == true {
             let alert = NSAlert()
             alert.messageText = "Quit Red Eye?"

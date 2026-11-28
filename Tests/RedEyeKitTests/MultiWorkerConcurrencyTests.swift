@@ -472,7 +472,7 @@ struct MultiWorkerConcurrencyTests {
     }
 }
 
-private actor ScriptedSessionWorker: PiRPCWorkerClient {
+actor ScriptedSessionWorker: PiRPCWorkerClient {
     nonisolated let generation: WorkerGeneration
     nonisolated let events: AsyncStream<PiRPCWorkerEvent>
     nonisolated let file: URL
@@ -528,11 +528,14 @@ private actor ScriptedSessionWorker: PiRPCWorkerClient {
         let seed: JSONValue = .object(["id": .string("seed"), "type": .string("message"), "message": .object([
             "role": .string("user"), "content": .string("Saved turn")
         ])])
-        let model: JSONValue = .object(["id": .string("fixture"), "provider": .string("fixture-provider")])
+        let model: JSONValue = .object([
+            "id": .string("fixture"), "provider": .string("fixture-provider"), "input": .array([.string("text")])
+        ])
         switch command {
         case .getState:
             return reply([
                 "sessionId": .string(currentFile?.lastPathComponent ?? "ephemeral"), "sessionName": .string("Saved"),
+                "model": model,
                 "sessionFile": currentFile.map { .string($0.path) } ?? .null,
                 "thinkingLevel": .string("off"), "isStreaming": .bool(false), "isCompacting": .bool(false),
                 "autoCompactionEnabled": .bool(true), "steeringMode": .string("one-at-a-time"),
@@ -578,6 +581,7 @@ private actor ScriptedSessionWorker: PiRPCWorkerClient {
             return reply([
                 "sessionId": .string("fixture"), "userMessages": .number(1), "assistantMessages": .number(0),
                 "toolCalls": .number(0), "toolResults": .number(0), "totalMessages": .number(1), "cost": .number(0),
+                "contextUsage": .object(["tokens": .number(25), "contextWindow": .number(100), "percent": .number(25)]),
                 "tokens": .object(["input": .number(12), "output": .number(0), "cacheRead": .number(0), "cacheWrite": .number(0), "total": .number(12)])
             ])
         case .getCommands:

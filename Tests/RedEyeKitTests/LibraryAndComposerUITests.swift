@@ -1,0 +1,200 @@
+import Foundation
+import Testing
+@testable import RedEyeKit
+
+@MainActor
+struct LibraryAndComposerUITests {
+    @Test func historyStartsOnlyAfterPresentationAndRemergesWithoutDuplicates() async throws {
+        try await withLibrary { window, _, worker, saved in
+            let initial = window.activeDraftHandle
+            window.draftText = "Unsent"
+            await window.discoverLibrary()
+            #expect(!window.libraryDiscoveryComplete)
+            #expect(!window.libraryRows.contains { $0.sessionFile == saved })
+            window.composerDidPresent()
+            window.toggleConversations()
+            await window.discoverLibrary()
+            #expect(!window.libraryDiscoveryComplete)
+            window.toggleConversations()
+            await window.discoverLibrary()
+            #expect(window.libraryDiscoveryComplete)
+            let row = try #require(window.libraryRows.first { $0.sessionFile?.path == saved.path })
+            window.togglePin(row)
+            #expect(window.preferences.pinnedReferences == [saved.path])
+            #expect(await worker.commands.isEmpty)
+            for mode in ConversationGroupingMode.allCases {
+                window.setGroupingMode(mode)
+                #expect(window.librarySections.first?.rows.map(\.title) == ["Saved fixture"])
+                #expect(window.librarySections.dropFirst().flatMap(\.rows).map(\.status) == [.draft])
+            }
+            window.refreshLibrary()
+            await window.discoverLibrary()
+            #expect(window.libraryRows.count == 2)
+            #expect(window.activeDraftHandle == initial)
+            #expect(window.draftText == "Unsent")
+            await window.activateLibraryRow(row)
+            #expect(window.libraryRows.filter { $0.sessionFile == saved }.map(\.status) == [.ready])
+            window.toggleConversations()
+            window.toggleConversations()
+            #expect(window.librarySections.first?.rows.first?.id == row.id)
+            #expect(window.session.librarySummary.file == saved)
+            window.selectDraft(initial)
+            #expect(window.draftText == "Unsent")
+        }
+    }
+
+    @Test func nativeAndTerminalSlashCommandsDoNotReachPiButExtensionDoes() async throws {
+        try await withLibrary { window, _, worker, saved in
+            window.draftText = "/session"
+            window.submitDraft()
+            #expect(window.contextFocusRequest == 1)
+            #expect(window.effectiveLayout.sessionInfo != .collapsed)
+            window.draftText = "/login"
+            window.submitDraft()
+            #expect(window.terminalHandoff?.contains("/login") == true)
+            #expect(window.draftText == "/login")
+            #expect(await worker.commands.isEmpty)
+            let session = window.openSavedSession(sessionFile: saved, workingDirectory: saved.deletingLastPathComponent())
+            try await eventually { session.controls.workerPhase == .ready && session.canSubmit }
+            let commands = try await session.loadSlashCommands()
+            window.draftText = "/fixture argument"
+            window.routeComposerSubmission(steering: false, palette: .init(discoveredCommands: commands))
+            try await eventually { session.draftText.isEmpty }
+            #expect(await worker.commands.filter { $0.wireType == "prompt" } == [.prompt(message: "/fixture argument")])
+        }
+    }
+
+    @Test func attachmentPolicyRejectsDeliveryWithoutDiscardingDraft() async throws {
+        try await withLibrary { window, _, worker, saved in
+            let session = window.openSavedSession(sessionFile: saved, workingDirectory: saved.deletingLastPathComponent())
+            try await eventually { session.controls.workerPhase == .ready && session.canSubmit }
+            window.draftText = "Keep this"
+            let settings = saved.deletingLastPathComponent().appending(path: ".pi")
+            try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
+            let file = settings.appending(path: "settings.json")
+            try Data(#"{"images":{"blockImages":false}}"#.utf8).write(to: file)
+            let image = Data([1])
+            #expect(throws: ComposerAttachmentError.modelDoesNotSupportImages) {
+                try session.attachImage(image, filename: "small.png", mimeType: "image/png", policy: session.imagePolicy)
+            }
+            try Data(#"{"images":{"blockImages":true}}"#.utf8).write(to: file)
+            #expect(throws: ComposerAttachmentError.imagesBlockedBySettings) {
+                try session.attachImage(image, filename: "small.png", mimeType: "image/png", policy: session.imagePolicy)
+            }
+            let large = saved.deletingLastPathComponent().appending(path: "large.txt")
+            try Data(count: ComposerAttachmentLimits.default.maxTextFileBytes + 1).write(to: large)
+            #expect(await !window.attachComposerFiles([large], to: session))
+            #expect(window.composerError?.contains("text attachment limit") == true)
+            #expect(window.draftText == "Keep this")
+            #expect(session.attachments.isEmpty)
+            #expect(await worker.commands.allSatisfy { $0.wireType != "prompt" })
+        }
+    }
+
+    @Test func sharedContextStartsUnknownAndUsesLiveStats() async throws {
+        try await withLibrary { window, _, _, saved in
+            #expect(window.session.contextUsage.ringDisplayText == "-")
+            #expect(window.session.contextUsage.accessibleLabel == "Context not available")
+            let session = window.openSavedSession(sessionFile: saved, workingDirectory: saved.deletingLastPathComponent())
+            try await eventually { session.controls.workerPhase == .ready }
+            try await session.updateContextUsage()
+            #expect(window.session.contextUsage.ringDisplayText == "25%")
+            #expect(window.session.contextUsage.accessibleLabel.contains("25 of 100 tokens"))
+        }
+    }
+
+    @Test func backgroundDialogBadgesAndJumpsWithoutStartingAnotherWorker() async throws {
+        try await withLibrary { window, _, worker, saved in
+            let session = window.openSavedSession(sessionFile: saved, workingDirectory: saved.deletingLastPathComponent())
+            try await eventually { session.controls.workerPhase == .ready }
+            session.keepLive = true
+            window.newConversation()
+            window.draftText = "Other draft"
+            let other = window.activeDraftHandle
+            await worker.publish(.inbound(.extensionUIRequest(.confirm(id: "waiting", title: "Continue?", message: "", timeout: nil))))
+            try await eventually { window.backgroundNeedsInput.count == 1 }
+            #expect(window.activeDraftHandle == other)
+            window.jumpToNeedsInput()
+            #expect(window.activeDraftHandle == session.state.handle)
+            #expect(window.backgroundNeedsInput.count == 0)
+            #expect(await worker.commands.filter { $0 == .getState }.count == 1)
+            window.selectDraft(other)
+            #expect(window.draftText == "Other draft")
+        }
+    }
+
+    @Test func sameCanonicalWorkspaceRequiresConfirmationBeforeSecondSend() async throws {
+        try await withLibrary { window, _, worker, saved in
+            let workspace = saved.deletingLastPathComponent()
+            let first = window.openSavedSession(sessionFile: saved, workingDirectory: workspace)
+            try await eventually { first.controls.workerPhase == .ready && first.canSubmit }
+            await worker.emit(.agentStart)
+            try await eventually { first.isRunActive }
+            window.newConversation()
+            let alias = workspace.appending(path: "alias")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: workspace)
+            window.selectedWorkspacePath = alias.path
+            window.draftText = "Second run"
+            window.submitDraft()
+            let warning = try #require(window.concurrentSubmission)
+            #expect(warning.conflicts.map(\.session) == [first.librarySummary.handle])
+            #expect(window.session.controls.workerPhase == .dormant)
+            #expect(window.draftText == "Second run")
+            #expect(await worker.commands.allSatisfy { $0.wireType != "prompt" })
+            window.draftText = "A different draft"
+            window.confirmConcurrentSubmission(warning)
+            #expect(window.concurrentSubmission == nil)
+            #expect(window.session.controls.workerPhase == .dormant)
+            #expect(window.draftText == "A different draft")
+        }
+    }
+
+    @Test func extensionPrefillWaitsForDirtyDraftDecision() async throws {
+        try await withLibrary { window, _, worker, saved in
+            let session = window.openSavedSession(sessionFile: saved, workingDirectory: saved.deletingLastPathComponent())
+            try await eventually { session.controls.workerPhase == .ready }
+            window.draftText = "My draft"
+            await worker.publish(.inbound(.extensionUIRequest(.setEditorText(id: "prefill", text: "Suggested text"))))
+            try await eventually { session.controls.pendingPrefill == "Suggested text" }
+            #expect(window.draftText == "My draft")
+            session.acceptPrefill(true)
+            #expect(window.draftText == "My draft\nSuggested text")
+            #expect(session.controls.pendingPrefill == nil)
+            await worker.publish(.inbound(.extensionUIRequest(.setEditorText(id: "replace", text: "Replacement"))))
+            try await eventually { session.controls.pendingPrefill == "Replacement" }
+            session.replaceWithPrefill()
+            #expect(window.draftText == "Replacement")
+        }
+    }
+
+    private func withLibrary(
+        _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
+    ) async throws {
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = temp.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let saved = root.appending(path: "fixture.jsonl")
+        let header = try JSONEncoder().encode(["type": "session", "id": "fixture", "cwd": root.path])
+        try (header + Data("\n{\"type\":\"session_info\",\"name\":\"Saved fixture\"}\n".utf8)).write(to: saved)
+        let worker = ScriptedSessionWorker(generation: 1, file: saved)
+        let registry = SessionRegistry(workerFactory: { _, _ in worker })
+        let window = WindowState(preferences: .init(showSessionInfo: false), preferencesStore: nil,
+                                 sessionRegistry: registry, libraryEnvironment: ["PI_CODING_AGENT_SESSION_DIR": root.path])
+        do {
+            try await run(window, registry, worker, saved)
+        } catch {
+            await registry.shutdownAllWorkers()
+            throw error
+        }
+        await registry.shutdownAllWorkers()
+    }
+
+    private func eventually(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition())
+    }
+}

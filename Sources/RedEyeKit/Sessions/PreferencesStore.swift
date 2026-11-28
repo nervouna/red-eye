@@ -32,6 +32,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var groupingMode: ConversationGroupingMode
     public var pinnedReferences: [String]
     public var recentReferences: [String]
+    public var extraSessionRoots: [String]
     public var customPiExecutablePath: String?
 
     public init(
@@ -42,6 +43,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         groupingMode: ConversationGroupingMode = .day,
         pinnedReferences: [String] = [],
         recentReferences: [String] = [],
+        extraSessionRoots: [String] = [],
         customPiExecutablePath: String? = nil
     ) {
         self.showConversations = showConversations
@@ -51,6 +53,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         self.groupingMode = groupingMode
         self.pinnedReferences = pinnedReferences
         self.recentReferences = recentReferences
+        self.extraSessionRoots = extraSessionRoots
         self.customPiExecutablePath = customPiExecutablePath
     }
 
@@ -66,6 +69,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
             ?? .day
         let pinnedReferences = try container.decodeIfPresent([String].self, forKey: .pinnedReferences) ?? []
         let recentReferences = try container.decodeIfPresent([String].self, forKey: .recentReferences) ?? []
+        let extraSessionRoots = try container.decodeIfPresent([String].self, forKey: .extraSessionRoots) ?? []
         let customPiExecutablePath = try container.decodeIfPresent(String.self, forKey: .customPiExecutablePath)
 
         self.init(
@@ -76,6 +80,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
             groupingMode: groupingMode,
             pinnedReferences: pinnedReferences,
             recentReferences: recentReferences,
+            extraSessionRoots: extraSessionRoots,
             customPiExecutablePath: customPiExecutablePath
         )
     }
@@ -89,6 +94,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
             groupingMode: groupingMode,
             pinnedReferences: pinnedReferences,
             recentReferences: recentReferences,
+            extraSessionRoots: extraSessionRoots,
             customPiExecutablePath: customPiExecutablePath
         )
     }

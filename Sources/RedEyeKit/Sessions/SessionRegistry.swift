@@ -70,7 +70,7 @@ public final class SessionRegistry {
     public func coordinator(forSessionFile sessionFile: URL) -> SessionCoordinator? {
         let canonical = Self.canonicalSessionFileURL(sessionFile)
         for handle in orderedHandles {
-            guard let coordinator = sessions[handle], let existingFile = coordinator.state.sessionFile else { continue }
+            guard let coordinator = sessions[handle], let existingFile = coordinator.librarySummary.file else { continue }
             if Self.canonicalSessionFileURL(existingFile) == canonical { return coordinator }
         }
         return nil
@@ -130,7 +130,7 @@ public final class SessionRegistry {
     public func nextSessionNeedingInput(excluding handle: SessionHandle? = nil) -> SessionsNeedingInput {
         let waiting = orderedHandles.filter { other in
             guard other != handle, !displayedHandles.contains(other), let session = sessions[other] else { return false }
-            return !session.state.blockingDialogs.isEmpty
+            return session.librarySummary.status == .needsInput
         }
         return SessionsNeedingInput(next: waiting.first, count: waiting.count)
     }
@@ -149,7 +149,7 @@ public final class SessionRegistry {
     }
 
     private static func hasDraft(_ session: SessionCoordinator) -> Bool {
-        !session.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !session.attachments.isEmpty || !session.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func shutdownAllWorkers() async {
@@ -168,7 +168,10 @@ public final class SessionRegistry {
     var permitsLaunch: Bool { !shuttingDown }
 
     func prepareToLaunch(_ handle: SessionHandle) async {
-        if !displayedHandles.contains(handle) { selectSession(handle) }
+        if !displayedHandles.contains(handle) {
+            if displayedByWindow.isEmpty { selectSession(handle) }
+            else { setDisplayedSessions(Set(displayedByWindow.values).union([handle])) }
+        }
         let previous = previousHandles
         previousHandles.removeAll()
         await parkBackgroundWorkers(previous)

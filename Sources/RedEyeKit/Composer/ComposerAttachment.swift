@@ -5,6 +5,19 @@ public enum ComposerAttachment: Identifiable, Equatable, Hashable, Sendable {
     case textFile(URL, content: String, byteCount: Int)
     case image(id: UUID, filename: String, mimeType: String, base64Data: String, byteCount: Int)
 
+    var isImage: Bool {
+        if case .image = self { return true }
+        return false
+    }
+
+    var displayName: String {
+        switch self {
+        case let .pathReference(_, path): path
+        case let .textFile(url, _, _): url.lastPathComponent
+        case let .image(_, filename, _, _, _): filename
+        }
+    }
+
     public var id: String {
         switch self {
         case let .pathReference(url, displayPath):
@@ -50,6 +63,7 @@ public enum ComposerAttachmentError: Error, LocalizedError, Equatable, Sendable 
     case invalidUTF8TextFile(filename: String)
     case unsupportedImageType(filename: String)
     case emptyImage(filename: String)
+    case totalAttachmentsTooLarge
 
     public var errorDescription: String? {
         switch self {
@@ -69,6 +83,8 @@ public enum ComposerAttachmentError: Error, LocalizedError, Equatable, Sendable 
             return "'\(filename)' is not a supported image type."
         case let .emptyImage(filename):
             return "'\(filename)' is empty."
+        case .totalAttachmentsTooLarge:
+            return "Attachments together exceed the 14 MiB encoded size limit."
         }
     }
 }
@@ -103,12 +119,7 @@ public enum ComposerAttachmentValidator {
         url: URL,
         limits: ComposerAttachmentLimits = .default
     ) throws -> ComposerAttachment {
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch {
-            throw ComposerAttachmentError.unreadableFile(path: url.path, detail: error.localizedDescription)
-        }
+        let data = try readFile(url, upTo: limits.maxTextFileBytes)
         return try makeTextFile(url: url, data: data, limits: limits)
     }
 
@@ -163,6 +174,31 @@ public enum ComposerAttachmentValidator {
             base64Data: data.base64EncodedString(),
             byteCount: byteCount
         )
+    }
+
+    static func readFile(_ url: URL, upTo limit: Int) throws -> Data {
+        do {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadUnsupportedScheme)
+            }
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            return try file.read(upToCount: limit + 1) ?? Data()
+        } catch {
+            throw ComposerAttachmentError.unreadableFile(path: url.path, detail: error.localizedDescription)
+        }
+    }
+
+    static func validateTotalSize(_ attachments: [ComposerAttachment]) throws {
+        var total = 0
+        for attachment in attachments {
+            switch attachment {
+            case let .textFile(_, _, bytes): total += bytes
+            case let .image(_, _, _, data, _): total += data.utf8.count
+            case let .pathReference(_, path): total += path.utf8.count
+            }
+        }
+        if total > 14 * 1024 * 1024 { throw ComposerAttachmentError.totalAttachmentsTooLarge }
     }
 
     public static func validateForSubmission(
@@ -271,7 +307,7 @@ public enum ComposerAttachmentValidator {
         return next.isWhitespace || ["\"", "'", "`", ")", "]", "}", ",", ":", ";", "!", "?"].contains(next)
     }
 
-    private static func validateImagePolicy(_ policy: ComposerImagePolicy) throws {
+    static func validateImagePolicy(_ policy: ComposerImagePolicy) throws {
         if policy.blockImages {
             throw ComposerAttachmentError.imagesBlockedBySettings
         }

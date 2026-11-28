@@ -9,6 +9,16 @@ public final class SessionCoordinator {
     public private(set) var state: SessionState
     private(set) var controls: SessionControls
     private(set) var transcript: SessionTranscript
+    private(set) var librarySummary: LibrarySessionSummary
+    var draftPinned = false
+    private(set) var attachments: [ComposerAttachment] = []
+    private(set) var selectedModel: JSONValue?
+    private(set) var contextUsage = ContextUsageSnapshot.empty
+    private(set) var contextRevision = 0
+    private(set) var answeringModel: String?
+    @ObservationIgnored private var lastLibraryActivity: Date?
+    @ObservationIgnored private var launchingToSend = false
+    private let createdAt = Date()
     @ObservationIgnored private var live: SessionState
     @ObservationIgnored private let makeWorker: WorkerFactory?
     @ObservationIgnored private var executableURL: URL?
@@ -41,6 +51,7 @@ public final class SessionCoordinator {
         self.state = state
         controls = SessionControls(state)
         transcript = SessionTranscript(state)
+        librarySummary = LibrarySessionSummary(state, createdAt: createdAt, lastActivity: nil, hasWorker: false)
         live = state
         makeWorker = workerFactory
         self.executableURL = executableURL
@@ -72,13 +83,21 @@ public final class SessionCoordinator {
     public var needsExplicitResume: Bool { controls.needsExplicitResume }
 
     var ownsWorker: Bool { launch != nil || worker != nil || closingTask != nil }
+    var isOpenForSelection: Bool { !closing && (launch != nil || worker != nil) }
+
+    var canRefreshContext: Bool {
+        guard controls.workerPhase == .ready else { return false }
+        if case .compacting = controls.runPhase { return false }
+        return true
+    }
 
     func waitForParking() async {
         if parking { await closingTask?.value }
     }
 
     var hasActiveWork: Bool {
-        Self.isActive(live.runPhase) || live.stopRunState != .idle || awaitingRunStart || live.directShellCommandId != nil ||
+        launchingToSend || !live.pendingSubmissionCommandIds.isEmpty || Self.isActive(live.runPhase) ||
+            live.stopRunState != .idle || awaitingRunStart || live.directShellCommandId != nil ||
             live.tools.values.contains(where: \.isActive)
     }
 
@@ -115,35 +134,68 @@ public final class SessionCoordinator {
         publish()
     }
 
-    public func submitDraft() {
-        guard canSubmit, Self.canSubmit(live), launch == nil else { return }
-        let draft = live.draftText
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if draft.hasPrefix("!") {
-            let excluded = draft.hasPrefix("!!")
-            let command = String(draft.dropFirst(excluded ? 2 : 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !command.isEmpty else { return }
-            submit(.runDirectShell(command: command, excludeFromContext: excluded, commandId: Self.commandID()))
-        } else if Self.isActive(live.runPhase) {
-            queueFollowUp()
-        } else {
-            submit(.submit(message: draft, commandId: Self.commandID()))
-        }
-    }
+    public func submitDraft() { submitComposerDraft(steering: false) }
 
     public func queueFollowUp() {
-        sendDuringRun(behavior: .followUp)
+        if isRunActive { submitComposerDraft(steering: false) }
     }
 
     public func steerNextTurn() {
-        sendDuringRun(behavior: .steer)
+        if isRunActive { submitComposerDraft(steering: true) }
     }
 
-    private func sendDuringRun(behavior: StreamingBehavior) {
-        guard worker != nil, canSubmit, Self.canSubmit(live), Self.isActive(live.runPhase) else { return }
-        let draft = live.draftText
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !draft.hasPrefix("!") else { return }
-        apply(.submit(message: draft, streamingBehavior: behavior, commandId: Self.commandID()))
+    func submitComposerDraft(steering: Bool, text: String? = nil) {
+        guard canSubmit, Self.canSubmit(live), launch == nil else { return }
+        let draft = text ?? live.draftText
+        let id = Self.commandID()
+        do {
+            if draft.hasPrefix("!") {
+                guard !steering else { return }
+                guard attachments.isEmpty else {
+                    live.lastError = "Remove attachments before running a shell command."
+                    publish()
+                    return
+                }
+                let excluded = draft.hasPrefix("!!")
+                let command = String(draft.dropFirst(excluded ? 2 : 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !command.isEmpty else { return }
+                submit(.runDirectShell(command: command, excludeFromContext: excluded, commandId: id))
+                return
+            }
+            let policy = attachments.contains(where: \.isImage) ? imagePolicy : .default
+            let payload = try ComposerAttachmentValidator.composePrompt(text: draft, attachments: attachments, policy: policy)
+            guard !payload.message.isEmpty || !payload.images.isEmpty else { return }
+            var behavior: StreamingBehavior?
+            if Self.isActive(live.runPhase) { behavior = steering ? .steer : .followUp }
+            else if steering { return }
+            submit(.submit(message: payload.message, images: payload.images, streamingBehavior: behavior, commandId: id))
+        } catch {
+            live.lastError = error.localizedDescription
+            publish()
+        }
+    }
+
+    var imagePolicy: ComposerImagePolicy {
+        let supportsImages = selectedModel?["input"]?.arrayValue?.contains(.string("image")) ?? true
+        return ComposerImagePolicy(blockImages: PiSettingsStore.blocksImages(in: live.workingDirectory),
+                                   modelSupportsImages: supportsImages)
+    }
+
+    func attachImage(_ data: Data, filename: String, mimeType: String, policy: ComposerImagePolicy) throws {
+        try addAttachment(ComposerAttachmentValidator.makeImage(filename: filename, mimeType: mimeType, data: data, policy: policy))
+    }
+
+    func addAttachment(_ attachment: ComposerAttachment) throws {
+        var updated = attachments.filter { $0.id != attachment.id }
+        updated.append(attachment)
+        try ComposerAttachmentValidator.validateTotalSize(updated)
+        attachments = updated
+        draftRevision &+= 1
+    }
+
+    func removeAttachment(_ id: String) {
+        attachments.removeAll { $0.id == id }
+        draftRevision &+= 1
     }
 
     public func stopRun() {
@@ -190,7 +242,22 @@ public final class SessionCoordinator {
             apply(.dismissPrefill(accept: accept))
         }
     }
+    func replaceWithPrefill() { apply(.dismissPrefill(accept: true)) }
+
     public func dismissError() { apply(.dismissError) }
+
+    func waitForLaunch() async { await launch?.value }
+
+    func forgetTrashedFile() {
+        guard !ownsWorker else { return }
+        live.sessionFile = nil
+        live.sessionId = nil
+        live.sessionName = nil
+        lastLibraryActivity = nil
+        resetHistory()
+        resetContext()
+        publish()
+    }
 
     public func resumeSavedSession(sessionFile: URL, workingDirectory: URL) {
         guard worker == nil, launch == nil, !closing, acceptsWork else { return }
@@ -260,11 +327,6 @@ public final class SessionCoordinator {
             apply(.workerClosed(generation: live.generation))
             if parking {
                 resetHistory()
-                live.notices.removeAll()
-                live.statuses.removeAll()
-                live.widgetsAbove.removeAll()
-                live.widgetsBelow.removeAll()
-                live.temporaryTitle = nil
                 live.workerPhase = .dormant
             }
             Self.running[ObjectIdentifier(self)] = nil
@@ -300,6 +362,8 @@ public final class SessionCoordinator {
         let workspace = directory.standardizedFileURL.resolvingSymlinksInPath()
         let draftAtLaunch = draftRevision
         let pendingGeneration = live.generation.next()
+        launchingToSend = initialAction != nil
+        resetContext()
         live.lastError = nil
         apply(.workerStarting(generation: pendingGeneration))
         let factory = makeWorker ?? Self.defaultFactory(executableURL: executableURL)
@@ -308,6 +372,8 @@ public final class SessionCoordinator {
             guard let self else { return }
             defer {
                 launch = nil
+                launchingToSend = false
+                publishLibrarySummary()
                 if worker == nil && !closing { Self.running[ObjectIdentifier(self)] = nil }
                 parkingStateChanged()
             }
@@ -334,7 +400,14 @@ public final class SessionCoordinator {
                 }
                 receiveHandshake(response, mode: mode, rpcState: rpcState)
                 if let initialAction, draftAtLaunch == draftRevision, Self.canSubmit(live) {
-                    apply(initialAction)
+                    let policy = attachments.contains(where: \.isImage) ? imagePolicy : .default
+                    do {
+                        try ComposerAttachmentValidator.validateForSubmission(attachments: attachments, policy: policy)
+                        apply(initialAction)
+                    } catch {
+                        live.lastError = error.localizedDescription
+                        publish()
+                    }
                 }
             } catch {
                 guard !closing, !Task.isCancelled else { return }
@@ -413,9 +486,24 @@ public final class SessionCoordinator {
         case let .inbound(.event(event)):
             if case .entryAppended = event { live.activityRevision &+= 1 }
             switch event {
+            case let .messageStart(message):
+                updateAnsweringModel(from: message)
+            case let .messageEnd(message):
+                let role = message["role"]?.stringValue
+                if role == "assistant" || role == "user" { lastLibraryActivity = Date() }
+                updateAnsweringModel(from: message)
+            case .compactionStart:
+                contextUsage = contextUsage.invalidated(reason: .compacted)
+                contextRevision += 1
+            case .compactionEnd:
+                contextRevision += 1
             case .agentStart, .agentSettled:
                 runLifecycleRevision &+= 1
                 awaitingRunStart = false
+                if case .agentSettled = event {
+                    lastLibraryActivity = Date()
+                    contextRevision += 1
+                }
             case .queueUpdate:
                 reportedPendingMessages = 0
             default:
@@ -430,7 +518,12 @@ public final class SessionCoordinator {
         case let .inbound(.extensionUIRequest(request)):
             let key = PendingExtensionDialog.Key(generation: generation, requestId: request.id)
             guard !closing, !answeredDialogs.contains(key), !live.blockingDialogs.contains(where: { $0.id == key }) else { return }
-            apply(.extensionUIRequest(generation: generation, request: request))
+            if case let .setEditorText(_, text) = request, live.draftText.isEmpty, !attachments.isEmpty {
+                live.pendingPrefill = text
+                publish()
+            } else {
+                apply(.extensionUIRequest(generation: generation, request: request))
+            }
         case .framingError(.recordTooLarge) where live.pendingReconciliationCommandId != nil:
             oversizeCommandID = live.pendingReconciliationCommandId
             apply(.entriesOversize(generation: generation))
@@ -454,6 +547,13 @@ public final class SessionCoordinator {
         refreshAgain = false
         oversizeCommandID = nil
         shellStopPending = false
+        resetContext()
+        live.notices.removeAll()
+        live.statuses.removeAll()
+        live.widgetsAbove.removeAll()
+        live.widgetsBelow.removeAll()
+        live.temporaryTitle = nil
+        live.pendingPrefill = nil
         cancelDialogTimers()
         answeredDialogs.removeAll()
         let generation = live.generation
@@ -468,6 +568,9 @@ public final class SessionCoordinator {
         let stop = live.stopRunState
         let shellID = live.directShellCommandId
         let draft = live.draftText
+        let oldName = live.sessionName
+        let oldSessionID = live.sessionId
+        let oldFile = live.sessionFile
         let effects = SessionReducer.reduce(state: &live, action: action)
         if draft != live.draftText { draftRevision &+= 1 }
         if case .rpcEvent(_, .agentSettled) = action, stop != .idle {
@@ -479,7 +582,18 @@ public final class SessionCoordinator {
             case .getState:
                 if let rpcState = try? response.decodeSessionState(), response.success {
                     reportedPendingMessages = rpcState.pendingMessageCount
+                    if oldSessionID != live.sessionId || oldFile != live.sessionFile {
+                        lastLibraryActivity = nil
+                        resetContext()
+                    }
+                    updateSelectedModel(rpcState.model)
                 }
+            case .setModel where response.success:
+                updateSelectedModel(response.data)
+            case .cycleModel where response.success:
+                if let model = response.data?["model"] { updateSelectedModel(model) }
+            case .compact where response.success:
+                contextRevision += 1
             case .clearQueue where response.success && (try? response.decodeClearQueue()) != nil:
                 reportedPendingMessages = 0
             case .abortBash:
@@ -492,6 +606,11 @@ public final class SessionCoordinator {
             default:
                 break
             }
+        }
+        switch action {
+        case .rpcEvent(_, .sessionInfoChanged), .commandResponse(_, .setSessionName, _, _):
+            if oldName != live.sessionName { lastLibraryActivity = Date() }
+        default: break
         }
         if live.directShellOutput.utf8.count > 131_072 {
             live.directShellOutput = String(live.directShellOutput.suffix(32_768))
@@ -603,11 +722,17 @@ public final class SessionCoordinator {
                runRevision == runLifecycleRevision, live.runPhase == .idle {
                 awaitingRunStart = true
             }
-            if case .bash = command, response.success { live.activityRevision &+= 1 }
+            if case .bash = command, response.success {
+                live.activityRevision &+= 1
+                lastLibraryActivity = Date()
+            }
             apply(.commandResponse(generation: generation, command: command, commandId: id, response: response))
             switch command {
             case .prompt, .steer, .followUp:
-                if case .accepted = live.submission, self.draftRevision == draftRevision { live.draftText = "" }
+                if case .accepted = live.submission, self.draftRevision == draftRevision {
+                    live.draftText = ""
+                    attachments.removeAll()
+                }
             case .bash where response.success:
                 if self.draftRevision == draftRevision, shellDraft { live.draftText = "" }
                 if !Self.isActive(live.runPhase) {
@@ -698,7 +823,14 @@ public final class SessionCoordinator {
         if controls != updated { controls = updated }
         let updatedTranscript = SessionTranscript(live)
         if transcript != updatedTranscript { transcript = updatedTranscript }
+        publishLibrarySummary()
         parkingStateChanged()
+    }
+
+    private func publishLibrarySummary() {
+        let summary = LibrarySessionSummary(live, createdAt: createdAt, lastActivity: lastLibraryActivity,
+                                            hasWorker: ownsWorker || live.workerPhase == .starting)
+        if librarySummary != summary { librarySummary = summary }
     }
 
     private func parkingStateChanged() {
@@ -834,6 +966,46 @@ extension SessionCoordinator {
 
     public func loadSessionTree() async throws -> SessionTreeResult {
         try await request(.getTree).decodeData(SessionTreeResult.self)
+    }
+
+    var selectedModelLabel: String? {
+        modelLabel(provider: selectedModel?["provider"]?.stringValue, id: selectedModel?["id"]?.stringValue)
+    }
+
+    private func modelLabel(provider: String?, id: String?) -> String? {
+        guard let id else { return nil }
+        if let provider { return "\(provider)/\(id)" }
+        return id
+    }
+
+    private func updateAnsweringModel(from message: JSONValue) {
+        guard message["role"]?.stringValue == "assistant",
+              let label = modelLabel(provider: message["provider"]?.stringValue, id: message["model"]?.stringValue),
+              answeringModel != label else { return }
+        answeringModel = label
+    }
+
+    private func updateSelectedModel(_ model: JSONValue?) {
+        guard selectedModel != model else { return }
+        selectedModel = model
+        answeringModel = nil
+        contextUsage = contextUsage.invalidated(reason: .modelChanged, newSelectedModel: selectedModelLabel)
+        contextRevision += 1
+    }
+
+    private func resetContext() {
+        answeringModel = nil
+        selectedModel = nil
+        contextUsage = .empty
+        contextRevision += 1
+    }
+
+    func updateContextUsage() async throws {
+        let revision = contextRevision
+        let stats = try await refreshSessionStats()
+        guard !Task.isCancelled, canRefreshContext, contextRevision == revision else { return }
+        contextUsage = ContextUsageSnapshot.empty.updating(from: stats, selectedModel: selectedModelLabel,
+                                                           answeringModel: answeringModel)
     }
 
     public func refreshSessionStats() async throws -> SessionStats {

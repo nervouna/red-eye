@@ -61,7 +61,8 @@ public enum SessionLibraryOrganizer {
         groupingMode: ConversationGroupingMode,
         searchOptions: LibrarySearchOptions = LibrarySearchOptions(),
         calendar: Calendar = .current,
-        now: Date = Date()
+        now: Date = Date(),
+        contentMatches: Set<LibrarySessionIdentity> = []
     ) -> [LibrarySection] {
         let compiledQuery = compileQuery(searchOptions.query, useRegex: searchOptions.useRegex)
         if case .invalidRegex = compiledQuery {
@@ -87,6 +88,8 @@ public enum SessionLibraryOrganizer {
             }
             if let score = matchScore(for: row, query: compiledQuery) {
                 scoredRows.append((row, score))
+            } else if contentMatches.contains(row.identity) {
+                scoredRows.append((row, 30))
             }
         }
 
@@ -482,12 +485,17 @@ public struct SessionContentSearcher: Sendable {
                     break
                 }
                 guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
+                    isComplete = false
                     continue
                 }
 
                 let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                let data = (try? handle.read(upToCount: maxBytesPerFile)) ?? Data()
+                let fileRead = Result { try handle.read(upToCount: maxBytesPerFile) ?? Data() }
                 try? handle.close()
+                guard case let .success(data) = fileRead else {
+                    isComplete = false
+                    continue
+                }
 
                 if Task.isCancelled {
                     isComplete = false
