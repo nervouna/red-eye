@@ -20,6 +20,8 @@ Ownership: the orchestrator owns this repository's codebase, architecture, produ
 
 Orchestrator standing grants: push, create issues and comments, dispatch without showing each spec and merge accepted pull requests. Ask the user before tagging or publishing releases, making the repository public or taking any action outside these grants.
 
+PR review gate: before merging any PR, check automated Codex review comments (\`chatgpt-codex-connector[bot]\`) on the PR and fix valid P1/P2 findings first.
+
 ## Verification
 
 Run the Swift package build, unit tests, and `.app` bundle builder:
