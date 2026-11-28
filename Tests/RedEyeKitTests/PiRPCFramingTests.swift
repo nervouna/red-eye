@@ -91,4 +91,41 @@ struct PiRPCFramingTests {
             .success("{\"ok\":1}")
         ])
     }
+
+    @Test("Allows exact maxRecordBytes payload with CRLF in one chunk or split across chunks")
+    func exactMaxRecordBytesWithCRLF() throws {
+        var singleChunkFramer = JSONLFramer(maxRecordBytes: 2)
+        #expect(singleChunkFramer.append(Data("{}\r\n".utf8)) == [.success("{}")])
+        #expect(singleChunkFramer.finish().isEmpty)
+
+        var splitChunkFramer = JSONLFramer(maxRecordBytes: 2)
+        #expect(splitChunkFramer.append(Data("{}\r".utf8)).isEmpty)
+        #expect(splitChunkFramer.append(Data("\n".utf8)) == [.success("{}")])
+        #expect(splitChunkFramer.finish().isEmpty)
+    }
+
+    @Test("Rejects buffered trailing CR at maxRecordBytes boundary when not followed by LF")
+    func bufferedTrailingCRNotFollowedByLF() throws {
+        var nonLFFramer = JSONLFramer(maxRecordBytes: 2)
+        #expect(nonLFFramer.append(Data("{}\r".utf8)).isEmpty)
+        let nonLFResults = nonLFFramer.append(Data("x\n{}\n".utf8))
+        #expect(nonLFResults == [
+            .failure(.recordTooLarge(byteCount: 4, limit: 2)),
+            .success("{}")
+        ])
+        #expect(nonLFFramer.finish().isEmpty)
+
+        var doubleCRFramer = JSONLFramer(maxRecordBytes: 2)
+        #expect(doubleCRFramer.append(Data("{}\r".utf8)).isEmpty)
+        let doubleCRResults = doubleCRFramer.append(Data("\r\n{}\n".utf8))
+        #expect(doubleCRResults == [
+            .failure(.recordTooLarge(byteCount: 3, limit: 2)),
+            .success("{}")
+        ])
+        #expect(doubleCRFramer.finish().isEmpty)
+
+        var eofFramer = JSONLFramer(maxRecordBytes: 2)
+        #expect(eofFramer.append(Data("{}\r".utf8)).isEmpty)
+        #expect(eofFramer.finish() == [.failure(.recordTooLarge(byteCount: 3, limit: 2))])
+    }
 }

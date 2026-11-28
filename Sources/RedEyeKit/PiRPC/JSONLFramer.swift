@@ -70,12 +70,13 @@ public struct JSONLFramer: Sendable {
             } else {
                 let remaining = chunk[scanIndex..<chunk.endIndex]
                 let projectedSize = buffer.count + remaining.count
-                if projectedSize > maxRecordBytes {
+                let canBufferTrailingCR = projectedSize == maxRecordBytes + 1 && remaining.last == 0x0D
+                if projectedSize <= maxRecordBytes || canBufferTrailingCR {
+                    buffer.append(remaining)
+                } else {
                     oversizeByteCount = projectedSize
                     buffer.removeAll(keepingCapacity: false)
                     isDrainingOversize = true
-                } else {
-                    buffer.append(remaining)
                 }
                 scanIndex = chunk.endIndex
             }
@@ -94,14 +95,8 @@ public struct JSONLFramer: Sendable {
 
         guard !buffer.isEmpty else { return [] }
 
-        var record = buffer
+        let record = buffer
         buffer.removeAll(keepingCapacity: false)
-
-        if record.last == 0x0D {
-            record.removeLast()
-        }
-
-        guard !record.isEmpty else { return [] }
 
         if record.count > maxRecordBytes {
             return [.failure(.recordTooLarge(byteCount: record.count, limit: maxRecordBytes))]
