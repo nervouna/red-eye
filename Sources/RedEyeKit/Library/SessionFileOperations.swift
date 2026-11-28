@@ -4,6 +4,7 @@ public enum SessionTrashError: Error, Equatable, Sendable, LocalizedError {
     case cannotTrashActiveSession
     case cannotTrashEphemeralSession
     case missingSessionFile
+    case notARegularFile
     case trashFailed(String)
 
     public var errorDescription: String? {
@@ -14,6 +15,8 @@ public enum SessionTrashError: Error, Equatable, Sendable, LocalizedError {
             return "Cannot move an unsaved or ephemeral conversation to Trash."
         case .missingSessionFile:
             return "The session file could not be found."
+        case .notARegularFile:
+            return "The session path is not a regular file."
         case let .trashFailed(reason):
             return "Could not move session file to Trash: \(reason)"
         }
@@ -50,8 +53,16 @@ public enum SessionFileOperations {
             throw SessionTrashError.cannotTrashActiveSession
         }
 
-        guard fileManager.fileExists(atPath: fileURL.path) else {
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: fileURL.path, isDirectory: &isDirectory) else {
             throw SessionTrashError.missingSessionFile
+        }
+        guard !isDirectory.boolValue else {
+            throw SessionTrashError.notARegularFile
+        }
+        let resourceValues = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+        guard resourceValues?.isRegularFile == true else {
+            throw SessionTrashError.notARegularFile
         }
 
         do {

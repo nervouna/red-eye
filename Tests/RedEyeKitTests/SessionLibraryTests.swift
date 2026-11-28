@@ -749,4 +749,117 @@ struct SessionLibraryTests {
         #expect(FileManager.default.fileExists(atPath: fileURL.path) == false)
         #expect(FileManager.default.fileExists(atPath: trashDir.appendingPathComponent("closed.jsonl").path) == true)
     }
+
+    @Test("Directories named *.jsonl are ignored by discovery and rejected by trashClosedSession")
+    func directoryNamedJsonlIgnoredAndRejected() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let root = tempDir.appendingPathComponent("sessions", isDirectory: true)
+        let fakeDir = root.appendingPathComponent("fake.jsonl", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeDir, withIntermediateDirectories: true)
+
+        let validFile = root.appendingPathComponent("valid.jsonl")
+        try writeSessionFile(
+            at: validFile,
+            sessionId: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+            cwd: "/tmp/d"
+        )
+
+        let scanner = SessionDiscoveryScanner()
+        var discovered: [LibraryConversationRow] = []
+        for await batch in await scanner.discover(roots: [root]) {
+            discovered.append(contentsOf: batch.rows)
+        }
+
+        #expect(discovered.count == 1)
+        #expect(discovered.first?.sessionFile?.lastPathComponent == "valid.jsonl")
+
+        let fakeRow = makeRow(
+            filePath: fakeDir.path,
+            title: "Fake Directory",
+            status: .saved,
+            lastUpdated: Date(),
+            hasActiveWorker: false
+        )
+        #expect(throws: SessionTrashError.notARegularFile) {
+            try SessionFileOperations.trashClosedSession(row: fakeRow) { _ in nil }
+        }
+    }
+
+    @Test("Unreadable subdirectory inside a readable root is reported in unreadableRoots")
+    func unreadableSubdirectoryReported() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let root = tempDir.appendingPathComponent("sessions", isDirectory: true)
+        let readableFile = root.appendingPathComponent("readable.jsonl")
+        try writeSessionFile(
+            at: readableFile,
+            sessionId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+            cwd: "/tmp/e"
+        )
+
+        let unreadableSubdir = root.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: unreadableSubdir, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000],
+            ofItemAtPath: unreadableSubdir.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755],
+                ofItemAtPath: unreadableSubdir.path
+            )
+        }
+
+        let scanner = SessionDiscoveryScanner()
+        var discovered: [LibraryConversationRow] = []
+        var unreadableRoots: [URL] = []
+        var completed = false
+
+        for await batch in await scanner.discover(roots: [root]) {
+            discovered.append(contentsOf: batch.rows)
+            unreadableRoots = batch.unreadableRoots
+            completed = batch.isComplete
+        }
+
+        #expect(completed == true)
+        #expect(discovered.count == 1)
+        #expect(discovered.first?.sessionFile?.lastPathComponent == "readable.jsonl")
+
+        let unreadableCanonical = Set(
+            unreadableRoots.map { LibrarySessionIdentity.canonicalPath(for: $0) }
+        )
+        #expect(unreadableCanonical.contains(LibrarySessionIdentity.canonicalPath(for: unreadableSubdir)))
+    }
+
+    @Test("Cancelling discovery early stops cleanly")
+    func earlyCancellationStopsCleanly() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let root = tempDir.appendingPathComponent("sessions", isDirectory: true)
+        for index in 0..<10 {
+            let file = root.appendingPathComponent("session-\(index).jsonl")
+            try writeSessionFile(
+                at: file,
+                sessionId: String(format: "ffffffff-ffff-ffff-ffff-%012d", index),
+                cwd: "/tmp/f"
+            )
+        }
+
+        let scanner = SessionDiscoveryScanner()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            var rows: [LibraryConversationRow] = []
+            for await batch in await scanner.discover(roots: [root], batchSize: 1) {
+                rows.append(contentsOf: batch.rows)
+            }
+            return rows
+        }
+
+        let rows = await task.value
+        #expect(rows.isEmpty)
+    }
 }

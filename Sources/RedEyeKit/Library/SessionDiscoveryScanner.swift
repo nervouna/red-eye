@@ -325,37 +325,66 @@ public actor SessionDiscoveryScanner {
         let fileManager = FileManager.default
         var candidates: [CandidateFile] = []
         var unreadableRoots: [URL] = []
+        var seenUnreadablePaths: Set<String> = []
         var seenFilePaths: Set<String> = []
 
+        func recordUnreadable(_ url: URL) {
+            let canonical = LibrarySessionIdentity.canonicalPath(for: url)
+            if seenUnreadablePaths.insert(canonical).inserted {
+                unreadableRoots.append(url)
+            }
+        }
+
         for root in roots {
+            if Task.isCancelled {
+                return CandidateCollection(candidates: [], unreadableRoots: unreadableRoots)
+            }
+
             var isDirectory: ObjCBool = false
             let exists = fileManager.fileExists(atPath: root.path, isDirectory: &isDirectory)
             guard exists, isDirectory.boolValue, fileManager.isReadableFile(atPath: root.path) else {
-                unreadableRoots.append(root)
+                recordUnreadable(root)
                 continue
             }
 
             do {
                 _ = try fileManager.contentsOfDirectory(atPath: root.path)
             } catch {
-                unreadableRoots.append(root)
+                recordUnreadable(root)
                 continue
             }
 
             let canonicalRoot = LibrarySessionIdentity.canonicalPath(for: root)
+            var enumerationErrors: [URL] = []
             guard let enumerator = fileManager.enumerator(
                 at: root,
                 includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
+                options: [.skipsHiddenFiles],
+                errorHandler: { url, _ in
+                    enumerationErrors.append(url)
+                    return true
+                }
             ) else {
-                unreadableRoots.append(root)
+                recordUnreadable(root)
                 continue
             }
 
             for case let fileURL as URL in enumerator {
+                if Task.isCancelled {
+                    for errorURL in enumerationErrors {
+                        recordUnreadable(errorURL)
+                    }
+                    return CandidateCollection(candidates: [], unreadableRoots: unreadableRoots)
+                }
+
                 guard fileURL.pathExtension == "jsonl" else {
                     continue
                 }
+                let resourceValues = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
+                guard resourceValues?.isRegularFile == true else {
+                    continue
+                }
+
                 let canonicalFile = LibrarySessionIdentity.canonicalPath(for: fileURL)
                 guard seenFilePaths.insert(canonicalFile).inserted else {
                     continue
@@ -372,6 +401,14 @@ public actor SessionDiscoveryScanner {
                     )
                 )
             }
+
+            for errorURL in enumerationErrors {
+                recordUnreadable(errorURL)
+            }
+        }
+
+        if Task.isCancelled {
+            return CandidateCollection(candidates: [], unreadableRoots: unreadableRoots)
         }
 
         candidates.sort { $0.canonicalFilePath < $1.canonicalFilePath }
