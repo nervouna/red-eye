@@ -249,6 +249,49 @@ struct PiRPCWorkerTests {
         }
     }
 
+    @Test func inboundBufferCapsDroppableEventsWhilePreservingCriticalEvents() async throws {
+        try await withMockWorker("""
+            command = receive()
+            for i in range(20):
+                emit(type='message_update', assistantMessageEvent={'type': 'text_delta', 'contentIndex': 0, 'delta': f'd{i}'})
+            emit(type='extension_ui_request', method='confirm', id='dlg-1', title='Confirm', message='Proceed?')
+            for i in range(20):
+                print(f'err-{i}', file=sys.stderr, flush=True)
+            emit(type='queue_update', steering=['s1'], followUp=['f1'])
+            for i in range(20, 40):
+                emit(type='message_update', assistantMessageEvent={'type': 'text_delta', 'contentIndex': 0, 'delta': f'd{i}'})
+            emit(type='agent_settled', aborted=False)
+            reply(command, 'done')
+            """, inboundEventBufferLimit: 8) { worker in
+            let response = try await worker.send(.getState, timeout: .seconds(3))
+            #expect(response.data == .string("done"))
+            await worker.shutdown()
+            let events = await finishedEvents(worker)
+            let droppableCount = events.filter { event in
+                switch event {
+                case .stderrLine, .inbound(.event(.messageUpdate)):
+                    true
+                default:
+                    false
+                }
+            }.count
+            #expect(droppableCount <= 8)
+            #expect(events.contains(.inbound(.extensionUIRequest(
+                .confirm(id: "dlg-1", title: "Confirm", message: "Proceed?", timeout: nil)
+            ))))
+            #expect(events.contains(.inbound(.event(.queueUpdate(steering: ["s1"], followUp: ["f1"])))))
+            #expect(events.contains(.inbound(.event(.agentSettled(aborted: false)))))
+            #expect(events.contains(.inbound(.response(response))))
+            #expect(events.last == .terminated(exitCode: 0, unexpected: false))
+            let overflowEntries = await worker.diagnostics.entries.filter {
+                $0.recordType == "inbound_buffer_overflow"
+            }
+            #expect(overflowEntries.count == 1)
+            #expect(!overflowEntries[0].summary.contains("err-"))
+            #expect(!overflowEntries[0].summary.contains("d0"))
+        }
+    }
+
     @Test func installedPiReportsSessionStateAndExitsOnEOF() async throws {
         try await inWorkspace { workspace in
             let resolver = PiExecutableResolver()
@@ -296,7 +339,8 @@ private func script(_ name: String, in workspace: URL, body: String) throws -> U
 }
 
 private func withMockWorker(
-    _ program: String, outboundQueueLimit: Int = 16, body: (PiRPCWorker) async throws -> Void
+    _ program: String, outboundQueueLimit: Int = 16, inboundEventBufferLimit: Int = 1024,
+    body: (PiRPCWorker) async throws -> Void
 ) async throws {
     try await inWorkspace { workspace in
         let fixture = try script("scripted pi", in: workspace, body: """
@@ -317,7 +361,8 @@ private func withMockWorker(
             \(program)
             """)
         let worker = try PiRPCWorker(options: PiWorkerLaunchOptions(
-            executableURL: fixture, workingDirectoryURL: workspace, outboundQueueLimit: outboundQueueLimit
+            executableURL: fixture, workingDirectoryURL: workspace,
+            outboundQueueLimit: outboundQueueLimit, inboundEventBufferLimit: inboundEventBufferLimit
         ))
         try await withShutdown(worker) { try await body(worker) }
     }

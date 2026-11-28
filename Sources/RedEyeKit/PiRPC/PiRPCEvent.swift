@@ -126,6 +126,20 @@ public enum PiRPCEvent: Equatable, Hashable, Sendable {
         case .extensionError: "extension_error"
         }
     }
+
+    var isDroppable: Bool {
+        switch self {
+        case .messageUpdate, .toolExecutionUpdate, .bashExecutionUpdate:
+            true
+        case .agentStart, .agentEnd, .agentSettled, .turnStart, .turnEnd,
+             .messageStart, .messageEnd, .toolExecutionStart, .toolExecutionEnd,
+             .queueUpdate, .entryAppended, .sessionInfoChanged, .thinkingLevelChanged,
+             .compactionStart, .compactionEnd, .autoRetryStart, .autoRetryEnd,
+             .summarizationRetryScheduled, .summarizationRetryAttemptStart,
+             .summarizationRetryFinished, .extensionError:
+            false
+        }
+    }
 }
 
 public enum PiRPCInboundRecord: Equatable, Hashable, Sendable {
@@ -133,6 +147,17 @@ public enum PiRPCInboundRecord: Equatable, Hashable, Sendable {
     case extensionUIRequest(ExtensionUIRequest)
     case event(PiRPCEvent)
     case unknownInformational(type: String)
+
+    var isDroppable: Bool {
+        switch self {
+        case .unknownInformational:
+            true
+        case let .event(event):
+            event.isDroppable
+        case .response, .extensionUIRequest:
+            false
+        }
+    }
 
     public static func decode(line: String) throws -> PiRPCInboundRecord {
         try decode(data: Data(line.utf8))

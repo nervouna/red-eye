@@ -6,6 +6,17 @@ public enum PiRPCWorkerEvent: Equatable, Sendable {
     case decodeError(String)
     case stderrLine(String)
     case terminated(exitCode: Int32, unexpected: Bool)
+
+    var isDroppable: Bool {
+        switch self {
+        case .stderrLine:
+            true
+        case let .inbound(record):
+            record.isDroppable
+        case .framingError, .decodeError, .terminated:
+            false
+        }
+    }
 }
 
 public enum PiRPCWorkerError: Error, Equatable, Sendable {
@@ -63,7 +74,8 @@ public actor PiRPCWorker: PiRPCWorkerClient {
     public nonisolated let processIdentifier: Int32
     public private(set) var diagnostics = DiagnosticsLog()
 
-    private let eventContinuation: AsyncStream<PiRPCWorkerEvent>.Continuation
+    private let eventBuffer: BoundedStreamBuffer<PiRPCWorkerEvent>
+    private let inputBuffer: BoundedStreamBuffer<Input>
     private let process: Process
     private let stdin: FileHandle
     private let writerQueue = DispatchQueue(label: "RedEye.PiRPC.stdin")
@@ -78,6 +90,7 @@ public actor PiRPCWorker: PiRPCWorkerClient {
     private var closedPipes = 0
     private var exitCode: Int32?
     private var finished = false
+    private var recordedInboundOverflow = false
     private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
 
     public init(options: PiWorkerLaunchOptions) throws {
@@ -86,8 +99,15 @@ public actor PiRPCWorker: PiRPCWorkerClient {
         let stdin = Pipe()
         let stdout = Pipe()
         let stderr = Pipe()
-        let input = AsyncStream<Input>.makeStream()
-        let publicEvents = AsyncStream<PiRPCWorkerEvent>.makeStream()
+        let inputBuffer = BoundedStreamBuffer<Input>(limit: options.inboundEventBufferLimit) { input in
+            switch input {
+            case let .event(event): event.isDroppable
+            case .pipeClosed, .exited: false
+            }
+        }
+        let eventBuffer = BoundedStreamBuffer<PiRPCWorkerEvent>(limit: options.inboundEventBufferLimit) { event in
+            event.isDroppable
+        }
         let stdinHandle = stdin.fileHandleForWriting
         try setNonblocking(stdinHandle.fileDescriptor)
         guard fcntl(stdinHandle.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
@@ -95,19 +115,19 @@ public actor PiRPCWorker: PiRPCWorkerClient {
         }
         let stdoutReader = try PiPipeReader(
             stdout.fileHandleForReading, maxRecordBytes: options.maxRecordBytes,
-            onLine: { input.continuation.yield(.event(Self.decode($0))) },
-            onClose: { input.continuation.yield(.pipeClosed) }
+            onLine: { _ = inputBuffer.enqueue(.event(Self.decode($0))) },
+            onClose: { _ = inputBuffer.enqueue(.pipeClosed) }
         )
         do {
             let stderrReader = try PiPipeReader(
-                stderr.fileHandleForReading, maxRecordBytes: options.maxRecordBytes,
+                stderr.fileHandleForReading, maxRecordBytes: options.maxStderrLineBytes,
                 onLine: { result in
                     switch result {
-                    case let .success(line): input.continuation.yield(.event(.stderrLine(line)))
-                    case .failure: input.continuation.yield(.event(.stderrLine("[Invalid or oversized stderr line]")))
+                    case let .success(line): _ = inputBuffer.enqueue(.event(.stderrLine(line)))
+                    case .failure: _ = inputBuffer.enqueue(.event(.stderrLine("[Invalid or oversized stderr line]")))
                     }
                 },
-                onClose: { input.continuation.yield(.pipeClosed) }
+                onClose: { _ = inputBuffer.enqueue(.pipeClosed) }
             )
             process.executableURL = options.executableURL
             process.currentDirectoryURL = options.workingDirectoryURL
@@ -117,7 +137,7 @@ public actor PiRPCWorker: PiRPCWorkerClient {
             process.standardOutput = stdout
             process.standardError = stderr
             process.terminationHandler = { child in
-                input.continuation.yield(.exited(child.terminationStatus))
+                _ = inputBuffer.enqueue(.exited(child.terminationStatus))
                 stdoutReader.finish()
                 stderrReader.finish()
             }
@@ -136,18 +156,22 @@ public actor PiRPCWorker: PiRPCWorkerClient {
         self.process = process
         self.processIdentifier = process.processIdentifier
         self.stdin = stdinHandle
-        self.events = publicEvents.stream
-        self.eventContinuation = publicEvents.continuation
+        self.inputBuffer = inputBuffer
+        self.eventBuffer = eventBuffer
+        self.events = AsyncStream(
+            unfolding: { await eventBuffer.next() },
+            onCancel: { eventBuffer.cancel() }
+        )
         self.maxRecordBytes = options.maxRecordBytes
         self.outboundQueueLimit = options.outboundQueueLimit
         diagnostics.record(workerGeneration: generation, category: .lifecycle, recordType: "spawn", summary: "")
 
         Task { [self] in
-            for await message in input.stream {
+            while let message = await inputBuffer.next() {
                 await receive(message)
                 if await finished { break }
             }
-            input.continuation.finish()
+            inputBuffer.finish()
         }
     }
 
@@ -296,10 +320,15 @@ public actor PiRPCWorker: PiRPCWorkerClient {
     }
 
     private func receive(_ message: Input) async {
+        if inputBuffer.consumeOverflow() {
+            recordInboundOverflowIfNeeded()
+        }
         switch message {
         case let .event(event):
             record(event)
-            eventContinuation.yield(event)
+            if eventBuffer.enqueue(event) {
+                recordInboundOverflowIfNeeded()
+            }
         case .pipeClosed:
             closedPipes += 1
         case let .exited(code):
@@ -311,6 +340,12 @@ public actor PiRPCWorker: PiRPCWorkerClient {
             escalation = nil
         }
         finishIfReady()
+    }
+
+    private func recordInboundOverflowIfNeeded() {
+        guard !recordedInboundOverflow else { return }
+        recordedInboundOverflow = true
+        record(.error, type: "inbound_buffer_overflow", summary: "Dropped excess droppable inbound events")
     }
 
     private func finishIfReady() {
@@ -325,8 +360,8 @@ public actor PiRPCWorker: PiRPCWorkerClient {
         }
         pending.removeAll()
         record(.lifecycle, type: "exit", exitStatus: exitCode)
-        eventContinuation.yield(.terminated(exitCode: exitCode, unexpected: !stopping))
-        eventContinuation.finish()
+        _ = eventBuffer.enqueue(.terminated(exitCode: exitCode, unexpected: !stopping))
+        eventBuffer.finish()
         for waiter in shutdownWaiters { waiter.resume() }
         shutdownWaiters.removeAll()
     }
@@ -500,5 +535,122 @@ private func setNonblocking(_ descriptor: Int32) throws {
     let flags = fcntl(descriptor, F_GETFL)
     guard flags != -1, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != -1 else {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
+private final class BoundedStreamBuffer<Element: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private let isDroppable: @Sendable (Element) -> Bool
+    private var items: [Element] = []
+    private var head = 0
+    private var waiter: CheckedContinuation<Element?, Never>?
+    private var finished = false
+    private var cancelled = false
+    private var overflowOccurred = false
+
+    init(limit: Int, isDroppable: @escaping @Sendable (Element) -> Bool) {
+        self.limit = max(1, limit)
+        self.isDroppable = isDroppable
+    }
+
+    func enqueue(_ element: Element) -> Bool {
+        lock.lock()
+        if finished || cancelled {
+            lock.unlock()
+            return false
+        }
+        if let continuation = waiter {
+            waiter = nil
+            lock.unlock()
+            continuation.resume(returning: element)
+            return false
+        }
+        var dropped = false
+        let count = items.count - head
+        if count < limit {
+            items.append(element)
+        } else if let evictIndex = items[head...].firstIndex(where: isDroppable) {
+            if evictIndex == head {
+                head += 1
+            } else {
+                items.remove(at: evictIndex)
+            }
+            items.append(element)
+            overflowOccurred = true
+            dropped = true
+        } else if isDroppable(element) {
+            overflowOccurred = true
+            dropped = true
+        } else {
+            items.append(element)
+        }
+        compactIfNeeded()
+        lock.unlock()
+        return dropped
+    }
+
+    func consumeOverflow() -> Bool {
+        lock.lock()
+        let occurred = overflowOccurred
+        overflowOccurred = false
+        lock.unlock()
+        return occurred
+    }
+
+    func next() async -> Element? {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if cancelled {
+                lock.unlock()
+                continuation.resume(returning: nil)
+                return
+            }
+            if head < items.count {
+                let element = items[head]
+                head += 1
+                compactIfNeeded()
+                lock.unlock()
+                continuation.resume(returning: element)
+                return
+            }
+            if finished {
+                lock.unlock()
+                continuation.resume(returning: nil)
+                return
+            }
+            waiter = continuation
+            lock.unlock()
+        }
+    }
+
+    func finish() {
+        lock.lock()
+        finished = true
+        let continuation = waiter
+        waiter = nil
+        lock.unlock()
+        continuation?.resume(returning: nil)
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        items.removeAll(keepingCapacity: false)
+        head = 0
+        let continuation = waiter
+        waiter = nil
+        lock.unlock()
+        continuation?.resume(returning: nil)
+    }
+
+    private func compactIfNeeded() {
+        if head == items.count {
+            items.removeAll(keepingCapacity: true)
+            head = 0
+        } else if head >= 64 && head * 2 >= items.count {
+            items.removeFirst(head)
+            head = 0
+        }
     }
 }

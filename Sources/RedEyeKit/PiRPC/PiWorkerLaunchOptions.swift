@@ -28,7 +28,9 @@ public struct PiWorkerLaunchOptions: Sendable {
     public let thinking: ThinkingLevel?
     public let extraFlags: [String]
     public let maxRecordBytes: Int
+    public let maxStderrLineBytes: Int
     public let outboundQueueLimit: Int
+    public let inboundEventBufferLimit: Int
 
     public init(
         executableURL: URL,
@@ -41,7 +43,9 @@ public struct PiWorkerLaunchOptions: Sendable {
         thinking: ThinkingLevel? = nil,
         extraFlags: [String] = [],
         maxRecordBytes: Int = JSONLFramer.defaultMaxRecordBytes,
-        outboundQueueLimit: Int = 32
+        maxStderrLineBytes: Int = 16_384,
+        outboundQueueLimit: Int = 32,
+        inboundEventBufferLimit: Int = 1024
     ) {
         self.executableURL = executableURL
         self.workingDirectoryURL = workingDirectoryURL
@@ -53,7 +57,9 @@ public struct PiWorkerLaunchOptions: Sendable {
         self.thinking = thinking
         self.extraFlags = extraFlags
         self.maxRecordBytes = min(Int.max - 1, max(1, maxRecordBytes))
+        self.maxStderrLineBytes = min(self.maxRecordBytes, max(1, maxStderrLineBytes))
         self.outboundQueueLimit = max(1, outboundQueueLimit)
+        self.inboundEventBufferLimit = max(1, inboundEventBufferLimit)
     }
 
     public var arguments: [String] {
