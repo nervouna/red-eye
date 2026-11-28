@@ -1,0 +1,385 @@
+import Foundation
+import RedEyeKit
+import Testing
+
+@Suite("SessionReconciler Tests")
+struct SessionReconcilerTests {
+    private func makeMessageEntry(
+        id: String,
+        parentId: String?,
+        role: String,
+        text: String
+    ) -> JSONValue {
+        .object([
+            "type": .string("message"),
+            "id": .string(id),
+            "parentId": parentId.map(JSONValue.string) ?? .null,
+            "message": .object([
+                "role": .string(role),
+                "content": .array([
+                    .object(["type": .string("text"), "text": .string(text)])
+                ])
+            ])
+        ])
+    }
+
+    @Test("Walks parentId from leafId ignoring abandoned sibling branches and preserving metadata chain")
+    func walksActiveBranchIgnoringSiblings() {
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: WorkerGeneration(rawValue: 1),
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let entries: [JSONValue] = [
+            makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Root prompt"),
+            .object([
+                "type": .string("model_change"),
+                "id": .string("e2"),
+                "parentId": .string("e1"),
+                "provider": .string("anthropic"),
+                "modelId": .string("claude-sonnet-4-5")
+            ]),
+            makeMessageEntry(id: "e3-abandoned", parentId: "e2", role: "assistant", text: "Old branch"),
+            makeMessageEntry(id: "e4-active", parentId: "e2", role: "assistant", text: "Active branch"),
+            .object([
+                "type": .string("thinking_level_change"),
+                "id": .string("e5"),
+                "parentId": .string("e4-active"),
+                "thinkingLevel": .string("high")
+            ]),
+            makeMessageEntry(id: "e6-leaf", parentId: "e5", role: "user", text: "Follow up")
+        ]
+
+        let response = PiRPCResponse(
+            id: "ge-1",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array(entries),
+                "leafId": .string("e6-leaf")
+            ])
+        )
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(
+                generation: state.generation,
+                command: .getEntries(since: nil),
+                commandId: "ge-1",
+                response: response
+            )
+        )
+
+        #expect(state.activeLeafId == "e6-leaf")
+        #expect(state.lastAppendedEntryId == "e6-leaf")
+        #expect(state.timelineRows.count == 3)
+        #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e4-active"), .entry("e6-leaf")])
+    }
+
+    @Test("Incremental since uses lastAppendedEntryId and replaces streaming overlay with zero duplicates")
+    func incrementalSinceReplacesStreamingOverlay() throws {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let initialEntries: [JSONValue] = [
+            makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Hello"),
+            makeMessageEntry(id: "e2-sibling", parentId: "e1", role: "assistant", text: "Sibling")
+        ]
+        let initialResponse = PiRPCResponse(
+            id: "ge-1",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array(initialEntries),
+                "leafId": .string("e1")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getEntries(since: nil), commandId: "ge-1", response: initialResponse)
+        )
+
+        #expect(state.activeLeafId == "e1")
+        #expect(state.lastAppendedEntryId == "e2-sibling")
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .messageStart(message: .object(["role": .string("assistant")])))
+        )
+        let updatePayload: JSONValue = .object([
+            "type": .string("message_update"),
+            "assistantMessageEvent": .object([
+                "type": .string("text_delta"),
+                "contentIndex": .number(0),
+                "delta": .string("Streamed reply")
+            ])
+        ])
+        let decoded = try PiRPCInboundRecord.decode(data: JSONEncoder().encode(updatePayload))
+        guard case let .event(updateEvent) = decoded else {
+            Issue.record("Expected event")
+            return
+        }
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: updateEvent)
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .messageEnd(message: .object([
+                    "role": .string("assistant"),
+                    "content": .array([.object(["type": .string("text"), "text": .string("Streamed reply")])])
+                ]))
+            )
+        )
+        #expect(state.timelineRows.count == 2)
+
+        let settledEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        #expect(settledEffects.contains(.reconcileEntries(generation: gen, sinceEntryId: "e2-sibling")))
+
+        let incrementalEntries: [JSONValue] = [
+            makeMessageEntry(id: "e3", parentId: "e1", role: "assistant", text: "Streamed reply")
+        ]
+        let incrementalResponse = PiRPCResponse(
+            id: "ge-2",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array(incrementalEntries),
+                "leafId": .string("e3")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getEntries(since: "e2-sibling"), commandId: "ge-2", response: incrementalResponse)
+        )
+
+        #expect(state.activeLeafId == "e3")
+        #expect(state.lastAppendedEntryId == "e3")
+        #expect(state.timelineRows.count == 2)
+        #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e3")])
+    }
+
+    @Test("Invalid since cursor triggers full rebuild")
+    func invalidSinceCursorTriggersFullRebuild() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready,
+            lastAppendedEntryId: "missing-cursor"
+        )
+
+        let errorResponse = PiRPCResponse(
+            id: "ge-bad",
+            command: "get_entries",
+            success: false,
+            error: "Unknown since entry id: missing-cursor"
+        )
+        let effects = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(
+                generation: gen,
+                command: .getEntries(since: "missing-cursor"),
+                commandId: "ge-bad",
+                response: errorResponse
+            )
+        )
+
+        #expect(effects == [.reconcileEntries(generation: gen, sinceEntryId: nil)])
+    }
+
+    @Test("Oversize get_entries sets historyTruncated and suppresses repeated full-history retries")
+    func oversizeSuppressesRepeatedRetries() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        _ = SessionReducer.reduce(state: &state, action: .entriesOversize(generation: gen))
+        #expect(state.historyTruncated == true)
+
+        let effects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        let hasFullRebuild = effects.contains {
+            if case .reconcileEntries(_, sinceEntryId: nil) = $0 { return true }
+            return false
+        }
+        #expect(hasFullRebuild == false)
+    }
+
+    @Test("Session identity mismatch on get_state invalidates and rehydrates instead of merging")
+    func sessionIdentityMismatchResets() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-old",
+            sessionFile: URL(fileURLWithPath: "/tmp/old.jsonl"),
+            workerPhase: .ready
+        )
+
+        let oldResp = PiRPCResponse(
+            id: "ge-old",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array([makeMessageEntry(id: "old-1", parentId: nil, role: "user", text: "Old message")]),
+                "leafId": .string("old-1")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getEntries(since: nil), commandId: "ge-old", response: oldResp)
+        )
+        #expect(state.timelineRows.count == 1)
+
+        let stateResp = PiRPCResponse(
+            id: "gs-1",
+            command: "get_state",
+            success: true,
+            data: .object([
+                "thinkingLevel": .string("low"),
+                "isStreaming": .bool(false),
+                "isCompacting": .bool(false),
+                "steeringMode": .string("all"),
+                "followUpMode": .string("one-at-a-time"),
+                "sessionFile": .string("/tmp/new.jsonl"),
+                "sessionId": .string("sess-new"),
+                "sessionName": .string("New Session"),
+                "autoCompactionEnabled": .bool(true),
+                "messageCount": .number(0),
+                "pendingMessageCount": .number(0)
+            ])
+        )
+        let effects = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getState, commandId: "gs-1", response: stateResp)
+        )
+
+        #expect(state.sessionId == "sess-new")
+        #expect(state.sessionFile == URL(fileURLWithPath: "/tmp/new.jsonl"))
+        #expect(state.timelineRows.isEmpty)
+        #expect(state.lastAppendedEntryId == nil)
+        #expect(state.activeLeafId == nil)
+        #expect(effects.contains(.reconcileEntries(generation: gen, sinceEntryId: nil)))
+    }
+
+    @Test("Projects all Pi roles including bashExecution excludeFromContext and custom display")
+    func projectsAllRoles() {
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: WorkerGeneration(rawValue: 1),
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let entries: [JSONValue] = [
+            makeMessageEntry(id: "m1", parentId: nil, role: "system", text: "System prompt"),
+            makeMessageEntry(id: "m2", parentId: "m1", role: "user", text: "Run ls"),
+            .object([
+                "type": .string("message"),
+                "id": .string("m3"),
+                "parentId": .string("m2"),
+                "message": .object([
+                    "role": .string("toolResult"),
+                    "toolCallId": .string("tc-1"),
+                    "toolName": .string("bash"),
+                    "content": .array([.object(["type": .string("text"), "text": .string("file.txt")])]),
+                    "isError": .bool(false)
+                ])
+            ]),
+            .object([
+                "type": .string("message"),
+                "id": .string("m4"),
+                "parentId": .string("m3"),
+                "message": .object([
+                    "role": .string("bashExecution"),
+                    "command": .string("echo hi"),
+                    "output": .string("hi\n"),
+                    "exitCode": .number(0),
+                    "cancelled": .bool(false),
+                    "truncated": .bool(false),
+                    "excludeFromContext": .bool(true)
+                ])
+            ]),
+            .object([
+                "type": .string("custom_message"),
+                "id": .string("m5-hidden"),
+                "parentId": .string("m4"),
+                "customType": .string("note"),
+                "content": .string("hidden"),
+                "display": .bool(false)
+            ]),
+            .object([
+                "type": .string("custom_message"),
+                "id": .string("m6-visible"),
+                "parentId": .string("m5-hidden"),
+                "customType": .string("note"),
+                "content": .string("visible"),
+                "display": .bool(true)
+            ]),
+            .object([
+                "type": .string("branch_summary"),
+                "id": .string("m7"),
+                "parentId": .string("m6-visible"),
+                "summary": .string("Branch summary"),
+                "fromId": .string("old-leaf")
+            ]),
+            .object([
+                "type": .string("compaction"),
+                "id": .string("m8"),
+                "parentId": .string("m7"),
+                "summary": .string("Compacted 10 messages"),
+                "tokensBefore": .number(12000)
+            ])
+        ]
+
+        let response = PiRPCResponse(
+            id: "ge-all",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array(entries),
+                "leafId": .string("m8")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: state.generation, command: .getEntries(since: nil), commandId: "ge-all", response: response)
+        )
+
+        #expect(state.timelineRows.count == 7)
+        #expect(state.timelineRows.map(\.role) == [
+            .system,
+            .user,
+            .toolResult,
+            .bashExecution,
+            .custom,
+            .branchSummary,
+            .compactionSummary
+        ])
+        if case let .bashExecution(_, _, _, _, _, excludeFromContext) = state.timelineRows[3].content {
+            #expect(excludeFromContext == true)
+        } else {
+            Issue.record("Expected bashExecution row")
+        }
+    }
+}
