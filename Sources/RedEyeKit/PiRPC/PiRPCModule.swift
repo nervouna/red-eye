@@ -53,6 +53,10 @@ public struct PiVersion: Sendable, Hashable, Comparable {
     }
 
     public var isSupported: Bool {
+        meetsBaseline
+    }
+
+    public var meetsBaseline: Bool {
         self >= Self.baseline
     }
 
