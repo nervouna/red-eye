@@ -6,6 +6,11 @@ struct TranscriptTimelineView: View {
     let session: SessionCoordinator
     let query: String
     let restoredOffset: CGFloat?
+    let showThinking: Bool
+    let toolExpansion: ToolExpansion
+    let navigation: TranscriptNavigation?
+    @Binding var selection: TimelineRowIdentity?
+    let inspect: () -> Void
     let saveOffset: (CGFloat?) -> Void
     @State private var didRestoreOffset = false
     @State private var position = ScrollPosition(edge: .bottom)
@@ -24,24 +29,39 @@ struct TranscriptTimelineView: View {
                 ForEach(rows) { row in
                     let tools = projection.cards(for: row)
                     if !projection.isJoinedResult(row), matches(row, tools: tools) {
-                        TranscriptRowView(row: row, tools: tools)
+                        TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
                             .equatable()
+                            .id(row.id)
+                            .background(selection == row.id ? Color.accentColor.opacity(0.07) : .clear)
+                            .simultaneousGesture(TapGesture().onEnded { selection = row.id })
+                            .contextMenu {
+                                Button("Copy Message") { copyToPasteboard(row.copyableText) }
+                                Button("Inspect Output…") {
+                                    selection = row.id
+                                    inspect()
+                                }
+                            }
                     }
                 }
                 ForEach(projection.standalone) { tool in
-                    ToolDisclosureView(card: tool)
+                    ToolDisclosureView(card: tool, expansion: toolExpansion)
                         .equatable()
                 }
                 if state.directShellCommandId != nil {
                     TimelineBanner(title: "Running Shell Command", text: state.directShellOutput)
                 }
             }
+            .scrollTargetLayout()
             .frame(maxWidth: 840)
             .frame(maxWidth: .infinity)
             .padding(16)
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)
+        .onChange(of: navigation) {
+            guard let navigation else { return }
+            navigate(navigation.destination, rows: rows, projection: projection)
+        }
         .onChange(of: rows.isEmpty, initial: true) {
             guard !didRestoreOffset, !rows.isEmpty, let restoredOffset else { return }
             didRestoreOffset = true
@@ -69,14 +89,40 @@ struct TranscriptTimelineView: View {
         .overlay(alignment: .bottomTrailing) {
             if !followsTail {
                 Button("Jump to Latest", systemImage: "arrow.down") {
-                    followsTail = true
-                    if query.isEmpty { saveOffset(nil) }
-                    position.scrollTo(edge: .bottom)
+                    jumpToLatest()
                 }
                 .buttonStyle(.borderedProminent)
                 .padding()
             }
         }
+    }
+
+    private func jumpToLatest() {
+        followsTail = true
+        if query.isEmpty { saveOffset(nil) }
+        position.scrollTo(edge: .bottom)
+    }
+
+    private func navigate(_ destination: TranscriptDestination, rows: [TimelineRow], projection: ToolProjection) {
+        if destination == .latest {
+            jumpToLatest()
+            return
+        }
+        let promptsOnly = destination == .nextPrompt || destination == .previousPrompt
+        let backward = destination == .previousPrompt || destination == .previousMatch
+        let current = position.viewID(type: TimelineRowIdentity.self)
+        let currentIndex = current.flatMap { anchor in rows.firstIndex { $0.id == anchor } }
+        let matching = rows.indices.filter { index in
+            let row = rows[index]
+            if promptsOnly && row.role != .user { return false }
+            return !projection.isJoinedResult(row) && matches(row, tools: projection.cards(for: row))
+        }
+        let target: Int?
+        if backward { target = matching.last { $0 < (currentIndex ?? rows.count) } ?? matching.last }
+        else { target = matching.first { $0 > (currentIndex ?? -1) } ?? matching.first }
+        guard let target else { return }
+        followsTail = false
+        position.scrollTo(id: rows[target].id, anchor: .top)
     }
 
     private static func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
@@ -85,12 +131,14 @@ struct TranscriptTimelineView: View {
 
     private func matches(_ row: TimelineRow, tools: [String: ToolCard]) -> Bool {
         guard !query.isEmpty else { return true }
-        return searchableText(row.content).localizedStandardContains(query) || tools.values.contains {
+        return row.copyableText.localizedStandardContains(query) || tools.values.contains {
             "\($0.name) \($0.arguments) \($0.output)".localizedStandardContains(query)
         }
     }
+}
 
-    private func searchableText(_ content: TimelineRowContent) -> String {
+extension TimelineRow {
+    var copyableText: String {
         switch content {
         case let .user(blocks), let .assistant(blocks, _, _, _), let .toolResult(_, _, blocks, _, _):
             blockText(blocks)
@@ -175,6 +223,8 @@ private struct ToolProjection {
 private struct TranscriptRowView: View, Equatable {
     let row: TimelineRow
     let tools: [String: ToolCard]
+    let showThinking: Bool
+    let toolExpansion: ToolExpansion
 
     var body: some View {
         switch row.content {
@@ -191,7 +241,8 @@ private struct TranscriptRowView: View, Equatable {
                 TimelineBanner(title: "Run Aborted", text: "")
             }
         case let .toolResult(id, name, content, failed, _):
-            ToolDisclosureView(card: ToolCard(id: id, name: name, arguments: "", output: "", result: content, active: false, failed: failed))
+            ToolDisclosureView(card: ToolCard(id: id, name: name, arguments: "", output: "", result: content, active: false, failed: failed),
+                               expansion: toolExpansion)
         case let .bashExecution(command, output, exitCode, cancelled, truncated, excluded):
             TimelineBanner(title: shellTitle(exitCode, cancelled, truncated, excluded), text: "\(command)\n\(output)", failed: (exitCode ?? 0) != 0)
         case let .system(text):
@@ -210,9 +261,12 @@ private struct TranscriptRowView: View, Equatable {
     private func turn(_ title: String, blocks: [ContentBlock], streaming: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            ForEach(blocks) { block in
+            ForEach(blocks.filter { block in
+                if case .thinking = block { return showThinking }
+                return true
+            }) { block in
                 if let card = tools[block.id] {
-                    ToolDisclosureView(card: card).equatable()
+                    ToolDisclosureView(card: card, expansion: toolExpansion).equatable()
                 } else {
                     TranscriptBlockView(block: block, streaming: streaming).equatable()
                 }
@@ -251,9 +305,15 @@ private struct TranscriptBlockView: View, Equatable {
 
 private struct ToolDisclosureView: View, Equatable {
     let card: ToolCard
+    let expansion: ToolExpansion
+    @State private var expanded = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.card == rhs.card && lhs.expansion == rhs.expansion
+    }
 
     var body: some View {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded: $expanded) {
             if !card.arguments.isEmpty { Text(verbatim: card.arguments).font(.callout.monospaced()) }
             if let result = card.result {
                 ForEach(result) { block in TranscriptBlockView(block: block, streaming: false).equatable() }
@@ -281,6 +341,7 @@ private struct ToolDisclosureView: View, Equatable {
         .padding(8)
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
         .textSelection(.enabled)
+        .onChange(of: expansion, initial: true) { expanded = expansion.expanded }
     }
 
     private var status: String {

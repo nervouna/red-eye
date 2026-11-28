@@ -5,6 +5,7 @@ public struct ConversationWorkspaceView: View {
     @Bindable private var windowState: WindowState
     @Environment(\.appearsActive) private var appearsActive
     @State private var editorIsInstalled = false
+    @FocusState private var findFocused: Bool
     @MainActor private static var hasReportedLaunchReady = false
 
     public init(windowState: WindowState) {
@@ -21,7 +22,10 @@ public struct ConversationWorkspaceView: View {
             workspaceHeader(session)
             Divider()
             TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
-                                   restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle]) {
+                                   restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle],
+                                   showThinking: windowState.showThinking, toolExpansion: windowState.toolExpansion,
+                                   navigation: windowState.transcriptNavigation, selection: $windowState.transcriptSelection,
+                                   inspect: { windowState.presentation = .transcriptOutput }) {
                 windowState.transcriptAnchors[session.librarySummary.handle] = $0
             }
                 .id(windowState.activeDraftHandle)
@@ -32,10 +36,7 @@ public struct ConversationWorkspaceView: View {
                 editorIsInstalled = true
             }
             .id(windowState.activeDraftHandle)
-            .task(id: ContextRefresh(ready: session.canRefreshContext, revision: session.contextRevision)) {
-                guard session.canRefreshContext else { return }
-                try? await session.updateContextUsage()
-            }
+            .task(id: ContextRefreshKey(session)) { await windowState.refreshSmallContext(for: session) }
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: appearsActive && editorIsInstalled, initial: true) { _, acceptsTyping in
@@ -43,15 +44,12 @@ public struct ConversationWorkspaceView: View {
         }
     }
 
-    private struct ContextRefresh: Equatable {
-        let ready: Bool
-        let revision: Int
-    }
-
     private var findBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Find in conversation...", text: $windowState.transcriptSearchQuery)
+                .focused($findFocused)
+                .onChange(of: windowState.findRequest, initial: true) { findFocused = true }
                 .textFieldStyle(.plain)
                 .accessibilityLabel("Find in conversation")
             Button("Done") {
@@ -68,7 +66,7 @@ public struct ConversationWorkspaceView: View {
     private func workspaceHeader(_ session: SessionCoordinator) -> some View {
         let state = session.controls
         return HStack {
-            if state.sessionFile == nil && state.workerPhase != .ready {
+            if windowState.canChooseWorkspace {
                 Button {
                     windowState.chooseWorkspace()
                 } label: {
@@ -84,10 +82,13 @@ public struct ConversationWorkspaceView: View {
                     .help(path)
             }
             Spacer()
-            if state.needsExplicitResume, let file = state.sessionFile, let directory = state.workingDirectory {
-                Button("Resume Conversation") {
-                    session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
-                }
+            if windowState.temporaryDrafts.contains(windowState.activeDraftHandle) {
+                Text("Temporary").font(.caption).foregroundStyle(.secondary)
+            }
+            if windowState.canResume {
+                Button("Resume Conversation") { windowState.resumeDisplayedConversation() }
+            } else if state.needsExplicitResume, let file = state.sessionFile, state.workingDirectory != nil {
+                Button("Locate Missing Workspace…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
             } else if state.workerPhase == .starting {
                 ProgressView().controlSize(.small).accessibilityLabel("Starting Pi")
             }
@@ -150,7 +151,7 @@ private struct ConversationInputView: View {
             composerFeedback
             widgets(state.widgetsAbove)
             if let dialog = state.blockingDialogs.first {
-                ExtensionDialogCardView(dialog: dialog, remaining: state.blockingDialogs.count - 1) { answer in
+                ExtensionDialogCardView(dialog: dialog, remaining: state.blockingDialogs.count - 1, focusRequest: windowState.requestFocusRevision) { answer in
                     session.answerDialog(dialog.id, response: answer)
                 } cancel: {
                     session.cancelDialog(dialog.id)
@@ -319,6 +320,7 @@ private struct ConversationInputView: View {
                 }
             }
         }
+        .onChange(of: windowState.insertPathRequest) { insertPaths() }
         .background {
             if isDropTarget { RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)) }
         }
@@ -337,7 +339,7 @@ private struct ConversationInputView: View {
                 let urls = windowState.chooseComposerFiles(insertPaths: false)
                 Task { await windowState.attachComposerFiles(urls, to: session) }
             }
-            Button("Insert Path…", action: insertPaths)
+            Button("Insert Path…") { insertPaths() }
             Button("Paste Image") { windowState.pasteComposerImage() }
         }
         .menuStyle(.borderlessButton)
@@ -383,7 +385,7 @@ private struct ConversationInputView: View {
         }
         .accessibilityLabel("Model: \(selected)")
         .accessibilityValue(answering == selected ? "" : answering.map { "Answering: \($0)" } ?? "")
-        .popover(item: pickerBinding(for: [.model, .fork])) { picker in
+        .popover(item: pickerBinding(for: [.model])) { picker in
             ComposerPickerPanel(picker: picker, session: session)
         }
     }

@@ -147,7 +147,7 @@ private struct SlashPalettePanel: View {
                                 HStack {
                                     Text(entry.slashName).font(.body.monospaced())
                                     Spacer()
-                                    Text(entry.nativeAction?.terminalFallback == true ? "Terminal only" : entry.originBadgeText)
+                                    Text(entry.originBadgeText)
                                         .font(.caption)
                                         .padding(.horizontal, 5).background(.quaternary, in: Capsule())
                                 }
@@ -184,22 +184,12 @@ private struct SlashPalettePanel: View {
     }
 }
 
-extension NativeSlashAction {
-    var terminalFallback: Bool {
-        switch self {
-        case .tree, .scopedModels, .settings, .changelog: true
-        default: false
-        }
-    }
-}
-
 struct ComposerPickerPanel: View {
     let picker: ComposerPicker
     let session: SessionCoordinator
     @Environment(\.dismiss) private var dismiss
     @State private var models: [ModelOption] = []
     @State private var levels: [ThinkingLevel] = []
-    @State private var messages: [ForkMessage] = []
     @State private var status: String? = "Loading…"
     @State private var busy = false
 
@@ -222,10 +212,6 @@ struct ComposerPickerPanel: View {
                                 try await session.setThinkingLevel(level)
                             }
                         }
-                    case .fork:
-                        ForEach(messages, id: \.entryId) { message in
-                            option(message.text, selected: false) { try await session.fork(entryId: message.entryId) }
-                        }
                     }
                 }
                 .disabled(busy)
@@ -241,22 +227,20 @@ struct ComposerPickerPanel: View {
         switch picker {
         case .model: "Model"
         case .thinking: "Thinking Level"
-        case .fork: "Fork from User Message"
         }
     }
 
     private func load() async {
         guard session.controls.workerPhase == .ready else {
-            status = picker == .fork ? "Resume a conversation before forking." : "Pi default. Send or resume to load choices."
+            status = "Pi default. Send or resume to load choices."
             return
         }
         do {
             switch picker {
             case .model: models = try await session.loadAvailableModels().compactMap(ModelOption.init)
             case .thinking: levels = try await session.loadAvailableThinkingLevels()
-            case .fork: messages = try await session.loadForkMessages()
             }
-            status = models.isEmpty && levels.isEmpty && messages.isEmpty ? "No choices available" : nil
+            status = models.isEmpty && levels.isEmpty ? "No choices available" : nil
         } catch {
             if !Task.isCancelled { status = error.localizedDescription }
         }
@@ -283,19 +267,19 @@ struct ComposerPickerPanel: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
+}
 
-    private struct ModelOption: Identifiable {
-        let provider: String
-        let modelID: String
-        let label: String
-        var id: String { "\(provider)/\(modelID)" }
+struct ModelOption: Identifiable {
+    let provider: String
+    let modelID: String
+    let label: String
+    var id: String { "\(provider)/\(modelID)" }
 
-        init?(_ model: JSONValue) {
-            guard let provider = model["provider"]?.stringValue, let modelID = model["id"]?.stringValue else { return nil }
-            self.provider = provider
-            self.modelID = modelID
-            label = model["name"]?.stringValue.map { "\($0) (\(provider))" } ?? "\(provider)/\(modelID)"
-        }
+    init?(_ model: JSONValue) {
+        guard let provider = model["provider"]?.stringValue, let modelID = model["id"]?.stringValue else { return nil }
+        self.provider = provider
+        self.modelID = modelID
+        label = model["name"]?.stringValue.map { "\($0) (\(provider))" } ?? "\(provider)/\(modelID)"
     }
 }
 
@@ -304,7 +288,7 @@ struct ContextRing: View {
     let activate: () -> Void
 
     var body: some View {
-        Button(action: activate) {
+        Button(action: { activate() }) {
             ZStack {
                 Circle().strokeBorder(.secondary.opacity(0.35), lineWidth: 2)
                 if let percent = snapshot.percent {

@@ -3,6 +3,7 @@ import SwiftUI
 public struct ConversationsSidebarView: View {
     @Bindable private var windowState: WindowState
     @FocusState private var isSearchFocused: Bool
+    @FocusState private var isListFocused: Bool
     @State private var focusedRow: LibrarySessionIdentity?
     @State private var contentRequest: ContentRequest?
     @State private var contentResult: ContentSearchResult?
@@ -41,6 +42,11 @@ public struct ConversationsSidebarView: View {
             if windowState.focusTarget == .conversations { isSearchFocused = true }
         }
         .onChange(of: windowState.conversationsSearchQuery) { cancelContentSearch() }
+        .onChange(of: windowState.contentSearchRequest, initial: true) {
+            guard windowState.contentSearchRequest > 0 else { return }
+            windowState.contentSearchRequest = 0
+            startContentSearch()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in currentDay = Date() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in currentDay = Date() }
         .task(id: contentRequest?.id) {
@@ -101,13 +107,10 @@ public struct ConversationsSidebarView: View {
                         Text("Relevance").tag(LibrarySortOrder.relevance)
                     }
                     if contentRequest == nil {
-                        Button("Search File Contents") {
-                            contentRequest = ContentRequest(query: windowState.conversationsSearchQuery, rows: windowState.libraryRows,
-                                                            historyComplete: windowState.libraryDiscoveryComplete && windowState.unavailableLibraryRoots.isEmpty)
-                        }
+                        Button("Search File Contents") { startContentSearch() }
                         .disabled(windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
-                        Button("Stop Content Search", action: cancelContentSearch)
+                        Button("Stop Content Search") { cancelContentSearch() }
                     }
                 }
                 .menuStyle(.borderlessButton)
@@ -132,12 +135,18 @@ public struct ConversationsSidebarView: View {
             if let error = windowState.libraryError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
-                Button("Dismiss") { windowState.libraryError = nil }
+                if let file = windowState.missingWorkspaceFile {
+                    Button("Locate Missing Workspace…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
+                }
+                Button("Dismiss") {
+                    windowState.libraryError = nil
+                    windowState.missingWorkspaceFile = nil
+                }
             }
             if let request = contentRequest {
                 HStack {
                     Text(contentSearchLabel(request))
-                    Button(contentResult == nil ? "Cancel" : "Clear", action: cancelContentSearch)
+                    Button(contentResult == nil ? "Cancel" : "Clear") { cancelContentSearch() }
                 }
             }
         }
@@ -171,6 +180,10 @@ public struct ConversationsSidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .focused($isListFocused)
+        .onChange(of: isListFocused) { windowState.libraryTarget = isListFocused ? focusedRow : nil }
+        .onChange(of: focusedRow) { if isListFocused { windowState.libraryTarget = focusedRow } }
+        .onDisappear { windowState.libraryTarget = nil }
         .onKeyPress(.return) {
             let expanded = sections.lazy.filter { !windowState.collapsedLibrarySections.contains($0.id) }
             guard let focusedRow, let row = expanded.flatMap(\.rows).first(where: { $0.identity == focusedRow }) else { return .ignored }
@@ -257,6 +270,14 @@ public struct ConversationsSidebarView: View {
 
     private func presenting<T>(_ target: Binding<T?>) -> Binding<Bool> {
         Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } })
+    }
+
+    private func startContentSearch() {
+        let query = windowState.conversationsSearchQuery
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        contentResult = nil
+        let complete = windowState.libraryDiscoveryComplete && windowState.unavailableLibraryRoots.isEmpty
+        contentRequest = ContentRequest(query: query, rows: windowState.libraryRows, historyComplete: complete)
     }
 
     private func cancelContentSearch() {

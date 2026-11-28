@@ -4,20 +4,23 @@ public struct WorkspaceLookupContext: Equatable, Hashable, Sendable {
     public let sessionHandle: SessionHandle
     public let directoryPath: String
     public let expectedHeadSHA: String?
+    public let sessionID: String?
 
     public init(
         sessionHandle: SessionHandle,
         directoryPath: String,
-        expectedHeadSHA: String? = nil
+        expectedHeadSHA: String? = nil,
+        sessionID: String? = nil
     ) {
         self.sessionHandle = sessionHandle
         self.directoryPath = directoryPath
         self.expectedHeadSHA = expectedHeadSHA
+        self.sessionID = sessionID
     }
 
     public func matches(_ other: WorkspaceLookupContext) -> Bool {
         guard sessionHandle == other.sessionHandle,
-              directoryPath == other.directoryPath else {
+              directoryPath == other.directoryPath, sessionID == other.sessionID else {
             return false
         }
         if let expected = expectedHeadSHA, let otherExpected = other.expectedHeadSHA {
@@ -117,10 +120,15 @@ public struct GitCommitsService: Sendable {
         limit: Int = GitCommitsService.defaultLimit,
         skip: Int = 0
     ) async throws -> GitCommitsLookupResult {
-        try Task.checkCancellation()
+        try await lookup(context: context, limit: max(1, limit), skip: max(0, skip))
+    }
 
-        let boundedLimit = max(1, limit)
-        let boundedSkip = max(0, skip)
+    func loadRevision(context: WorkspaceLookupContext) async throws -> GitCommitsLookupResult {
+        try await lookup(context: context, limit: nil, skip: 0)
+    }
+
+    private func lookup(context: WorkspaceLookupContext, limit: Int?, skip: Int) async throws -> GitCommitsLookupResult {
+        try Task.checkCancellation()
 
         guard FileManager.default.isExecutableFile(atPath: gitExecutableURL.path) else {
             return GitCommitsLookupResult(
@@ -169,29 +177,21 @@ public struct GitCommitsService: Sendable {
         }
 
         let remoteURL = try await resolveSafeRemote(in: cwd)
-
-        let logResult = try await runGit(
-            [
-                "log",
-                "--max-count=\(boundedLimit + 1)",
-                "--skip=\(boundedSkip)",
-                "--format=%H%x00%h%x00%s%x00%an%x00%aI%x1e"
-            ],
-            in: cwd
-        )
-        if logResult.exitCode != 0 {
-            let reason = SafeRemoteURL.redactCredentials(
-                in: logResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        var commits: [GitCommitSummary] = []
+        var hasMore = false
+        if let limit {
+            let logResult = try await runGit(
+                ["log", "--max-count=\(limit + 1)", "--skip=\(skip)",
+                 "--format=%H%x00%h%x00%s%x00%an%x00%aI%x1e", headSHA, "--"], in: cwd
             )
-            return GitCommitsLookupResult(
-                context: context,
-                state: .gitUnavailable(reason.isEmpty ? "Git log failed." : reason)
-            )
+            if logResult.exitCode != 0 {
+                let reason = SafeRemoteURL.redactCredentials(in: logResult.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+                return GitCommitsLookupResult(context: context, state: .gitUnavailable(reason.isEmpty ? "Git log failed." : reason))
+            }
+            let parsed = parseGitLog(logResult.stdout, remoteURL: remoteURL)
+            hasMore = parsed.count > limit
+            commits = Array(parsed.prefix(limit))
         }
-
-        let parsed = parseGitLog(logResult.stdout, remoteURL: remoteURL)
-        let hasMore = parsed.count > boundedLimit
-        let boundedCommits = Array(parsed.prefix(boundedLimit))
 
         let snapshot = GitWorkspaceSnapshot(
             context: context,
@@ -199,7 +199,7 @@ public struct GitCommitsService: Sendable {
             branch: branch,
             headSHA: headSHA,
             remoteURL: remoteURL,
-            commits: boundedCommits,
+            commits: commits,
             hasMoreCommits: hasMore
         )
         return GitCommitsLookupResult(context: context, state: .loaded(snapshot))
@@ -228,12 +228,8 @@ public struct GitCommitsService: Sendable {
     private func classifyTopLevelFailure(_ stderr: String) -> GitCommitsState {
         let trimmed = SafeRemoteURL.redactCredentials(in: stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         let lowered = trimmed.lowercased()
-        if lowered.contains("xcrun: error")
-            || lowered.contains("invalid active developer path")
-            || lowered.contains("no developer tools") {
-            return .gitUnavailable(trimmed)
-        }
-        return .notAGitRepository
+        if lowered.contains("not a git repository") { return .notAGitRepository }
+        return .gitUnavailable(trimmed)
     }
 
     private func parseGitLog(_ raw: String, remoteURL: SafeRemoteURL?) -> [GitCommitSummary] {
