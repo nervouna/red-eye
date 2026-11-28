@@ -127,12 +127,11 @@ public enum SessionReconciler {
         since: String?,
         error: String?
     ) -> [SessionEffect] {
-        if since != nil {
-            guard !state.historyOversizeBlocked else {
-                return []
-            }
+        if since != nil, !state.historyOversizeBlocked {
             return [.reconcileEntries(generation: state.generation, sinceEntryId: nil)]
         }
+        state.isReconcilingHistory = false
+        state.reconciliationStartedRevision = nil
         state.lastError = error ?? "Failed to load session entries"
         return []
     }
@@ -140,6 +139,9 @@ public enum SessionReconciler {
     public static func handleEntriesOversize(state: inout SessionState) {
         state.historyTruncated = true
         state.historyOversizeBlocked = true
+        state.isReconcilingHistory = false
+        state.reconciliationStartedRevision = nil
+        state.needsDeferredReconciliation = false
     }
 
     public static func reconcileSessionIdentity(
@@ -166,6 +168,9 @@ public enum SessionReconciler {
             state.blockingDialogs.removeAll()
             state.historyTruncated = false
             state.historyOversizeBlocked = false
+            state.isReconcilingHistory = false
+            state.reconciliationStartedRevision = nil
+            state.needsDeferredReconciliation = false
             state.lastError = nil
 
             var effects: [SessionEffect] = [
@@ -176,6 +181,8 @@ public enum SessionReconciler {
                 )
             ]
             if !state.historyOversizeBlocked {
+                state.isReconcilingHistory = true
+                state.reconciliationStartedRevision = state.activityRevision
                 effects.append(.reconcileEntries(generation: state.generation, sinceEntryId: nil))
             }
             return effects

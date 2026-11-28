@@ -161,6 +161,9 @@ public enum SessionReducer {
             state.workerPhase = .starting
             state.blockingDialogs.removeAll()
             state.stopRunState = .idle
+            state.isReconcilingHistory = false
+            state.reconciliationStartedRevision = nil
+            state.needsDeferredReconciliation = false
             return []
 
         case let .workerReady(generation):
@@ -179,6 +182,9 @@ public enum SessionReducer {
             state.blockingDialogs.removeAll()
             state.stopRunState = .idle
             state.directShellCommandId = nil
+            state.isReconcilingHistory = false
+            state.reconciliationStartedRevision = nil
+            state.needsDeferredReconciliation = false
             return []
 
         case let .workerUnexpectedExit(generation, reason):
@@ -194,6 +200,9 @@ public enum SessionReducer {
             state.blockingDialogs.removeAll()
             state.stopRunState = .idle
             state.directShellCommandId = nil
+            state.isReconcilingHistory = false
+            state.reconciliationStartedRevision = nil
+            state.needsDeferredReconciliation = false
             return []
 
         case let .workerFailed(generation, error):
@@ -203,6 +212,9 @@ public enum SessionReducer {
             state.blockingDialogs.removeAll()
             state.stopRunState = .idle
             state.directShellCommandId = nil
+            state.isReconcilingHistory = false
+            state.reconciliationStartedRevision = nil
+            state.needsDeferredReconciliation = false
             return []
 
         case let .rpcEvent(generation, event):
@@ -248,6 +260,9 @@ public enum SessionReducer {
         guard state.stopRunState == .idle else {
             return []
         }
+        guard !state.isReconcilingHistory else {
+            return []
+        }
         guard state.workerPhase != .stopping && state.workerPhase != .closed else {
             return []
         }
@@ -261,6 +276,7 @@ public enum SessionReducer {
     ) -> [SessionEffect] {
         switch event {
         case .agentStart:
+            state.activityRevision &+= 1
             state.runPhase = .working
             state.lastError = nil
             return []
@@ -276,12 +292,16 @@ public enum SessionReducer {
             }
             var effects: [SessionEffect] = []
             if !state.historyOversizeBlocked {
+                state.isReconcilingHistory = true
+                state.reconciliationStartedRevision = state.activityRevision
+                state.needsDeferredReconciliation = false
                 effects.append(.reconcileEntries(generation: state.generation, sinceEntryId: state.lastAppendedEntryId))
             }
             effects.append(.refreshSessionState(generation: state.generation))
             return effects
 
         case .turnStart:
+            state.activityRevision &+= 1
             if state.runPhase == .idle {
                 state.runPhase = .working
             }
@@ -291,10 +311,12 @@ public enum SessionReducer {
             return []
 
         case let .messageStart(message):
+            state.activityRevision &+= 1
             state.streamingOverlay.startMessage(generation: state.generation, message: message)
             return []
 
         case let .messageUpdate(payload):
+            state.activityRevision &+= 1
             state.streamingOverlay.applyAssistantUpdate(
                 generation: state.generation,
                 event: payload.assistantMessageEvent
@@ -302,10 +324,12 @@ public enum SessionReducer {
             return []
 
         case let .messageEnd(message):
+            state.activityRevision &+= 1
             state.streamingOverlay.endMessage(generation: state.generation, message: message)
             return []
 
         case let .toolExecutionStart(toolCallId, toolName, args, parentToolCallId):
+            state.activityRevision &+= 1
             let argsSummary = TimelineMessageParser.stringifyJSON(args) ?? ""
             state.tools[toolCallId] = ToolCallItem(
                 toolCallId: toolCallId,
@@ -321,6 +345,7 @@ public enum SessionReducer {
             return []
 
         case let .toolExecutionUpdate(toolCallId, toolName, args, partialResult, parentToolCallId):
+            state.activityRevision &+= 1
             let output = TimelineMessageParser.stringifyJSON(partialResult) ?? ""
             if var existing = state.tools[toolCallId] {
                 existing.output = output
@@ -342,6 +367,7 @@ public enum SessionReducer {
             return []
 
         case let .toolExecutionEnd(toolCallId, toolName, result, isError, durationMs, parentToolCallId):
+            state.activityRevision &+= 1
             let output = TimelineMessageParser.stringifyJSON(result) ?? ""
             if var existing = state.tools[toolCallId] {
                 existing.output = output
@@ -369,10 +395,8 @@ public enum SessionReducer {
             state.queue.followUp = followUp
             return []
 
-        case let .entryAppended(entry):
-            if let entryId = entry["id"]?.stringValue {
-                state.lastAppendedEntryId = entryId
-            }
+        case .entryAppended:
+            state.needsDeferredReconciliation = true
             return []
 
         case let .sessionInfoChanged(name):
@@ -384,6 +408,7 @@ public enum SessionReducer {
             return []
 
         case let .compactionStart(reason):
+            state.activityRevision &+= 1
             state.runPhase = .compacting(reason: reason.rawValue)
             return []
 
@@ -403,6 +428,7 @@ public enum SessionReducer {
             return []
 
         case let .autoRetryStart(attempt, maxAttempts, delayMs, errorMessage):
+            state.activityRevision &+= 1
             state.runPhase = .retrying(
                 attempt: attempt,
                 maxAttempts: maxAttempts,
@@ -432,6 +458,7 @@ public enum SessionReducer {
             return []
 
         case let .summarizationRetryAttemptStart(source):
+            state.activityRevision &+= 1
             switch source {
             case .branchSummary:
                 break
@@ -594,6 +621,13 @@ public enum SessionReducer {
 
         case let .getEntries(since):
             if response.success, let result = try? response.decodeEntries() {
+                if let startedRevision = state.reconciliationStartedRevision,
+                   state.activityRevision != startedRevision {
+                    state.isReconcilingHistory = false
+                    state.reconciliationStartedRevision = nil
+                    state.needsDeferredReconciliation = true
+                    return []
+                }
                 let applied = SessionReconciler.applyEntriesResult(
                     state: &state,
                     result: result,
@@ -602,6 +636,9 @@ public enum SessionReducer {
                 if !applied, since != nil, !state.historyOversizeBlocked {
                     return [.reconcileEntries(generation: state.generation, sinceEntryId: nil)]
                 }
+                state.isReconcilingHistory = false
+                state.reconciliationStartedRevision = nil
+                state.needsDeferredReconciliation = false
                 return []
             }
             return SessionReconciler.handleEntriesFailure(

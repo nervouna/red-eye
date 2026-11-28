@@ -239,10 +239,16 @@ public struct StreamingMessageAccumulator: Equatable, Sendable {
 public struct StreamingOverlay: Equatable, Sendable {
     public private(set) var messages: [StreamingMessageAccumulator]
     public private(set) var nextSequence: UInt64
+    public private(set) var openMessageIndex: Int?
 
-    public init(messages: [StreamingMessageAccumulator] = [], nextSequence: UInt64 = 0) {
+    public init(
+        messages: [StreamingMessageAccumulator] = [],
+        nextSequence: UInt64 = 0,
+        openMessageIndex: Int? = nil
+    ) {
         self.messages = messages
         self.nextSequence = nextSequence
+        self.openMessageIndex = openMessageIndex
     }
 
     public mutating func startMessage(generation: WorkerGeneration, message: JSONValue) {
@@ -253,31 +259,45 @@ public struct StreamingOverlay: Equatable, Sendable {
             accumulator.finalize(with: message, isStreaming: false)
         }
         messages.append(accumulator)
+        openMessageIndex = messages.count - 1
     }
 
     public mutating func applyAssistantUpdate(
         generation: WorkerGeneration,
         event: AssistantMessageEvent
     ) {
-        if messages.isEmpty || messages[messages.count - 1].isFinalized {
+        let targetIndex: Int
+        if let openIndex = openMessageIndex,
+           messages.indices.contains(openIndex),
+           !messages[openIndex].isFinalized {
+            targetIndex = openIndex
+        } else {
             let streamId = "stream-\(generation.rawValue)-\(nextSequence)"
             nextSequence += 1
             messages.append(StreamingMessageAccumulator(streamId: streamId))
+            targetIndex = messages.count - 1
+            openMessageIndex = targetIndex
         }
-        messages[messages.count - 1].apply(event)
+        messages[targetIndex].apply(event)
     }
 
     public mutating func endMessage(generation: WorkerGeneration, message: JSONValue) {
-        if messages.isEmpty || messages[messages.count - 1].isFinalized {
+        let targetIndex: Int
+        if let openIndex = openMessageIndex, messages.indices.contains(openIndex) {
+            targetIndex = openIndex
+        } else {
             let streamId = "stream-\(generation.rawValue)-\(nextSequence)"
             nextSequence += 1
             messages.append(StreamingMessageAccumulator(streamId: streamId))
+            targetIndex = messages.count - 1
         }
-        messages[messages.count - 1].finalize(with: message, isStreaming: false)
+        messages[targetIndex].finalize(with: message, isStreaming: false)
+        openMessageIndex = nil
     }
 
     public mutating func clear() {
         messages.removeAll()
+        openMessageIndex = nil
     }
 
     public var rows: [TimelineRow] {

@@ -382,4 +382,188 @@ struct SessionReconcilerTests {
             Issue.record("Expected bashExecution row")
         }
     }
+
+    @Test("entry_appended does not advance lastAppendedEntryId and preserves unbroken parentId chain")
+    func entryAppendedDoesNotAdvanceAuthoritativeCursor() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let initialResponse = PiRPCResponse(
+            id: "ge-1",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array([
+                    makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Root")
+                ]),
+                "leafId": .string("e1")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getEntries(since: nil), commandId: "ge-1", response: initialResponse)
+        )
+        #expect(state.lastAppendedEntryId == "e1")
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .entryAppended(entry: .object([
+                    "id": .string("e3-custom"),
+                    "parentId": .string("e2-hidden"),
+                    "type": .string("custom")
+                ]))
+            )
+        )
+        #expect(state.lastAppendedEntryId == "e1")
+
+        let settledEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        #expect(settledEffects.contains(.reconcileEntries(generation: gen, sinceEntryId: "e1")))
+
+        let incrementalResponse = PiRPCResponse(
+            id: "ge-2",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array([
+                    makeMessageEntry(id: "e2-hidden", parentId: "e1", role: "assistant", text: "Middle"),
+                    .object([
+                        "type": .string("custom"),
+                        "id": .string("e3-custom"),
+                        "parentId": .string("e2-hidden")
+                    ]),
+                    makeMessageEntry(id: "e4", parentId: "e3-custom", role: "user", text: "Next")
+                ]),
+                "leafId": .string("e4")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(generation: gen, command: .getEntries(since: "e1"), commandId: "ge-2", response: incrementalResponse)
+        )
+
+        #expect(state.lastAppendedEntryId == "e4")
+        #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e2-hidden"), .entry("e4")])
+    }
+
+    @Test("Gates GUI sends during reconciliation and preserves live overlay when activity races read")
+    func gatesSendsAndPreservesLiveOverlayOnRace() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let settledEffects = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        #expect(state.isReconcilingHistory == true)
+        #expect(settledEffects.contains(.reconcileEntries(generation: gen, sinceEntryId: nil)))
+
+        let gatedSubmit = SessionReducer.reduce(
+            state: &state,
+            action: .submit(message: "blocked", images: [], streamingBehavior: nil, commandId: "cmd-gated-1")
+        )
+        let gatedSteer = SessionReducer.reduce(
+            state: &state,
+            action: .steer(message: "blocked", images: [], commandId: "cmd-gated-2")
+        )
+        let gatedFollowUp = SessionReducer.reduce(
+            state: &state,
+            action: .followUp(message: "blocked", images: [], commandId: "cmd-gated-3")
+        )
+        #expect(gatedSubmit.isEmpty)
+        #expect(gatedSteer.isEmpty)
+        #expect(gatedFollowUp.isEmpty)
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentStart)
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .messageStart(message: .object([
+                    "role": .string("user"),
+                    "content": .array([.object(["type": .string("text"), "text": .string("Live message")])])
+                ]))
+            )
+        )
+        #expect(state.timelineRows.count == 1)
+
+        let staleEntriesResponse = PiRPCResponse(
+            id: "ge-stale",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array([
+                    makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Earlier")
+                ]),
+                "leafId": .string("e1")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(
+                generation: gen,
+                command: .getEntries(since: nil),
+                commandId: "ge-stale",
+                response: staleEntriesResponse
+            )
+        )
+
+        #expect(state.isReconcilingHistory == false)
+        #expect(state.needsDeferredReconciliation == true)
+        #expect(state.streamingOverlay.rows.count == 1)
+        #expect(state.authoritativeRows.isEmpty)
+        #expect(state.lastAppendedEntryId == nil)
+
+        let deferredSettled = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .agentSettled(aborted: false))
+        )
+        #expect(state.isReconcilingHistory == true)
+        #expect(state.needsDeferredReconciliation == false)
+        #expect(deferredSettled.contains(.reconcileEntries(generation: gen, sinceEntryId: nil)))
+
+        let quietResponse = PiRPCResponse(
+            id: "ge-quiet",
+            command: "get_entries",
+            success: true,
+            data: .object([
+                "entries": .array([
+                    makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Earlier"),
+                    makeMessageEntry(id: "e2", parentId: "e1", role: "user", text: "Live message")
+                ]),
+                "leafId": .string("e2")
+            ])
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .commandResponse(
+                generation: gen,
+                command: .getEntries(since: nil),
+                commandId: "ge-quiet",
+                response: quietResponse
+            )
+        )
+
+        #expect(state.isReconcilingHistory == false)
+        #expect(state.needsDeferredReconciliation == false)
+        #expect(state.streamingOverlay.rows.isEmpty)
+        #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e2")])
+    }
 }

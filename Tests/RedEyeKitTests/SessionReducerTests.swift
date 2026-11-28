@@ -531,4 +531,118 @@ struct SessionReducerTests {
         )
         #expect(state.directShellOutput == "/tmp\n")
     }
+
+    @Test("message_end replaces user, toolResult, and post-done/error assistant rows in place without duplicates")
+    func messageEndReplacesInPlaceWithoutDuplicates() throws {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let userStart: JSONValue = .object([
+            "role": .string("user"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Hi")])])
+        ])
+        let userEnd: JSONValue = .object([
+            "role": .string("user"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Hi!")])])
+        ])
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .messageStart(message: userStart))
+        )
+        #expect(state.timelineRows.count == 1)
+        let userRowId = state.timelineRows[0].id
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .messageEnd(message: userEnd))
+        )
+        #expect(state.timelineRows.count == 1)
+        #expect(state.timelineRows[0].id == userRowId)
+        if case let .user(blocks) = state.timelineRows[0].content,
+           case let .text(_, text) = blocks.first {
+            #expect(text == "Hi!")
+        } else {
+            Issue.record("Expected updated user row")
+        }
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .messageStart(message: .object(["role": .string("assistant")]))
+            )
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: try makeMessageUpdateEvent([
+                    "type": .string("text_delta"),
+                    "contentIndex": .number(0),
+                    "delta": .string("Hello")
+                ])
+            )
+        )
+        let doneMessage: JSONValue = .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Hello")])]),
+            "stopReason": .string("stop")
+        ])
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: try makeMessageUpdateEvent([
+                    "type": .string("done"),
+                    "reason": .string("stop"),
+                    "message": doneMessage
+                ])
+            )
+        )
+        #expect(state.timelineRows.count == 2)
+        let assistantRowId = state.timelineRows[1].id
+
+        let finalAssistant: JSONValue = .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Hello world")])]),
+            "stopReason": .string("stop")
+        ])
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .messageEnd(message: finalAssistant))
+        )
+        #expect(state.timelineRows.count == 2)
+        #expect(state.timelineRows[1].id == assistantRowId)
+        if case let .assistant(blocks, isStreaming, stopReason, _) = state.timelineRows[1].content,
+           case let .text(_, text) = blocks.first {
+            #expect(isStreaming == false)
+            #expect(stopReason == "stop")
+            #expect(text == "Hello world")
+        } else {
+            Issue.record("Expected replaced assistant row")
+        }
+
+        let toolStart: JSONValue = .object([
+            "role": .string("toolResult"),
+            "toolCallId": .string("tc-1"),
+            "toolName": .string("read"),
+            "content": .array([.object(["type": .string("text"), "text": .string("part")])]),
+            "isError": .bool(false)
+        ])
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .messageStart(message: toolStart))
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(generation: gen, event: .messageEnd(message: toolStart))
+        )
+        #expect(state.timelineRows.count == 3)
+        #expect(state.timelineRows.map(\.role) == [.user, .assistant, .toolResult])
+    }
 }

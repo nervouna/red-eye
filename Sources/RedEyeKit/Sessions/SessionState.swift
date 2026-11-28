@@ -214,6 +214,10 @@ public struct SessionState: Equatable, Sendable {
     public var activeLeafId: String?
     public var historyTruncated: Bool
     public var historyOversizeBlocked: Bool
+    public var isReconcilingHistory: Bool
+    public var activityRevision: UInt64
+    public var reconciliationStartedRevision: UInt64?
+    public var needsDeferredReconciliation: Bool
 
     public var lastError: String?
     public var directShellCommandId: String?
@@ -252,6 +256,10 @@ public struct SessionState: Equatable, Sendable {
         activeLeafId: String? = nil,
         historyTruncated: Bool = false,
         historyOversizeBlocked: Bool = false,
+        isReconcilingHistory: Bool = false,
+        activityRevision: UInt64 = 0,
+        reconciliationStartedRevision: UInt64? = nil,
+        needsDeferredReconciliation: Bool = false,
         lastError: String? = nil,
         directShellCommandId: String? = nil,
         directShellOutput: String = "",
@@ -288,6 +296,10 @@ public struct SessionState: Equatable, Sendable {
         self.activeLeafId = activeLeafId
         self.historyTruncated = historyTruncated
         self.historyOversizeBlocked = historyOversizeBlocked
+        self.isReconcilingHistory = isReconcilingHistory
+        self.activityRevision = activityRevision
+        self.reconciliationStartedRevision = reconciliationStartedRevision
+        self.needsDeferredReconciliation = needsDeferredReconciliation
         self.lastError = lastError
         self.directShellCommandId = directShellCommandId
         self.directShellOutput = directShellOutput
