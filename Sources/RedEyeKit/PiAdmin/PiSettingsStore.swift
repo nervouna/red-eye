@@ -78,7 +78,12 @@ public struct PiSettingsPatch: Sendable, Equatable {
             case .unchanged:
                 break
             case let .set(jsonValue):
-                result[key] = jsonValue
+                if case let .object(existingObj) = result[key],
+                   case let .object(patchObj) = jsonValue {
+                    result[key] = .object(Self.deepMerge(existing: existingObj, patch: patchObj))
+                } else {
+                    result[key] = jsonValue
+                }
             case .remove:
                 result.removeValue(forKey: key)
             }
@@ -140,10 +145,30 @@ public struct PiSettingsPatch: Sendable, Equatable {
         case .unchanged:
             break
         case let .set(obj):
-            dict[key] = .object(obj)
+            if case let .object(existingObj) = dict[key] {
+                dict[key] = .object(Self.deepMerge(existing: existingObj, patch: obj))
+            } else {
+                dict[key] = .object(obj)
+            }
         case .remove:
             dict.removeValue(forKey: key)
         }
+    }
+
+    private static func deepMerge(
+        existing: [String: JSONValue],
+        patch: [String: JSONValue]
+    ) -> [String: JSONValue] {
+        var merged = existing
+        for (key, patchValue) in patch {
+            if case let .object(existingNested) = merged[key],
+               case let .object(patchNested) = patchValue {
+                merged[key] = .object(deepMerge(existing: existingNested, patch: patchNested))
+            } else {
+                merged[key] = patchValue
+            }
+        }
+        return merged
     }
 
     private static let forbiddenSecretKeys: Set<String> = [

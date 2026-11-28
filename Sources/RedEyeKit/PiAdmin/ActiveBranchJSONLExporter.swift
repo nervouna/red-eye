@@ -2,6 +2,7 @@ import Foundation
 
 public enum ActiveBranchExportError: Error, Equatable, Sendable {
     case sourceNotFound(URL)
+    case destinationMatchesSource
     case exceedsExportLimit(fileSize: UInt64, maxBytes: UInt64, advice: String)
     case invalidJSONL(line: Int, reason: String)
     case missingSessionHeader
@@ -47,6 +48,12 @@ public struct ActiveBranchJSONLExporter: Sendable {
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: sourceURL.path) else {
             throw ActiveBranchExportError.sourceNotFound(sourceURL)
+        }
+
+        let canonicalSource = canonicalFileURL(for: sourceURL, fileManager: fileManager)
+        let canonicalDestination = canonicalFileURL(for: destinationURL, fileManager: fileManager)
+        if canonicalSource == canonicalDestination {
+            throw ActiveBranchExportError.destinationMatchesSource
         }
 
         let attributes = try fileManager.attributesOfItem(atPath: sourceURL.path)
@@ -182,5 +189,17 @@ public struct ActiveBranchJSONLExporter: Sendable {
             exportedEntryCount: orderedBranchLines.count,
             totalSourceEntries: totalSourceEntries
         )
+    }
+
+    private func canonicalFileURL(for url: URL, fileManager: FileManager) -> URL {
+        let standardized = url.standardizedFileURL
+        if fileManager.fileExists(atPath: standardized.path) {
+            return standardized.resolvingSymlinksInPath().standardizedFileURL
+        }
+        let parent = standardized.deletingLastPathComponent()
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        return parent.appendingPathComponent(standardized.lastPathComponent, isDirectory: false)
+            .standardizedFileURL
     }
 }

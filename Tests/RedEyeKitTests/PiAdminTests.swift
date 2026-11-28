@@ -163,6 +163,71 @@ struct PiAdminTests {
         #expect(try String(contentsOf: arrayURL, encoding: .utf8) == arrayText)
     }
 
+    @Test("PiSettingsStore deep-merges nested objects such as compaction")
+    func settingsDeepMergesNestedObjects() throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settingsURL = tempDir.appendingPathComponent(".pi/settings.json", isDirectory: false)
+        try FileManager.default.createDirectory(
+            at: settingsURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+
+        let initialJSON = """
+        {
+          "compaction": {
+            "enabled": true,
+            "keepRecentTokens": 20000,
+            "modelOverrides": {
+              "anthropic/claude-sonnet-4-5": {
+                "reserveTokens": 8192,
+                "customHint": "preserve"
+              }
+            },
+            "customNested": {
+              "alpha": 1,
+              "beta": "keep"
+            }
+          }
+        }
+        """
+        try Data(initialJSON.utf8).write(to: settingsURL, options: .atomic)
+
+        let store = PiSettingsStore()
+        let patch = PiSettingsPatch(
+            compaction: .set([
+                "enabled": .bool(false),
+                "modelOverrides": .object([
+                    "anthropic/claude-sonnet-4-5": .object([
+                        "reserveTokens": .number(4096)
+                    ])
+                ])
+            ])
+        )
+
+        let result = try store.update(fileURL: settingsURL, patch: patch)
+        guard case let .updated(_, updated) = result else {
+            Issue.record("Expected .updated result, got \(result)")
+            return
+        }
+
+        #expect(updated["compaction"] == .object([
+            "enabled": .bool(false),
+            "keepRecentTokens": .number(20000),
+            "modelOverrides": .object([
+                "anthropic/claude-sonnet-4-5": .object([
+                    "reserveTokens": .number(4096),
+                    "customHint": .string("preserve")
+                ])
+            ]),
+            "customNested": .object([
+                "alpha": .number(1),
+                "beta": .string("keep")
+            ])
+        ]))
+    }
+
     // MARK: - PiCLIHandoffService
 
     @Test("PiCLIHandoffService builds non-secret CLI argv and rejects secret subcommands")
@@ -331,6 +396,38 @@ struct PiAdminTests {
         #expect(throws: ActiveBranchExportError.self) {
             try exporter.exportActiveBranch(from: corruptURL, to: destURL)
         }
+    }
+
+    @Test("ActiveBranchJSONLExporter refuses overwriting source file or symlink alias")
+    func activeBranchRefusesSameSourceAndSymlinkDestination() throws {
+        let tempDir = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let sourceURL = tempDir.appendingPathComponent("session.jsonl", isDirectory: false)
+        let symlinkURL = tempDir.appendingPathComponent("session-alias.jsonl", isDirectory: false)
+
+        let lines = [
+            #"{"type":"session","version":3,"id":"sess-same","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp"}"#,
+            #"{"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"Root"}}"#,
+            #"{"type":"message","id":"e2-abandoned","parentId":"e1","message":{"role":"assistant","content":"Old"}}"#,
+            #"{"type":"message","id":"e3-active","parentId":"e1","message":{"role":"assistant","content":"New"}}"#
+        ]
+        let originalData = Data((lines.joined(separator: "\n") + "\n").utf8)
+        try originalData.write(to: sourceURL, options: .atomic)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: sourceURL)
+
+        let exporter = ActiveBranchJSONLExporter()
+
+        #expect(throws: ActiveBranchExportError.destinationMatchesSource) {
+            try exporter.exportActiveBranch(from: sourceURL, to: sourceURL)
+        }
+        #expect(try Data(contentsOf: sourceURL) == originalData)
+
+        #expect(throws: ActiveBranchExportError.destinationMatchesSource) {
+            try exporter.exportActiveBranch(from: sourceURL, to: symlinkURL)
+        }
+        #expect(try Data(contentsOf: sourceURL) == originalData)
     }
 
     // MARK: - PiKeybindingsImporter
