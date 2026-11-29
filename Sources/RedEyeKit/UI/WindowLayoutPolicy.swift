@@ -44,6 +44,7 @@ public struct HeaderChromeMetrics: Sendable, Equatable {
 
 public enum WindowLayoutPolicy {
     public static let minimumCenterWidth: Double = 480
+    private static let splitDividerWidth: Double = 1
     public static let headerHeight: Double = 40
     public static let trafficLightClearance: Double = 76
     public static let chromeControlWidth: Double = 26
@@ -70,6 +71,17 @@ public enum WindowLayoutPolicy {
         )
     }
 
+    static func splitSizingKey(for windowWidth: Double) -> [Bool] {
+        let panelRoom = windowWidth - minimumCenterWidth
+        let leadingMinimum = AppPreferences.conversationsWidthRange.lowerBound + splitDividerWidth
+        let trailingMinimum = AppPreferences.sessionInfoWidthRange.lowerBound + splitDividerWidth
+        return [
+            panelRoom >= leadingMinimum,
+            panelRoom >= trailingMinimum,
+            panelRoom >= leadingMinimum + trailingMinimum
+        ]
+    }
+
     public static func resolve(
         windowWidth: Double,
         preferences: AppPreferences,
@@ -80,6 +92,8 @@ public enum WindowLayoutPolicy {
         let rightWidth = clamped.sessionInfoWidth
         let wantLeft = clamped.showConversations
         let wantRight = clamped.showSessionInfo
+        let leftFits = leftWidth + splitDividerWidth + minimumCenterWidth <= windowWidth
+        let rightFits = rightWidth + splitDividerWidth + minimumCenterWidth <= windowWidth
 
         if !wantLeft && !wantRight {
             return WindowLayoutResult(
@@ -91,7 +105,7 @@ public enum WindowLayoutPolicy {
         }
 
         if wantLeft && wantRight {
-            if leftWidth + rightWidth + minimumCenterWidth <= windowWidth {
+            if leftWidth + rightWidth + 2 * splitDividerWidth + minimumCenterWidth <= windowWidth {
                 return WindowLayoutResult(
                     conversations: .inline,
                     sessionInfo: .inline,
@@ -102,7 +116,7 @@ public enum WindowLayoutPolicy {
 
             switch lastExplicitlyShownPanel {
             case .sessionInfo:
-                let rightMode: PanelDisplayMode = rightWidth + minimumCenterWidth <= windowWidth ? .inline : .overlay
+                let rightMode: PanelDisplayMode = rightFits ? .inline : .overlay
                 return WindowLayoutResult(
                     conversations: .collapsed,
                     sessionInfo: rightMode,
@@ -110,7 +124,7 @@ public enum WindowLayoutPolicy {
                     sessionInfoWidth: rightWidth
                 )
             case .conversations:
-                let leftMode: PanelDisplayMode = leftWidth + minimumCenterWidth <= windowWidth ? .inline : .overlay
+                let leftMode: PanelDisplayMode = leftFits ? .inline : .overlay
                 return WindowLayoutResult(
                     conversations: leftMode,
                     sessionInfo: .collapsed,
@@ -118,7 +132,7 @@ public enum WindowLayoutPolicy {
                     sessionInfoWidth: rightWidth
                 )
             case nil:
-                let leftMode: PanelDisplayMode = leftWidth + minimumCenterWidth <= windowWidth ? .inline : .collapsed
+                let leftMode: PanelDisplayMode = leftFits ? .inline : .collapsed
                 return WindowLayoutResult(
                     conversations: leftMode,
                     sessionInfo: .collapsed,
@@ -129,7 +143,7 @@ public enum WindowLayoutPolicy {
         }
 
         if wantLeft {
-            if leftWidth + minimumCenterWidth <= windowWidth {
+            if leftFits {
                 return WindowLayoutResult(
                     conversations: .inline,
                     sessionInfo: .collapsed,
@@ -146,7 +160,7 @@ public enum WindowLayoutPolicy {
             )
         }
 
-        if rightWidth + minimumCenterWidth <= windowWidth {
+        if rightFits {
             return WindowLayoutResult(
                 conversations: .collapsed,
                 sessionInfo: .inline,

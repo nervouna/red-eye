@@ -1,0 +1,121 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import RedEyeKit
+
+@MainActor
+struct NativeCompositionTests {
+    @Test func firstEditExpansionShowsBothDiffLines() async throws {
+        let oldText = #"let title = "Note""#
+        let newText = #"let title = "North trail""#
+        let presentation = ToolStepPresentation.build(toolName: "edit", arguments: .object([
+            "path": .string("Sources/Summary.swift"),
+            "edits": .array([.object(["oldText": .string(oldText), "newText": .string(newText)])])
+        ]), argumentsText: "")
+        let card = ToolCardModel(id: "edit", name: "edit", target: presentation.target, arguments: "", output: "",
+                                 result: [.text(id: "result", text: "Updated Sources/Summary.swift.")],
+                                 status: .finished, presentation: presentation)
+        let host = NSHostingView(rootView: ToolStepCardView(card: card, expansion: ToolExpansion()))
+        let window = offscreenWindow(host, size: NSSize(width: 720, height: 300))
+        defer { window.contentView = nil }
+
+        let collapsedText = selectableText(in: host)
+        #expect(!collapsedText.contains(oldText))
+        #expect(!collapsedText.contains(newText))
+        host.rootView = ToolStepCardView(card: card, expansion: ToolExpansion(revision: 1, expanded: true))
+        try await settleLayout(in: host) { selectableText(in: host).contains("Updated Sources/Summary.swift.") }
+
+        let expandedText = selectableText(in: host)
+        #expect(expandedText.contains(oldText))
+        #expect(expandedText.contains(newText))
+        #expect(!window.isVisible)
+    }
+
+    @Test func richConversationFitsWhenNativeSplitCollapsesAndReopens() async throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "summary.jsonl")
+        let header = try JSONEncoder().encode(["type": "session", "id": "summary", "cwd": directory.path])
+        let history = """
+
+        {"type":"session_info","id":"title","name":"Make the summary view readable when the title is long and the window is narrow"}
+        {"type":"message","id":"u","parentId":"title","message":{"role":"user","content":"How should the summary read?"}}
+        {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"Start with the location.\\n\\n| Field | Example |\\n| --- | --- |\\n| Location | North trail |\\n\\n```swift\\nlet title = \\"North trail\\"\\n```"}}
+
+        """
+        try (header + Data(history.utf8)).write(to: file)
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Offscreen preview started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferences: .init(showSessionInfo: true), preferencesStore: nil, sessionRegistry: registry,
+                                libraryEnvironment: ["PI_CODING_AGENT_SESSION_DIR": directory.path])
+        let row = LibraryConversationRow(identity: .saved(profileRoot: directory.path, canonicalFilePath: file.path),
+                                         sessionFile: file, title: file.lastPathComponent, status: .saved, lastUpdated: .distantPast)
+        await state.activateLibraryRow(row)
+        state.draftText = "Draft to keep"
+        state.composerDidPresent()
+        let host = NSHostingView(rootView: RedEyeRootView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 1280, height: 660))
+        defer { window.contentView = nil }
+
+        func verifySplitFits(width: CGFloat, paneCount: Int) async throws {
+            window.setContentSize(NSSize(width: width, height: 660))
+            try await settleLayout(in: host) {
+                state.windowWidth == width && splitView(in: host)?.arrangedSubviews.count == paneCount
+            }
+            let split = try #require(splitView(in: host))
+            #expect(host.convert(split.bounds, from: split).maxX <= host.bounds.maxX)
+            let editor = try #require(descendants(of: host).compactMap { $0 as? NSTextView }
+                .first { $0.accessibilityLabel() == "Message composer" })
+            #expect(host.convert(editor.bounds, from: editor).maxX <= host.bounds.maxX)
+            #expect(editor.string == "Draft to keep")
+        }
+
+        try await verifySplitFits(width: 1280, paneCount: 3)
+        let transcript = selectableText(in: host)
+        #expect(transcript.contains("Example"))
+        #expect(transcript.contains(#"let title = "North trail""#))
+        try await verifySplitFits(width: 720, paneCount: 1)
+        state.toggleSessionInfo()
+        #expect(state.effectiveLayout.sessionInfo == .overlay)
+        try await verifySplitFits(width: 720, paneCount: 1)
+        try await verifySplitFits(width: 480, paneCount: 1)
+        try await verifySplitFits(width: 1280, paneCount: 3)
+        #expect(state.isSelected(row))
+        #expect(!window.isVisible)
+    }
+
+    private func offscreenWindow(_ host: NSView, size: NSSize) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private func settleLayout(in host: NSView, until ready: () -> Bool) async throws {
+        for _ in 0..<50 {
+            host.layoutSubtreeIfNeeded()
+            if ready() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(ready())
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        view.subviews + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    private func splitView(in host: NSView) -> NSSplitView? {
+        descendants(of: host).compactMap { $0 as? NSSplitView }.first
+    }
+
+    private func selectableText(in host: NSView) -> [String] {
+        descendants(of: host).compactMap { $0.accessibilityValue() as? String }
+    }
+}

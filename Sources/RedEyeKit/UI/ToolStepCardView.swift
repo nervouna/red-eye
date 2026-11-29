@@ -967,43 +967,33 @@ private struct ToolPathHeader: View {
 
 private struct InlineDiffCardView: View {
     let edits: [ToolEditChange]
-    @State private var cachedEdits: [ToolEditChange]?
-    @State private var hunks: [DiffHunk] = []
-
     var body: some View {
-        Group {
-            if !hunks.isEmpty {
-                ScrollView(.horizontal) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(hunks.indices, id: \.self) { hunkIndex in
-                            if hunkIndex > 0 {
-                                Rectangle()
-                                    .fill(RedEyeBrand.hairline)
-                                    .frame(height: 1)
-                                    .padding(.vertical, 4)
-                            }
-                            ForEach(hunks[hunkIndex].lines.indices, id: \.self) { lineIndex in
-                                let line = hunks[hunkIndex].lines[lineIndex]
-                                diffLineRow(line)
-                            }
+        let hunks = InlineDiffBuilder.buildHunks(for: edits)
+        if !hunks.isEmpty {
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(hunks.indices, id: \.self) { hunkIndex in
+                        if hunkIndex > 0 {
+                            Rectangle()
+                                .fill(RedEyeBrand.hairline)
+                                .frame(height: 1)
+                                .padding(.vertical, 4)
+                        }
+                        ForEach(hunks[hunkIndex].lines.indices, id: \.self) { lineIndex in
+                            diffLineRow(hunks[hunkIndex].lines[lineIndex])
                         }
                     }
-                    .padding(.vertical, 4)
-                    .frame(minWidth: 420, alignment: .leading)
                 }
-                .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 7))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7)
-                        .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .textSelection(.enabled)
+                .padding(.vertical, 4)
+                .frame(minWidth: 420, alignment: .leading)
             }
-        }
-        .onChange(of: edits, initial: true) { _, newEdits in
-            guard cachedEdits != newEdits else { return }
-            cachedEdits = newEdits
-            hunks = InlineDiffBuilder.buildHunks(for: newEdits)
+            .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .textSelection(.enabled)
         }
     }
 

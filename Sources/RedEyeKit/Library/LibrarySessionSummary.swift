@@ -11,8 +11,9 @@ struct LibrarySessionSummary: Equatable, Sendable {
     let hasWorker: Bool
     let createdAt: Date
     let lastActivity: Date?
+    let fileModifiedAt: Date?
 
-    init(_ state: SessionState, createdAt: Date, lastActivity: Date?, hasWorker: Bool) {
+    init(_ state: SessionState, createdAt: Date, lastActivity: Date?, hasWorker: Bool, fileModifiedAt: Date? = nil) {
         handle = state.handle
         id = state.sessionId
         file = state.sessionFile
@@ -23,14 +24,17 @@ struct LibrarySessionSummary: Equatable, Sendable {
         self.hasWorker = hasWorker
         self.createdAt = createdAt
         self.lastActivity = lastActivity
+        self.fileModifiedAt = fileModifiedAt
     }
 
     func row(identity: LibrarySessionIdentity, diskRow: LibraryConversationRow?, pinned: Bool) -> LibraryConversationRow {
         let resolved = LibraryConversationRow.resolvedTitle(explicitName: name, firstUserLine: nil,
                                                            sessionId: id, isDraft: file == nil && id == nil)
         let title = resolved.hasExplicitName ? resolved.title : (diskRow?.title ?? resolved.title)
-        let created = diskRow?.createdAt ?? createdAt
-        let updated = lastActivity ?? diskRow?.lastUpdated ?? created
+        let diskCreated = diskRow?.createdAt ?? .distantPast
+        let diskUpdated = max(diskRow?.lastUpdated ?? .distantPast, fileModifiedAt ?? .distantPast)
+        let created = file == nil ? createdAt : diskCreated
+        let updated = lastActivity ?? (file == nil ? created : diskUpdated)
         let resolvedDirectory = directory ?? diskRow?.workingDirectory
         let missingWorkspace = !hasWorker && file != nil && (diskRow?.hasMissingWorkspace ?? (resolvedDirectory == nil))
         return LibraryConversationRow(identity: identity, sessionId: id ?? diskRow?.sessionId, sessionFile: file,

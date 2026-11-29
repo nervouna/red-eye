@@ -49,6 +49,35 @@ struct LibraryAndComposerUITests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func recentReferenceHasNoCalendarDateAndMergesWithExplicitPreviewBeforeDiscovery(openUsingAlias: Bool) async throws {
+        try await withLibrary { window, _, worker, saved in
+            let directory = saved.deletingLastPathComponent()
+            let alias = directory.appending(path: "alias.jsonl")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: saved)
+            let modifiedAt = Date(timeIntervalSince1970: 1_732_000_000)
+            try FileManager.default.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: saved.path)
+            window.preferences.recentReferences = [alias.path]
+
+            let section = try #require(window.librarySections.first { $0.rows.contains { $0.sessionFile == alias } })
+            #expect(section.title == "Date Unknown")
+            let reference = try #require(section.rows.first)
+            let canonicalRow = LibraryConversationRow(
+                identity: .saved(profileRoot: directory.path, canonicalFilePath: saved.path),
+                sessionFile: saved, title: saved.lastPathComponent, status: .saved, lastUpdated: .distantPast
+            )
+            await window.activateLibraryRow(openUsingAlias ? reference : canonicalRow)
+
+            let savedRows = window.libraryRows.filter { $0.sessionFile != nil }
+            #expect(savedRows.map(\.sessionFile) == [saved])
+            #expect(savedRows.map(\.sessionId) == ["fixture"])
+            #expect(savedRows.map(\.lastUpdated) == [modifiedAt])
+            #expect(window.displayedRowIdentity(in: savedRows) == savedRows.first?.id)
+            #expect(!window.libraryDiscoveryComplete)
+            #expect(await worker.commands.isEmpty)
+        }
+    }
+
     @Test func nativeAndTerminalSlashCommandsDoNotReachPiButExtensionDoes() async throws {
         try await withLibrary { window, _, worker, saved in
             window.draftText = "/session"

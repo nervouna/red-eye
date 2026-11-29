@@ -18,15 +18,15 @@ public struct RedEyeRootView: View {
     }
 
     public var body: some View {
-        let layout = windowState.effectiveLayout
         let discoverLibrary = libraryWasActivated && windowState.canDiscoverLibrary
-        let hasBackgroundNeedsInput = layout.conversations == .collapsed && windowState.backgroundNeedsInput.count > 0
-        let headerMetrics = WindowLayoutPolicy.headerMetrics(
-            conversations: layout.conversations,
-            hasNeedsInputBadge: hasBackgroundNeedsInput
-        )
 
         GeometryReader { geometry in
+            let layout = windowState.layout(atWidth: geometry.size.width)
+            let hasBackgroundNeedsInput = layout.conversations == .collapsed && windowState.backgroundNeedsInput.count > 0
+            let headerMetrics = WindowLayoutPolicy.headerMetrics(
+                conversations: layout.conversations,
+                hasNeedsInputBadge: hasBackgroundNeedsInput
+            )
             ZStack {
                 HSplitView {
                     if layout.conversations == .inline {
@@ -73,6 +73,8 @@ public struct RedEyeRootView: View {
                             .ignoresSafeArea(.container, edges: .top)
                     }
                 }
+                .id(WindowLayoutPolicy.splitSizingKey(for: geometry.size.width))
+                .transition(.identity)
 
                 if layout.conversations == .overlay {
                     overlayContainer(alignment: .leading) {
@@ -219,7 +221,6 @@ public struct RedEyeRootView: View {
 
             if let path = windowState.selectedWorkspacePath {
                 workspacePill(path: path)
-                    .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(1)
             }
 
@@ -240,6 +241,7 @@ public struct RedEyeRootView: View {
                 .accessibilityAddTraits(layout.sessionInfo != .collapsed ? .isSelected : [])
             }
             .fixedSize()
+            .layoutPriority(2)
         }
         .padding(.leading, headerMetrics.leadingClearance + 16)
         .padding(.trailing, 12)
@@ -262,11 +264,15 @@ public struct RedEyeRootView: View {
             HStack(spacing: 4) {
                 Image(systemName: "folder")
                     .font(.system(size: 10, weight: .medium))
-                Text(verbatim: folderName)
+                let folderLabel = Text(verbatim: folderName)
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: 200)
+                ViewThatFits(in: .horizontal) {
+                    folderLabel.fixedSize(horizontal: true, vertical: false)
+                    folderLabel
+                }
             }
             .foregroundStyle(.secondary)
             .padding(.horizontal, 7)
