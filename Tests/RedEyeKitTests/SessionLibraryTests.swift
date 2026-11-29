@@ -1001,4 +1001,17 @@ struct SessionLibraryTests {
         let revealedTitles = revealedSections.flatMap(\.rows).map(\.title)
         #expect(revealedTitles == ["Missing Pinned", "Valid", "Missing Saved", "Missing Active", "Local Draft"])
     }
+
+    @Test("Disambiguated workspace labels preserve unique basenames and expand collisions")
+    func workspaceLabelDisambiguation() {
+        let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: [
+            URL(fileURLWithPath: "/Users/dev/red-eye"),
+            URL(fileURLWithPath: "/Users/dev/client/web"),
+            URL(fileURLWithPath: "/Users/dev/server/web")
+        ])
+
+        #expect(labels[LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: "/Users/dev/red-eye"))] == "red-eye")
+        #expect(labels[LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: "/Users/dev/client/web"))] == "client/web")
+        #expect(labels[LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: "/Users/dev/server/web"))] == "server/web")
+    }
 }

@@ -362,7 +362,7 @@ struct MultiWorkerConcurrencyTests {
         }
     }
 
-    @Test func parkedSavedSessionNeedsExplicitResumeAndRestartsCleanly() async throws {
+    @Test func parkedSavedSessionResumesSeamlesslyOnSend() async throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appending(path: "saved.jsonl")
@@ -386,16 +386,10 @@ struct MultiWorkerConcurrencyTests {
         #expect(session.needsExplicitResume)
         #expect(generation == 1)
 
-        session.draftText = "Should not send while parked"
+        session.draftText = "Send after parking"
         session.submitDraft()
-        #expect(session.state.workerPhase == .dormant)
-        #expect(session.state.lastError != nil)
-        #expect(generation == 1)
-
-        session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
-        try await ready(session)
+        try await eventually { session.state.workerPhase == .ready && session.draftText.isEmpty }
         #expect(!session.needsExplicitResume)
-        #expect(session.state.workerPhase == .ready)
         #expect(generation == 2)
 
         await registry.shutdownAllWorkers()

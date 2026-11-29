@@ -97,6 +97,7 @@ public enum SessionReconciler {
     ) -> Bool {
         if !wasIncremental {
             state.entriesById.removeAll()
+            state.historyTruncated = false
         }
 
         for entry in result.entries {

@@ -484,7 +484,7 @@ struct WindowLayoutTests {
         #expect(!state.shouldShowWorkspaceBanner)
     }
 
-    @Test("Workspace strip appears only for resume, missing workspace, temporary, or starting states")
+    @Test("Workspace strip appears only for missing workspace, temporary, or starting states")
     func workspaceBannerVisibilityPredicate() {
         #expect(
             !WindowState.shouldShowWorkspaceBanner(
@@ -495,7 +495,7 @@ struct WindowLayoutTests {
             )
         )
         #expect(
-            WindowState.shouldShowWorkspaceBanner(
+            !WindowState.shouldShowWorkspaceBanner(
                 canResume: true,
                 hasMissingWorkspace: false,
                 isTemporary: false,

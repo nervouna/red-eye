@@ -114,16 +114,12 @@ public struct ConversationWorkspaceView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if windowState.canResume {
-                Button("Resume Conversation") {
-                    windowState.resumeDisplayedConversation()
-                }
-                .buttonStyle(ComposerControlStyle())
-            } else if windowState.hasMissingWorkspace, let file = state.sessionFile {
-                Button("Locate Missing Workspace…", systemImage: "exclamationmark.triangle") {
+            if windowState.hasMissingWorkspace, let file = state.sessionFile {
+                Button("Choose Folder to Continue…", systemImage: "exclamationmark.triangle") {
                     windowState.forkInAnotherDirectory(file: file, locating: true)
                 }
                 .buttonStyle(ComposerControlStyle(foreground: RedEyeBrand.needsInput))
+                .accessibilityLabel("Locate Missing Workspace…")
             } else if state.workerPhase == .starting {
                 HStack(spacing: 6) {
                     ProgressView()
@@ -231,7 +227,14 @@ private struct ConversationInputView: View {
             Button("Rename") {
                 let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { return }
-                Task { await windowState.runComposerAction(on: session) { try await session.renameSession(name) } }
+                Task {
+                    await windowState.runComposerAction(on: session) {
+                        if session.controls.workerPhase == .dormant {
+                            await session.ensureResumedForLiveAction()
+                        }
+                        try await session.renameSession(name)
+                    }
+                }
             }
             Button("Cancel", role: .cancel) {}
         }

@@ -4,13 +4,13 @@ public struct ConversationsSidebarView: View {
     @Bindable private var windowState: WindowState
     @FocusState private var isSearchFocused: Bool
     @FocusState private var isListFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focusedRow: LibrarySessionIdentity?
     @State private var contentRequest: ContentRequest?
     @State private var contentResult: ContentSearchResult?
     @State private var renameTarget: LibraryConversationRow?
     @State private var renameText = ""
     @State private var trashTarget: LibraryConversationRow?
-    @State private var endTarget: LibraryConversationRow?
     @State private var currentDay = Date()
 
     public init(windowState: WindowState) {
@@ -44,14 +44,14 @@ public struct ConversationsSidebarView: View {
         }
         .alert("Rename Conversation", isPresented: presenting($renameTarget), presenting: renameTarget) { row in
             TextField("Name", text: $renameText)
-            Button(row.hasActiveWorker ? "Rename" : "Resume and Rename") {
+            Button("Rename") {
                 let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !name.isEmpty else { return }
                 Task { await rename(row, to: name) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { row in
-            if !row.hasActiveWorker { Text("Red Eye will resume \(row.title) in Pi to write the new name.") }
+            Text("Enter a new name for \(row.title).")
         }
         .alert("Move Conversation to Trash?", isPresented: presenting($trashTarget), presenting: trashTarget) { row in
             Button("Move to Trash", role: .destructive) { windowState.trashLibraryFile(row) }
@@ -59,15 +59,10 @@ public struct ConversationsSidebarView: View {
         } message: { row in
             Text("Move \(row.title) (\(row.sessionFile?.lastPathComponent ?? row.title)) to Trash?")
         }
-        .alert("End Worker?", isPresented: presenting($endTarget), presenting: endTarget) { row in
-            Button("End Worker", role: .destructive) {
-                guard let target = windowState.libraryCoordinator(row) else { return }
-                Task { await target.shutdown() }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { row in
-            Text("Ending the worker for \(row.title) stops active work and discards its extension runtime state.")
-        }
+    }
+
+    private var hasActiveFilters: Bool {
+        windowState.libraryNamedOnly || windowState.libraryCurrentDirectoryOnly || windowState.libraryShowMissingWorkspaces
     }
 
     private var filterBar: some View {
@@ -79,10 +74,20 @@ public struct ConversationsSidebarView: View {
                 .textFieldStyle(.plain)
                 .focused($isSearchFocused)
                 .accessibilityLabel("Search conversations")
-            Text("⇧⌘F")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+            if windowState.conversationsSearchQuery.isEmpty {
+                Text("⇧⌘F")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            } else {
+                Button("Clear Filter", systemImage: "xmark.circle.fill") {
+                    windowState.conversationsSearchQuery = ""
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Clear Filter")
+            }
             Menu("Filters and Library Actions", systemImage: "slider.horizontal.3") {
                 Picker("Group by", selection: Binding(
                     get: { windowState.preferences.groupingMode },
@@ -91,6 +96,7 @@ public struct ConversationsSidebarView: View {
                     ForEach(ConversationGroupingMode.allCases) { mode in Text(mode.displayName).tag(mode) }
                 }
                 .accessibilityLabel("Group conversations by")
+                Divider()
                 Toggle("Named Only", isOn: $windowState.libraryNamedOnly)
                 Toggle("Current Directory", isOn: $windowState.libraryCurrentDirectoryOnly)
                 Toggle("Show Missing Workspaces", isOn: $windowState.libraryShowMissingWorkspaces)
@@ -99,12 +105,14 @@ public struct ConversationsSidebarView: View {
                     Text("Thread").tag(LibrarySortOrder.thread)
                     Text("Relevance").tag(LibrarySortOrder.relevance)
                 }
+                Divider()
                 if contentRequest == nil {
                     Button("Search File Contents") { startContentSearch() }
                         .disabled(windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 } else {
                     Button(contentResult == nil ? "Stop Content Search" : "Clear Content Search") { cancelContentSearch() }
                 }
+                Divider()
                 Button("Open Pi Conversation…") { Task { await windowState.openConversation() } }
                 Button("Add History Folder…") { windowState.addHistoryFolder() }
                 Button("Refresh History") { windowState.refreshLibrary() }
@@ -114,7 +122,7 @@ public struct ConversationsSidebarView: View {
             .help("Filters and Library Actions")
             .fixedSize()
             .labelStyle(.iconOnly)
-            .modifier(NeutralIconForeground())
+            .modifier(NeutralIconForeground(emphasis: hasActiveFilters ? RedEyeBrand.accent : nil))
         }
         .font(.caption)
         .controlSize(.small)
@@ -205,7 +213,22 @@ public struct ConversationsSidebarView: View {
     private var rowsList: some View {
         let matches = Set(contentResult?.matches.map(\.identity) ?? [])
         let rows = windowState.libraryRows
-        let sections = windowState.librarySections(for: rows, contentMatches: matches, now: currentDay)
+        let rawSections = windowState.librarySections(for: rows, contentMatches: matches, now: currentDay)
+        let untouchedDrafts = Set(
+            windowState.sessionRegistry.sessions.values
+                .filter(\.isUntouchedEmptyDraft)
+                .map { LibrarySessionIdentity.draft($0.librarySummary.handle) }
+        )
+        let isUnfiltered = windowState.conversationsSearchQuery.isEmpty
+            && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly
+        let presentation = Self.sidebarPresentation(
+            sections: rawSections,
+            untouchedDraftIdentities: untouchedDrafts,
+            isUnfiltered: isUnfiltered,
+            discoveryComplete: windowState.libraryDiscoveryComplete,
+            contentSearchPending: contentRequest != nil && contentResult == nil
+        )
+        let sections = presentation.sections
         let workspaceSubtitles = SidebarWorkspaceDisambiguation.subtitles(
             in: sections,
             grouping: windowState.preferences.groupingMode,
@@ -228,8 +251,8 @@ public struct ConversationsSidebarView: View {
                             sectionHeader(section, isExpanded: !collapsedSections.contains(section.id))
                         }
                     }
-                    if windowState.libraryDiscoveryComplete && (contentRequest == nil || contentResult != nil) {
-                        emptyLibraryMessage(rows: rows, sections: sections)
+                    if let emptyState = presentation.emptyState {
+                        emptyLibraryView(emptyState)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -263,16 +286,55 @@ public struct ConversationsSidebarView: View {
         .onDisappear { windowState.libraryTarget = nil }
     }
 
+    enum SidebarEmptyState: Equatable {
+        case noConversationsYet
+        case noMatches
+    }
+
+    struct SidebarPresentation: Equatable {
+        let sections: [LibrarySection]
+        let emptyState: SidebarEmptyState?
+    }
+
+    static func sidebarPresentation(
+        sections: [LibrarySection],
+        untouchedDraftIdentities: Set<LibrarySessionIdentity>,
+        isUnfiltered: Bool,
+        discoveryComplete: Bool,
+        contentSearchPending: Bool
+    ) -> SidebarPresentation {
+        let allRows = sections.flatMap(\.rows)
+        let hasOnlyUntouchedDrafts = !allRows.isEmpty && allRows.allSatisfy { untouchedDraftIdentities.contains($0.id) }
+        let displayedSections = hasOnlyUntouchedDrafts ? [] : sections
+        let emptyState: SidebarEmptyState?
+        if displayedSections.isEmpty && discoveryComplete && !contentSearchPending {
+            emptyState = isUnfiltered ? .noConversationsYet : .noMatches
+        } else {
+            emptyState = nil
+        }
+        return SidebarPresentation(sections: displayedSections, emptyState: emptyState)
+    }
+
     @ViewBuilder
-    private func emptyLibraryMessage(rows: [LibraryConversationRow], sections: [LibrarySection]) -> some View {
-        let isUnfiltered = windowState.conversationsSearchQuery.isEmpty
-            && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly
-        let hasOnlyDrafts = rows.allSatisfy { $0.status == .draft }
-        if sections.isEmpty {
-            Text(isUnfiltered && hasOnlyDrafts ? "No conversations yet" : "No matches")
+    private func emptyLibraryView(_ emptyState: SidebarEmptyState) -> some View {
+        switch emptyState {
+        case .noConversationsYet:
+            VStack(alignment: .leading, spacing: 4) {
+                Text("No conversations yet")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text("Start typing to begin your first conversation.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 12)
+        case .noMatches:
+            Text("No matches")
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-        } else if isUnfiltered && sections.lazy.flatMap(\.rows).allSatisfy({ $0.status == .draft }) {
-            Text("No conversations yet").foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 12)
         }
     }
 
@@ -392,25 +454,56 @@ public struct ConversationsSidebarView: View {
         .contextMenu { rowActions(row) }
     }
 
+    enum SidebarStatusBadge: Equatable {
+        case working
+        case needsInput
+        case interrupted
+        case missingFile
+    }
+
+    static func statusBadge(for row: LibraryConversationRow) -> SidebarStatusBadge? {
+        if row.isMissingFile {
+            return .missingFile
+        }
+        switch row.status {
+        case .needsInput:
+            return .needsInput
+        case .interrupted:
+            return .interrupted
+        case .working:
+            return .working
+        case .draft, .ready, .saved:
+            return nil
+        }
+    }
+
     @ViewBuilder
     private func statusIndicator(for row: LibraryConversationRow) -> some View {
-        if row.isMissingFile {
-            ConversationStatusSymbol(symbol: "exclamationmark.triangle.fill", color: RedEyeBrand.needsInput, label: "Missing File")
-        } else {
-            switch row.status {
-            case .needsInput:
-                ConversationStatusSymbol(symbol: "circle.circle", color: RedEyeBrand.needsInput, label: "Needs Input")
-            case .interrupted:
-                ConversationStatusSymbol(symbol: "exclamationmark.circle.fill", color: RedEyeBrand.accent, label: "Interrupted")
-            case .working:
-                ConversationStatusSymbol(symbol: "circle.dotted", color: RedEyeBrand.working, label: "Working")
-            case .draft:
-                ConversationStatusSymbol(symbol: "circle", color: .secondary.opacity(0.65), label: "Draft")
-            case .ready:
-                ConversationStatusSymbol(symbol: "checkmark.circle.fill", color: .primary, label: "Ready")
-            case .saved:
-                ConversationStatusSymbol(symbol: "checkmark", color: .secondary.opacity(0.65), label: "Saved")
+        switch Self.statusBadge(for: row) {
+        case .missingFile:
+            ConversationStatusSymbol(symbol: "exclamationmark.triangle.fill", color: .secondary, label: "Missing File")
+        case .needsInput:
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(RedEyeBrand.needsInput)
+                    .frame(width: 6, height: 6)
+                Text("Needs you")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(RedEyeBrand.needsInput)
             }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(RedEyeBrand.needsInput.opacity(0.12), in: Capsule())
+            .accessibilityLabel("Needs Input")
+            .help("Needs Input")
+        case .working:
+            WorkingActivityDot(reduceMotion: reduceMotion)
+                .accessibilityLabel("Working")
+                .help("Working")
+        case .interrupted:
+            ConversationStatusSymbol(symbol: "exclamationmark.circle.fill", color: RedEyeBrand.accent, label: "Interrupted")
+        case nil:
+            EmptyView()
         }
     }
 
@@ -419,15 +512,11 @@ public struct ConversationsSidebarView: View {
         if row.isMissingFile {
             Button("Locate…") { windowState.locateMissingPin(row) }
         } else {
-            Button(row.hasActiveWorker ? "Rename…" : "Resume and Rename…") {
+            Button("Rename…") {
                 renameText = row.hasExplicitName ? row.title : ""
                 renameTarget = row
             }
             .disabled(!row.hasActiveWorker && row.sessionFile == nil)
-            if let target = windowState.libraryCoordinator(row), row.hasActiveWorker {
-                Button(target.keepLive ? "Allow Worker to Park" : "Keep Worker Live") { target.keepLive.toggle() }
-                Button("End Worker…") { endTarget = row }
-            }
             if row.sessionFile != nil {
                 Button("Reveal in Finder") { windowState.revealLibraryFile(row) }
                 Button("Move to Trash…", role: .destructive) { trashTarget = row }
@@ -437,8 +526,29 @@ public struct ConversationsSidebarView: View {
     }
 
     private func rename(_ row: LibraryConversationRow, to name: String) async {
-        if !row.hasActiveWorker { await windowState.activateLibraryRow(row) }
-        guard let target = windowState.libraryCoordinator(row), target.controls.workerPhase == .ready else { return }
+        if !row.hasActiveWorker {
+            await windowState.activateLibraryRow(row)
+            guard let file = row.sessionFile else { return }
+            let directory = row.workingDirectory ?? windowState.libraryCoordinator(row)?.librarySummary.directory
+            guard let directory, workspaceDirectoryExists(directory) else {
+                windowState.libraryError = "Cannot rename \(row.title) because its recorded workspace folder is missing."
+                return
+            }
+            let target = windowState.libraryCoordinator(row) ?? windowState.sessionRegistry.coordinator(
+                for: SessionHandle(),
+                workingDirectory: directory,
+                executableURL: windowState.preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
+            )
+            await target.waitForParking()
+            target.resumeSavedSession(sessionFile: file, workingDirectory: directory)
+            await target.waitForLaunch()
+        }
+        guard let target = windowState.libraryCoordinator(row), target.controls.workerPhase == .ready else {
+            if let error = windowState.libraryCoordinator(row)?.controls.lastError {
+                windowState.libraryError = error
+            }
+            return
+        }
         do { try await target.renameSession(name) }
         catch { windowState.libraryError = error.localizedDescription }
     }
@@ -468,6 +578,29 @@ public struct ConversationsSidebarView: View {
     }
 }
 
+private struct WorkingActivityDot: View {
+    let reduceMotion: Bool
+    @State private var pulsing = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(RedEyeBrand.working.opacity(pulsing ? 0.18 : 0.32))
+                .frame(width: 12, height: 12)
+            Circle()
+                .fill(RedEyeBrand.working)
+                .frame(width: 6, height: 6)
+        }
+        .frame(width: 14, height: 14)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
+    }
+}
+
 enum SidebarWorkspaceDisambiguation {
     static func subtitles(
         in sections: [LibrarySection],
@@ -478,15 +611,15 @@ enum SidebarWorkspaceDisambiguation {
         let pinnedIDs = Set(visibleSections.lazy.filter(\.isPinnedSection).flatMap(\.rows).map(\.id))
         if grouping == .workingDirectory && pinnedIDs.isEmpty { return [:] }
 
-        let rowsByTitle = Dictionary(grouping: visibleSections.flatMap(\.rows), by: \.title)
+        let visibleRows = visibleSections.flatMap(\.rows)
+        let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: visibleRows.compactMap(\.workingDirectory))
         var subtitles: [LibrarySessionIdentity: String] = [:]
-        for rows in rowsByTitle.values where rows.count > 1 {
-            let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: rows.compactMap(\.workingDirectory))
-            guard labels.count > 1 else { continue }
-            for row in rows where grouping != .workingDirectory || pinnedIDs.contains(row.id) {
-                guard let directory = row.workingDirectory else { continue }
-                let path = LibrarySessionIdentity.canonicalPath(for: directory)
-                subtitles[row.id] = labels[path]
+        for row in visibleRows {
+            if grouping == .workingDirectory && !pinnedIDs.contains(row.id) { continue }
+            guard !row.isMissingFile, let directory = row.workingDirectory else { continue }
+            let path = LibrarySessionIdentity.canonicalPath(for: directory)
+            if let label = labels[path] {
+                subtitles[row.id] = label
             }
         }
         return subtitles

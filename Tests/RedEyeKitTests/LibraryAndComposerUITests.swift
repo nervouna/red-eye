@@ -33,11 +33,17 @@ struct LibraryAndComposerUITests {
             #expect(window.activeDraftHandle == initial)
             #expect(window.draftText == "Unsent")
             await window.activateLibraryRow(row)
-            #expect(window.libraryRows.filter { $0.sessionFile == saved }.map(\.status) == [.ready])
+            #expect(await worker.commands.isEmpty)
+            #expect(window.libraryRows.filter { $0.sessionFile == saved }.map(\.status) == [.saved])
+            #expect(window.session.librarySummary.file == saved)
+            #expect(!window.shouldShowWorkspaceBanner)
             window.toggleConversations()
             window.toggleConversations()
             #expect(window.librarySections.first?.rows.first?.id == row.id)
-            #expect(window.session.librarySummary.file == saved)
+            window.draftText = "Resume via send"
+            window.submitDraft()
+            try await eventually { window.session.controls.workerPhase == .ready && window.draftText.isEmpty }
+            #expect(window.libraryRows.filter { $0.sessionFile == saved }.map(\.status) == [.ready])
             window.selectDraft(initial)
             #expect(window.draftText == "Unsent")
         }
@@ -218,15 +224,15 @@ struct LibraryAndComposerUITests {
         ]
 
         let day = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .day, collapsedSectionIDs: [])
-        #expect(day == [pinned.id: "client/web", duplicate.id: "server/web", sameWorkspace.id: "server/web"])
+        #expect(day == [pinned.id: "client/web", duplicate.id: "server/web", sameWorkspace.id: "server/web", unique.id: "client/web"])
         let directory = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .workingDirectory, collapsedSectionIDs: [])
         #expect(directory == [pinned.id: "client/web"])
         let collapsed = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .status, collapsedSectionIDs: ["pinned"])
-        #expect(collapsed.isEmpty)
+        #expect(collapsed == [duplicate.id: "server/web", sameWorkspace.id: "server/web", unique.id: "client/web"])
     }
 
-    @Test func displayedRowIdentityTracksActiveConversationAndSurvivesFailedOpen() async throws {
-        try await withLibrary { window, _, _, saved in
+    @Test func displayedRowIdentityTracksActiveConversationAndSurvivesMissingFile() async throws {
+        try await withLibrary { window, _, worker, saved in
             window.composerDidPresent()
             await window.discoverLibrary()
 
@@ -239,30 +245,58 @@ struct LibraryAndComposerUITests {
             #expect(secondHandle != firstHandle)
             #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(secondHandle))
 
-            let missingFile = saved.deletingLastPathComponent().appending(path: "missing-workspace.jsonl")
+            let missingPin = LibraryConversationRow(
+                identity: .saved(profileRoot: saved.deletingLastPathComponent().path, canonicalFilePath: "/tmp/nonexistent-pin.jsonl"),
+                sessionFile: URL(fileURLWithPath: "/tmp/nonexistent-pin.jsonl"),
+                title: "Missing Pin",
+                isMissingFile: true,
+                isPinned: true,
+                status: .saved,
+                lastUpdated: Date()
+            )
+            await window.activateLibraryRow(missingPin)
+            #expect(!window.isSelected(missingPin))
+            #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(secondHandle))
+
+            let missingWorkspaceFile = saved.deletingLastPathComponent().appending(path: "missing-workspace.jsonl")
             let missingWorkspace = saved.deletingLastPathComponent().appending(path: "does-not-exist", directoryHint: .isDirectory)
             let missingHeader = try JSONEncoder().encode(["type": "session", "id": "missing", "cwd": missingWorkspace.path])
-            try (missingHeader + Data("\n".utf8)).write(to: missingFile)
-            let failedRow = LibraryConversationRow(
-                identity: .saved(profileRoot: missingFile.deletingLastPathComponent().path, canonicalFilePath: missingFile.path),
-                sessionFile: missingFile,
+            let missingPrompt = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "id": "m1",
+                "message": ["role": "user", "content": "Read-only history message"]
+            ])
+            try (missingHeader + Data("\n".utf8) + missingPrompt + Data("\n".utf8)).write(to: missingWorkspaceFile)
+            let missingWorkspaceRow = LibraryConversationRow(
+                identity: .saved(profileRoot: missingWorkspaceFile.deletingLastPathComponent().path, canonicalFilePath: missingWorkspaceFile.path),
+                sessionFile: missingWorkspaceFile,
                 workingDirectory: missingWorkspace,
                 title: "Missing Workspace",
                 status: .saved,
                 lastUpdated: Date()
             )
 
-            await window.activateLibraryRow(failedRow)
-            #expect(!window.isSelected(failedRow))
-            #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(secondHandle))
+            await window.activateLibraryRow(missingWorkspaceRow)
+            #expect(window.isSelected(missingWorkspaceRow))
+            #expect(window.libraryError == nil)
+            #expect(window.hasMissingWorkspace)
+            #expect(window.shouldShowWorkspaceBanner)
+            #expect(window.session.transcript.rows.map(\.id) == [.entry("m1")])
+            #expect(await worker.commands.isEmpty)
+
+            window.draftText = "Do not spawn in missing folder"
+            window.submitDraft()
+            #expect(window.composerError != nil)
+            #expect(window.draftText == "Do not spawn in missing folder")
+            #expect(await worker.commands.isEmpty)
 
             window.selectDraft(firstHandle)
             #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(firstHandle))
         }
     }
 
-    @Test func showMissingWorkspacesTogglesVisibilityAndTruncatesLongErrorTitles() async throws {
-        try await withLibrary { window, _, _, saved in
+    @Test func showMissingWorkspacesTogglesVisibilityAndPreviewsWithoutBlockingError() async throws {
+        try await withLibrary { window, _, worker, saved in
             let root = saved.deletingLastPathComponent()
             let missingFile = root.appending(path: "missing-workspace.jsonl")
             let missingWorkspace = root.appending(path: "absent-worktree", directoryHint: .isDirectory)
@@ -270,6 +304,7 @@ struct LibraryAndComposerUITests {
             let missingHeader = try JSONEncoder().encode(["type": "session", "id": "missing", "cwd": missingWorkspace.path])
             let missingPrompt = try JSONSerialization.data(withJSONObject: [
                 "type": "message",
+                "id": "mw-1",
                 "message": ["role": "user", "content": longPrompt]
             ])
             try (missingHeader + Data("\n".utf8) + missingPrompt + Data("\n".utf8)).write(to: missingFile)
@@ -289,14 +324,143 @@ struct LibraryAndComposerUITests {
 
             let missingRow = try #require(revealedRows.first { $0.sessionFile?.lastPathComponent == "missing-workspace.jsonl" })
             await window.activateLibraryRow(missingRow)
-            let error = try #require(window.libraryError)
-            #expect(error.contains(missingWorkspace.path))
-            #expect(!error.contains(longPrompt))
+            #expect(window.libraryError == nil)
+            #expect(window.isSelected(missingRow))
+            #expect(window.session.transcript.rows.map(\.id) == [.entry("mw-1")])
+            #expect(await worker.commands.isEmpty)
 
             window.libraryShowMissingWorkspaces = false
             let rehiddenFiles = window.librarySections.flatMap(\.rows).compactMap { $0.sessionFile?.lastPathComponent }
             #expect(rehiddenFiles == ["fixture.jsonl"])
         }
+    }
+
+    @Test func quietSidebarRowsAndEmptyLibraryStateOmitWorkerNoise() {
+        let now = Date(timeIntervalSince1970: 1_776_268_800)
+        func row(status: LibraryConversationStatus, missingFile: Bool = false) -> LibraryConversationRow {
+            LibraryConversationRow(
+                identity: .draft(SessionHandle()),
+                title: "Conversation",
+                isMissingFile: missingFile,
+                status: status,
+                lastUpdated: now
+            )
+        }
+
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .saved)) == nil)
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .ready)) == nil)
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .draft)) == nil)
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .working)) == .working)
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .needsInput)) == .needsInput)
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .interrupted)) == .interrupted)
+        #expect(ConversationsSidebarView.statusBadge(for: row(status: .saved, missingFile: true)) == .missingFile)
+
+        let untouchedDraft = row(status: .draft)
+        let untouchedSection = LibrarySection(id: "day:today", title: "Today", rows: [untouchedDraft])
+        let emptyPresentation = ConversationsSidebarView.sidebarPresentation(
+            sections: [untouchedSection],
+            untouchedDraftIdentities: [untouchedDraft.id],
+            isUnfiltered: true,
+            discoveryComplete: true,
+            contentSearchPending: false
+        )
+        #expect(emptyPresentation.sections.isEmpty)
+        #expect(emptyPresentation.emptyState == .noConversationsYet)
+
+        let dirtyPresentation = ConversationsSidebarView.sidebarPresentation(
+            sections: [untouchedSection],
+            untouchedDraftIdentities: [],
+            isUnfiltered: true,
+            discoveryComplete: true,
+            contentSearchPending: false
+        )
+        #expect(dirtyPresentation.sections.count == 1)
+        #expect(dirtyPresentation.emptyState == nil)
+
+        let filteredEmptyPresentation = ConversationsSidebarView.sidebarPresentation(
+            sections: [],
+            untouchedDraftIdentities: [untouchedDraft.id],
+            isUnfiltered: false,
+            discoveryComplete: true,
+            contentSearchPending: false
+        )
+        #expect(filteredEmptyPresentation.sections.isEmpty)
+        #expect(filteredEmptyPresentation.emptyState == .noMatches)
+    }
+
+    @Test func switchingAwayMidPreviewCancelsPreviousLoadAndShowsNewConversation() async throws {
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = temp.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = root.appending(path: "a.jsonl")
+        let fileB = root.appending(path: "b.jsonl")
+        for (file, id, text) in [(fileA, "ea", "Alpha prompt"), (fileB, "eb", "Beta prompt")] {
+            let header = try JSONEncoder().encode(["type": "session", "id": id, "cwd": root.path])
+            let msg = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "id": id,
+                "message": ["role": "user", "content": text]
+            ])
+            try (header + Data("\n".utf8) + msg + Data("\n".utf8)).write(to: file)
+        }
+
+        let worker = ScriptedSessionWorker(generation: 1, file: fileA)
+        let registry = SessionRegistry(workerFactory: { _, _ in worker })
+        let window = WindowState(preferences: .init(showSessionInfo: false), preferencesStore: nil,
+                                 sessionRegistry: registry, libraryEnvironment: ["PI_CODING_AGENT_SESSION_DIR": root.path])
+        window.composerDidPresent()
+        await window.discoverLibrary()
+
+        let rowA = try #require(window.libraryRows.first { $0.sessionFile?.lastPathComponent == "a.jsonl" })
+        let rowB = try #require(window.libraryRows.first { $0.sessionFile?.lastPathComponent == "b.jsonl" })
+
+        actor SlowGate {
+            private var started = false
+            private var onStart: CheckedContinuation<Void, Never>?
+            private var onRelease: CheckedContinuation<Void, Never>?
+
+            func pause() async {
+                started = true
+                onStart?.resume()
+                onStart = nil
+                await withCheckedContinuation { onRelease = $0 }
+            }
+
+            func waitStarted() async {
+                if started { return }
+                await withCheckedContinuation { onStart = $0 }
+            }
+
+            func release() {
+                onRelease?.resume()
+                onRelease = nil
+            }
+        }
+
+        let gate = SlowGate()
+        let coordA = registry.coordinator(for: SessionHandle(), workingDirectory: root)
+        coordA.localHistoryReader = { url in
+            await gate.pause()
+            return try await LocalSessionHistoryReader.read(from: url)
+        }
+        window.selectDraft(coordA.librarySummary.handle)
+        coordA.previewSavedSession(sessionFile: fileA, workingDirectory: root)
+        await gate.waitStarted()
+
+        await window.activateLibraryRow(rowB)
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(window.isSelected(rowB))
+        #expect(window.session.transcript.rows.map(\.id) == [.entry("eb")])
+        #expect(coordA.state.authoritativeRows.isEmpty)
+        #expect(!coordA.controls.isReconcilingHistory)
+        #expect(await worker.commands.isEmpty)
+        #expect(rowA.sessionFile != nil)
+
+        await registry.shutdownAllWorkers()
     }
 
     @Test func transcriptTimelineDisplayModeDistinguishesLoadingEmptyAndTimeline() {
