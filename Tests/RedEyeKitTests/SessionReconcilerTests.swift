@@ -593,3 +593,141 @@ struct SessionReconcilerTests {
         #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e2")])
     }
 }
+
+@Suite("LocalSessionHistoryReader Tests")
+struct LocalSessionHistoryReaderTests {
+    private func writeLines(_ objects: [[String: Any]], to url: URL) throws {
+        var data = Data()
+        for object in objects {
+            data.append(try JSONSerialization.data(withJSONObject: object))
+            data.append(10)
+        }
+        try data.write(to: url)
+    }
+
+    @Test("Reads multi-entry Pi V3 JSONL, projects active branch, and respects preferredLeafId")
+    func readsMultiEntryAndProjectsActiveBranch() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appending(path: "session.jsonl")
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-local", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": workspace.path],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": "Root"]],
+            ["type": "model_change", "id": "e2", "parentId": "e1", "provider": "openai", "modelId": "gpt-6"],
+            ["type": "message", "id": "e3-abandoned", "parentId": "e2", "message": ["role": "assistant", "content": "Abandoned"]],
+            ["type": "message", "id": "e4-active", "parentId": "e2", "message": ["role": "assistant", "content": "Active"]],
+            ["type": "message", "id": "e5-leaf", "parentId": "e4-active", "message": ["role": "user", "content": "Follow up"]]
+        ]
+        try writeLines(records, to: file)
+
+        let result = try await LocalSessionHistoryReader.read(from: file)
+        #expect(result.sessionId == "sess-local")
+        #expect(result.workingDirectory == workspace.standardizedFileURL)
+        #expect(result.truncated == false)
+        #expect(result.lastEntryId == "e5-leaf")
+        #expect(result.leafId == "e5-leaf")
+        #expect(result.entriesById.count == 5)
+
+        let rows = SessionReconciler.projectActiveBranch(entriesById: result.entriesById, leafId: result.leafId)
+        #expect(rows.map(\.id) == [.entry("e1"), .entry("e4-active"), .entry("e5-leaf")])
+
+        let preferredResult = try await LocalSessionHistoryReader.read(from: file, preferredLeafId: "e3-abandoned")
+        #expect(preferredResult.leafId == "e3-abandoned")
+        let preferredRows = SessionReconciler.projectActiveBranch(
+            entriesById: preferredResult.entriesById,
+            leafId: preferredResult.leafId
+        )
+        #expect(preferredRows.map(\.id) == [.entry("e1"), .entry("e3-abandoned")])
+    }
+
+    @Test("Skips oversize or corrupt single lines with truncated = true while retaining surrounding messages")
+    func skipsOversizeAndCorruptLines() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appending(path: "mixed.jsonl")
+        let header = #"{"type":"session","version":3,"id":"sess-mixed","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp"}"#
+        let e1 = #"{"type":"message","id":"e1","parentId":null,"message":{"role":"user","content":"First"}}"#
+        let bigText = String(repeating: "A", count: 800)
+        let oversize = #"{"type":"message","id":"e2-big","parentId":"e1","message":{"role":"assistant","content":"\#(bigText)"}}"#
+        let corrupt = "{not-valid-json"
+        let e3 = #"{"type":"message","id":"e3","parentId":"e1","message":{"role":"assistant","content":"After"}}"#
+        let content = [header, e1, oversize, corrupt, e3].joined(separator: "\n") + "\n"
+        try Data(content.utf8).write(to: file)
+
+        let result = try await LocalSessionHistoryReader.read(
+            from: file,
+            maxLineBytes: 512,
+            maxTotalBytes: 1024 * 1024,
+            maxEntries: 100
+        )
+
+        #expect(result.truncated == true)
+        #expect(result.entriesById.keys.sorted() == ["e1", "e3"])
+        #expect(result.leafId == "e3")
+        let rows = SessionReconciler.projectActiveBranch(entriesById: result.entriesById, leafId: result.leafId)
+        #expect(rows.map(\.id) == [.entry("e1"), .entry("e3")])
+    }
+
+    @Test("Honors maxTotalBytes and maxEntries limits with truncated = true")
+    func honorsTotalByteAndEntryLimits() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appending(path: "bounded.jsonl")
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-bounded", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/tmp"],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": String(repeating: "x", count: 120)]],
+            ["type": "message", "id": "e2", "parentId": "e1", "message": ["role": "assistant", "content": String(repeating: "y", count: 120)]],
+            ["type": "message", "id": "e3", "parentId": "e2", "message": ["role": "user", "content": String(repeating: "z", count: 120)]]
+        ]
+        try writeLines(records, to: file)
+
+        let byteBounded = try await LocalSessionHistoryReader.read(
+            from: file,
+            maxLineBytes: 4096,
+            maxTotalBytes: 320,
+            maxEntries: 100
+        )
+        #expect(byteBounded.truncated == true)
+        #expect(byteBounded.entriesById.count < 3)
+
+        let entryBounded = try await LocalSessionHistoryReader.read(
+            from: file,
+            maxLineBytes: 4096,
+            maxTotalBytes: 1024 * 1024,
+            maxEntries: 2
+        )
+        #expect(entryBounded.truncated == true)
+        #expect(entryBounded.entriesById.count == 2)
+        #expect(entryBounded.leafId == "e2")
+    }
+
+    @Test("Propagates task cancellation")
+    func propagatesTaskCancellation() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appending(path: "cancel.jsonl")
+        try writeLines([
+            ["type": "session", "version": 3, "id": "sess-cancel", "timestamp": "2026-01-01T00:00:00.000Z", "cwd": "/tmp"],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": "Hello"]]
+        ], to: file)
+
+        let task = Task {
+            try await LocalSessionHistoryReader.read(from: file)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch is CancellationError {
+        }
+    }
+}

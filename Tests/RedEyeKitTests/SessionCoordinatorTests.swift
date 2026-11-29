@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import RedEyeKit
+@testable import RedEyeKit
 import Testing
 
 @MainActor
@@ -184,6 +184,390 @@ struct SessionCoordinatorTests {
         await session.shutdown()
     }
 
+    @Test func recoversFullHistoryFromLocalSessionFileOnRecordTooLarge() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "large-local.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-oversize-ok", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": "Prompt with image"]],
+            ["type": "message", "id": "e2", "parentId": "e1", "message": ["role": "assistant", "content": [["type": "text", "text": "Recovered reply"]]]]
+        ]
+        var body = Data()
+        for record in records {
+            body.append(try JSONSerialization.data(withJSONObject: record))
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let worker = ConversationWorker(generation: 1, sessionFile: canonicalFile, holdGetEntries: true)
+        let session = SessionCoordinator { _, _ in worker }
+
+        session.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        try await eventually {
+            await worker.getEntriesCount == 1 && session.state.pendingReconciliationCommandId != nil
+        }
+
+        await worker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        try await eventually {
+            session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")]
+                && !session.state.isReconcilingHistory
+        }
+
+        #expect(session.state.historyTruncated == false)
+        #expect(session.state.historyOversizeBlocked == true)
+        #expect(session.state.activeLeafId == "e2")
+
+        await worker.emit(.agentSettled(aborted: false))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await worker.getEntriesCount == 1)
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
+
+        await session.shutdown()
+    }
+
+    @Test func rejectsStaleLocalHistoryFallbackWhenWorkerGenerationChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let firstFile = root.appending(path: "first.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        var firstData = try JSONSerialization.data(withJSONObject: [
+            "type": "session", "version": 3, "id": "sess-first", "timestamp": timestamp, "cwd": workspace.path
+        ])
+        firstData.append(10)
+        var parentId: String?
+        for index in 0..<500 {
+            let entryId = "first-\(index)"
+            let line = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "id": entryId,
+                "parentId": parentId as Any,
+                "message": ["role": "user", "content": String(repeating: "payload ", count: 40)]
+            ])
+            firstData.append(line)
+            firstData.append(10)
+            parentId = entryId
+        }
+        try firstData.write(to: firstFile)
+
+        let secondFile = root.appending(path: "second.jsonl")
+        var secondData = Data()
+        for record in [
+            ["type": "session", "version": 3, "id": "sess-second", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "second-1", "parentId": NSNull(), "message": ["role": "user", "content": "Second session"]]
+        ] as [[String: Any]] {
+            secondData.append(try JSONSerialization.data(withJSONObject: record))
+            secondData.append(10)
+        }
+        try secondData.write(to: secondFile)
+
+        let canonicalFirst = SessionRegistry.canonicalSessionFileURL(firstFile)
+        let canonicalSecond = SessionRegistry.canonicalSessionFileURL(secondFile)
+        let firstWorker = ConversationWorker(generation: 1, sessionFile: canonicalFirst, holdGetEntries: true)
+        let secondWorker = ConversationWorker(
+            generation: 2,
+            sessionFile: canonicalSecond,
+            entries: [.object([
+                "id": .string("second-1"),
+                "type": .string("message"),
+                "message": .object(["role": .string("user"), "content": .string("Second session")])
+            ])],
+            leafId: "second-1"
+        )
+        @MainActor final class LaunchCounter {
+            var count = 0
+        }
+        let launches = LaunchCounter()
+        let session = SessionCoordinator { _, _ in
+            launches.count += 1
+            return launches.count == 1 ? firstWorker : secondWorker
+        }
+
+        session.resumeSavedSession(sessionFile: firstFile, workingDirectory: workspace)
+        try await eventually {
+            await firstWorker.getEntriesCount == 1 && session.state.pendingReconciliationCommandId != nil
+        }
+
+        await firstWorker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        await session.shutdown()
+
+        session.resumeSavedSession(sessionFile: secondFile, workingDirectory: workspace)
+        try await eventually {
+            session.state.workerPhase == .ready && session.state.authoritativeRows.map(\.id) == [.entry("second-1")]
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(session.state.sessionFile == canonicalSecond)
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("second-1")])
+        #expect(session.state.historyTruncated == false)
+
+        await session.shutdown()
+    }
+
+    @Test func incrementalRecordTooLargeProjectsLatestPersistedLeafBeyondCachedLeaf() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "incremental-oversize.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let initialRecords: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-inc", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": "First turn"]]
+        ]
+        var body = Data()
+        for record in initialRecords {
+            body.append(try JSONSerialization.data(withJSONObject: record))
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let worker = ConversationWorker(
+            generation: 1,
+            sessionFile: canonicalFile,
+            entries: [.object([
+                "id": .string("e1"),
+                "type": .string("message"),
+                "message": .object(["role": .string("user"), "content": .string("First turn")])
+            ])],
+            leafId: "e1"
+        )
+        let session = SessionCoordinator { _, _ in worker }
+
+        session.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        try await eventually {
+            session.state.workerPhase == .ready
+                && session.state.activeLeafId == "e1"
+                && !session.state.isReconcilingHistory
+        }
+
+        await worker.setHoldGetEntries(true)
+        let appendedLine = try JSONSerialization.data(withJSONObject: [
+            "type": "message",
+            "id": "e2",
+            "parentId": "e1",
+            "message": ["role": "assistant", "content": [["type": "text", "text": "Second turn"]]]
+        ])
+        body.append(appendedLine)
+        body.append(10)
+        try body.write(to: sessionFile)
+
+        await worker.emit(.agentStart)
+        await worker.emit(.messageEnd(message: .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Second turn")])])
+        ])))
+        await worker.emit(.agentSettled(aborted: false))
+        try await eventually {
+            await worker.getEntriesCount == 2 && session.state.pendingReconciliationCommandId != nil
+        }
+
+        await worker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        try await eventually {
+            session.state.activeLeafId == "e2" && !session.state.isReconcilingHistory
+        }
+
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
+        #expect(session.state.streamingOverlay.rows.isEmpty)
+        #expect(session.state.historyTruncated == false)
+        #expect(session.state.historyOversizeBlocked == true)
+
+        await session.shutdown()
+    }
+
+    @Test func activityDuringInFlightLocalFallbackDiscardsStaleSnapshotAndReReadsWithoutDuplicates() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "race-local.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        var body = try JSONSerialization.data(withJSONObject: [
+            "type": "session", "version": 3, "id": "sess-race", "timestamp": timestamp, "cwd": workspace.path
+        ])
+        body.append(10)
+        let seedLine = try JSONSerialization.data(withJSONObject: [
+            "type": "message",
+            "id": "seed-0",
+            "parentId": NSNull(),
+            "message": ["role": "user", "content": "Initial message"]
+        ])
+        body.append(seedLine)
+        body.append(10)
+        try body.write(to: sessionFile)
+
+        actor ReadGate {
+            private var callCount = 0
+            private var firstStarted: CheckedContinuation<Void, Never>?
+            private var firstRelease: CheckedContinuation<Void, Never>?
+
+            func waitIfFirst() async {
+                callCount += 1
+                guard callCount == 1 else { return }
+                firstStarted?.resume()
+                firstStarted = nil
+                await withCheckedContinuation { firstRelease = $0 }
+            }
+
+            func waitForFirstStart() async {
+                if callCount >= 1 { return }
+                await withCheckedContinuation { firstStarted = $0 }
+            }
+
+            func releaseFirst() {
+                firstRelease?.resume()
+                firstRelease = nil
+            }
+        }
+
+        let gate = ReadGate()
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let worker = ConversationWorker(generation: 1, sessionFile: canonicalFile, holdGetEntries: true)
+        let session = SessionCoordinator { _, _ in worker }
+        session.localHistoryReader = { url in
+            await gate.waitIfFirst()
+            return try await LocalSessionHistoryReader.read(from: url)
+        }
+
+        session.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        try await eventually {
+            await worker.getEntriesCount == 1 && session.state.pendingReconciliationCommandId != nil
+        }
+
+        await worker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        await gate.waitForFirstStart()
+        #expect(session.state.isReconcilingHistory == true)
+
+        await worker.emit(.agentStart)
+        await worker.emit(.messageEnd(message: .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Live turn during fallback")])])
+        ])))
+        try await eventually {
+            session.state.streamingOverlay.rows.count == 1 && session.state.runPhase == .working
+        }
+
+        await gate.releaseFirst()
+        try await eventually {
+            !session.state.isReconcilingHistory && session.state.needsDeferredReconciliation
+        }
+        #expect(session.state.authoritativeRows.isEmpty)
+        #expect(session.state.streamingOverlay.rows.count == 1)
+
+        let liveEntry = try JSONSerialization.data(withJSONObject: [
+            "type": "message",
+            "id": "live-turn",
+            "parentId": "seed-0",
+            "message": ["role": "assistant", "content": [["type": "text", "text": "Live turn during fallback"]]]
+        ])
+        body.append(liveEntry)
+        body.append(10)
+        try body.write(to: sessionFile)
+
+        await worker.emit(.agentSettled(aborted: false))
+        try await eventually {
+            session.state.activeLeafId == "live-turn"
+                && !session.state.isReconcilingHistory
+                && session.state.streamingOverlay.rows.isEmpty
+        }
+
+        let rows = session.state.timelineRows
+        #expect(rows.map(\.id) == [.entry("seed-0"), .entry("live-turn")])
+        #expect(Set(rows.map(\.id)).count == rows.count)
+        #expect(await worker.getEntriesCount == 1)
+
+        await session.shutdown()
+    }
+
+    @Test func truncatedLocalFallbackPreservesStreamingOverlayAndSkipsRepeatedReads() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "truncated-local.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        var body = try JSONSerialization.data(withJSONObject: [
+            "type": "session", "version": 3, "id": "sess-truncated", "timestamp": timestamp, "cwd": workspace.path
+        ])
+        body.append(10)
+        for (id, parent, text) in [
+            ("seed-0", NSNull() as Any, "First prefix message"),
+            ("seed-1", "seed-0" as Any, "Second message past cap")
+        ] {
+            let line = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "id": id,
+                "parentId": parent,
+                "message": ["role": "user", "content": text]
+            ])
+            body.append(line)
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        actor ReadCounter {
+            private(set) var count = 0
+            func increment() { count += 1 }
+        }
+
+        let counter = ReadCounter()
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let worker = ConversationWorker(generation: 1, sessionFile: canonicalFile, holdGetEntries: true)
+        let session = SessionCoordinator { _, _ in worker }
+        session.localHistoryReader = { url in
+            await counter.increment()
+            return try await LocalSessionHistoryReader.read(from: url, maxEntries: 1)
+        }
+
+        session.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        try await eventually {
+            await worker.getEntriesCount == 1 && session.state.pendingReconciliationCommandId != nil
+        }
+
+        await worker.emit(.agentStart)
+        await worker.emit(.messageEnd(message: .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Live tail message")])])
+        ])))
+        try await eventually {
+            session.state.streamingOverlay.rows.count == 1 && session.state.runPhase == .working
+        }
+
+        await worker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        try await eventually {
+            session.state.historyTruncated && !session.state.isReconcilingHistory
+        }
+
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("seed-0")])
+        #expect(session.state.streamingOverlay.rows.count == 1)
+        #expect(session.state.timelineRows.count == 2)
+        #expect(session.state.historyOversizeBlocked == true)
+
+        await worker.emit(.agentSettled(aborted: false))
+        await worker.emit(.entryAppended(entry: .object(["id": .string("live-1")])))
+        try await eventually {
+            session.state.runPhase == .idle
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(await counter.count == 1)
+        #expect(session.state.streamingOverlay.rows.count == 1)
+        #expect(session.state.timelineRows.count == 2)
+
+        await session.shutdown()
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [
@@ -229,14 +613,32 @@ private actor ConversationWorker: PiRPCWorkerClient {
     nonisolated let events: AsyncStream<PiRPCWorkerEvent>
     private let stream: AsyncStream<PiRPCWorkerEvent>.Continuation
     private let sessionFile: URL
+    private var holdGetEntries: Bool
+    private let entries: [JSONValue]
+    private let leafId: String
     private var prompt: CheckedContinuation<PiRPCResponse, Error>?
+    private var heldGetEntries: CheckedContinuation<PiRPCResponse, Error>?
     private(set) var commands: [PiRPCCommand] = []
     private(set) var answers: [ExtensionUIResponse] = []
     private(set) var promptCount = 0
+    private(set) var getEntriesCount = 0
 
-    init(generation: UInt64, sessionFile: URL = ConversationWorker.file) {
+    init(
+        generation: UInt64,
+        sessionFile: URL = ConversationWorker.file,
+        holdGetEntries: Bool = false,
+        entries: [JSONValue] = [
+            .object(["id": .string("saved"), "type": .string("message"), "message": .object([
+                "role": .string("user"), "content": .string("Initial turn")
+            ])])
+        ],
+        leafId: String = "saved"
+    ) {
         self.generation = WorkerGeneration(rawValue: generation)
         self.sessionFile = sessionFile
+        self.holdGetEntries = holdGetEntries
+        self.entries = entries
+        self.leafId = leafId
         (events, stream) = AsyncStream.makeStream()
     }
 
@@ -257,18 +659,20 @@ private actor ConversationWorker: PiRPCWorkerClient {
             emit(.agentSettled(aborted: false))
             return PiRPCResponse(success: true, data: .object(["steering": .array([]), "followUp": .array([.string("undelivered")])]))
         case .getEntries:
-            return PiRPCResponse(success: true, data: .object(["leafId": .string("saved"), "entries": .array([
-                .object(["id": .string("saved"), "type": .string("message"), "message": .object([
-                    "role": .string("user"), "content": .string("Initial turn")
-                ])])
-            ])]))
+            getEntriesCount += 1
+            if holdGetEntries {
+                return try await withCheckedThrowingContinuation { heldGetEntries = $0 }
+            }
+            return PiRPCResponse(success: true, data: .object(["leafId": .string(leafId), "entries": .array(entries)]))
         default:
             return PiRPCResponse(success: true)
         }
     }
 
+    func setHoldGetEntries(_ hold: Bool) { holdGetEntries = hold }
     func sendExtensionUIResponse(_ response: ExtensionUIResponse) { answers.append(response) }
     func emit(_ event: PiRPCEvent) { stream.yield(.inbound(.event(event))) }
+    func emitFramingError(_ error: JSONLFramerError) { stream.yield(.framingError(error)) }
     func request(_ request: ExtensionUIRequest) { stream.yield(.inbound(.extensionUIRequest(request))) }
 
     func acceptPrompt() {
@@ -282,6 +686,8 @@ private actor ConversationWorker: PiRPCWorkerClient {
     private func finish(unexpected: Bool) {
         prompt?.resume(throwing: PiRPCWorkerError.unknownOutcome(commandId: "wire-id", commandType: "prompt"))
         prompt = nil
+        heldGetEntries?.resume(throwing: CancellationError())
+        heldGetEntries = nil
         stream.yield(.terminated(exitCode: unexpected ? 1 : 0, unexpected: unexpected))
         stream.finish()
     }
