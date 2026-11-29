@@ -4,6 +4,7 @@ public struct RedEyeRootView: View {
     @State private var windowState: WindowState
     @State private var libraryWasActivated = false
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
 
@@ -25,6 +26,7 @@ public struct RedEyeRootView: View {
                 HSplitView {
                     if layout.conversations == .inline {
                         conversationsSidebar
+                            .background(.ultraThinMaterial)
                             .frame(
                                 minWidth: AppPreferences.conversationsWidthRange.lowerBound,
                                 idealWidth: layout.conversationsWidth,
@@ -42,6 +44,7 @@ public struct RedEyeRootView: View {
 
                     if layout.sessionInfo == .inline {
                         sessionInfoInspector
+                            .background(.ultraThinMaterial)
                             .frame(
                                 minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
                                 idealWidth: layout.sessionInfoWidth,
@@ -64,6 +67,7 @@ public struct RedEyeRootView: View {
                     } onDismiss: {
                         windowState.dismissOverlay(.conversations)
                     }
+                    .transition(reduceMotion ? .identity : .opacity)
                 }
 
                 if layout.sessionInfo == .overlay {
@@ -74,8 +78,11 @@ public struct RedEyeRootView: View {
                     } onDismiss: {
                         windowState.dismissOverlay(.sessionInfo)
                     }
+                    .transition(reduceMotion ? .identity : .opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.conversations)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.sessionInfo)
             .onAppear {
                 windowState.windowWidth = geometry.size.width
             }
@@ -85,7 +92,7 @@ public struct RedEyeRootView: View {
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
         .navigationTitle(windowState.selectedConversationTitle)
-        .navigationSubtitle(windowState.conversationActivity)
+        .navigationSubtitle(windowState.navigationSubtitle)
         .onChange(of: appearsActive, initial: true) {
             if appearsActive { windowState.application?.keyWindow = windowState }
         }
@@ -112,7 +119,7 @@ public struct RedEyeRootView: View {
             windowState.persistBoundLibraryReferences(new.filter { !old.contains($0) })
         }
         .toolbar {
-            ToolbarItem(placement: .navigation) {
+            ToolbarItemGroup(placement: .navigation) {
                 Button {
                     windowState.toggleConversations()
                 } label: {
@@ -123,9 +130,7 @@ public struct RedEyeRootView: View {
                 }
                 .accessibilityLabel(needsInputCount > 0 ? "Show or Hide Conversations, Needs Input" : "Show or Hide Conversations")
                 .accessibilityAddTraits(layout.conversations != .collapsed ? .isSelected : [])
-            }
 
-            ToolbarItem(placement: .navigation) {
                 if needsInputCount > 0 {
                     Button {
                         windowState.jumpToNeedsInput()
@@ -134,9 +139,7 @@ public struct RedEyeRootView: View {
                     }
                     .help("Jump to the next conversation needing input")
                 }
-            }
 
-            ToolbarItem(placement: .navigation) {
                 Button {
                     windowState.newConversation()
                 } label: {
@@ -145,29 +148,32 @@ public struct RedEyeRootView: View {
                 .accessibilityLabel("New Conversation")
             }
 
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     windowState.findInConversation()
                 } label: {
                     Label("Find", systemImage: "magnifyingglass")
                 }
                 .accessibilityLabel("Find in Conversation")
-            }
 
-            ToolbarItem(placement: .primaryAction) {
                 if windowState.session.isRunActive {
-                    Button("Stop Run", systemImage: "stop.circle") { windowState.session.stopRun() }
-                        .disabled(!windowState.session.canStopRun)
+                    Button {
+                        windowState.session.stopRun()
+                    } label: {
+                        Label("Stop Run", systemImage: "stop.circle.fill")
+                    }
+                    .tint(.red)
+                    .disabled(!windowState.session.canStopRun)
+                    .help("Stop active run")
                 }
-            }
 
-            ToolbarItem(placement: .primaryAction) {
                 Button {
                     windowState.toggleSessionInfo()
                 } label: {
                     Label("Session Info", systemImage: "sidebar.right")
                 }
                 .accessibilityLabel("Show or Hide Session Info")
+                .accessibilityAddTraits(layout.sessionInfo != .collapsed ? .isSelected : [])
             }
         }
         .focusedSceneValue(\.windowState, windowState)

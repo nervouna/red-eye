@@ -10,10 +10,10 @@ This is a design specification, not an implemented window. It assigns the [Pi 1.
 macOS menu bar: Red Eye   File   Edit   View   Conversation   Workspace   Pi   Window   Help
 
 +---------------------------------------------------------------------------------------+
-| [Conversations] [+ New]           Fix login timeout             [Find] [Stop] [Info]  |
+| [Conversations] [+ New]    Fix login timeout · ~/Projects/web   [Find] [Stop] [Info]  |
 +----------------------+--------------------------------------+-------------------------+
-| Conversations        | You                                  | Session Info            |
-| Search...    [Day v] | Why does the login time out?         | Workspace               |
+| Search...            | You                                  | Session Info            |
+| [Day v]  [Filter][…] | Why does the login time out?         | Workspace               |
 |                      |                                      |   ~/Projects/web        |
 | Pinned               | Assistant                            | Git Commits             |
 |   Release checklist  | I'll check the retry path.           |   main  9c21ab4         |
@@ -28,7 +28,7 @@ macOS menu bar: Red Eye   File   Edit   View   Conversation   Workspace   Pi   W
 +----------------------+--------------------------------------+-------------------------+
 ```
 
-Use native SwiftUI: a `WindowGroup` with one window-level `.toolbar`, an `HSplitView` with independently optional leading and trailing panels, and a persistent center containing the transcript and composer. This is a split of space, not a three-step navigation stack: showing Info never replaces the conversation. Use system typography, standard disclosure controls and SF Symbols with text alternatives. Reserve the accent color for selection and the primary action; render timestamps and paths in secondary text. Errors and requests for input carry a symbol and text, not just color. No embedded web or terminal view.
+Use native SwiftUI: a `WindowGroup` with one window-level `.toolbar`, an `HSplitView` with independently optional leading and trailing panels backed by native translucent sidebar/inspector materials (`.ultraThinMaterial` inline, `.regularMaterial` when overlaid), and a persistent center containing the transcript and composer. This is a split of space, not a three-step navigation stack: showing Info never replaces the conversation. Use system typography, standard disclosure controls and SF Symbols with text alternatives. Reserve the accent color for selection and the primary action; render timestamps and paths in secondary text. Errors and requests for input carry a symbol and text, not just color. No embedded web or terminal view.
 
 | Region | Initial sizing and resize behavior |
 |---|---|
@@ -45,9 +45,9 @@ There is one toolbar above the dividers, not one toolbar per column. The macOS m
 
 | Position | Control | Behavior and menu equivalent |
 |---|---|---|
-| Leading edge | Show/Hide Conversations | Independent toggle with pressed state; `View > Show/Hide Conversations`. If another session needs an answer while the library is hidden, add a labeled badge here, without switching sessions. |
+| Leading edge | Show/Hide Conversations | Independent toggle with pressed state; `View > Show/Hide Conversations`. If another session needs an answer while the library is hidden, add a labeled badge here and show an adjacent **Needs Input (N)** quick-jump button, without switching sessions. |
 | Leading | New Conversation | Create and focus a local draft; choose or confirm the workspace before the first send. Do not replace a running session. `File > New Conversation`. |
-| Title | Conversation name and activity | Use the session name or fallback title. Show a short state such as “Retrying” or “Needs input” when relevant. An extension window title is temporary and does not rename the saved session. |
+| Title | Conversation name, workspace and activity | Use the session name or fallback title. Compose the subtitle from the active workspace path (abbreviated with `~`) and a short state such as “Retrying”, “Needs Input” or “Starting…” when relevant, keeping workspace context visible without a permanent header bar. An extension window title is temporary and does not rename the saved session. |
 | Trailing actions | Find in Conversation; Stop Run | Find searches the displayed transcript. Show Stop during an active run, including retry/compaction as applicable; disable it while stopping. `Edit > Find in Conversation` and `Conversation > Stop Run`. A direct shell command has its own **Stop Shell Command**. |
 | Trailing edge | Show/Hide Session Info | Independent toggle; `View > Show/Hide Session Info`. It remains available when the left panel is hidden. |
 
@@ -57,9 +57,9 @@ At narrow widths, shorten the title and move Find and New to the native toolbar 
 
 **Contents.** Show all saved conversations from the active Pi profile's known session directories, across workspaces, including files never opened in Red Eye. Merge live sessions and local drafts into that same list. Allow adding a nonstandard history folder or opening a single session file. Do not crawl the whole disk to discover unknown profiles. The first window takes keyboard input before discovery: show live rows and bounded recent/pinned references first; once the library is visible and the editor is ready, enumerate the configured roots off the main thread in cancellable batches. Pi 1.7.0 has no list-all RPC. Discovery reads file metadata and bounded header/title data, not every transcript. Use a fallback title if metadata is incomplete. No Pi worker or permanent search index is needed.
 
-A row has a title, last update, a compact status label and, when useful, a disambiguating workspace path. Use the saved name, an already available first user line, or a short session ID; a new draft reads “New Conversation.” Mark unsaved/ephemeral rows. Keep selection by identity, not by row number: use the profile and canonical session file for saved rows, and a local handle until binding. Two files with the same Pi ID are not interchangeable.
+A row uses a scannable two-line hierarchy: line 1 shows a leading compact status indicator only for non-default states (Needs Input, Interrupted, Working, Draft or Missing File; omit status dots/text for ordinary Saved and idle Ready rows), the conversation title, and a trailing adaptive timestamp (time-only for Today and within Day-grouped Today/Yesterday sections, weekday within the last 7 days, and abbreviated date for older rows); line 2 appears only when needed to show a disambiguating workspace path, “Unsaved”, or “Missing File”. Use the saved name, an already available first user line, or a short session ID; a new draft reads “New Conversation.” Keep selection by identity, not by row number: use the profile and canonical session file for saved rows, and a local handle until binding. Two files with the same Pi ID are not interchangeable.
 
-Above the list: a search field and a **Group by** picker. Default to **Day**, sorted by **last updated, newest first**; remember the user's grouping choice per profile. Use the last observed session activity for live rows and the saved file modification time for dormant rows; use creation time for a new draft. A completed message, run outcome or explicit rename can update recency. Typing, focusing, pinning and individual token deltas cannot. Break timestamp ties by stable identity.
+Start the sidebar directly with compact search, **Group by**, filter, and library-action controls without a redundant “Conversations” heading row. When background conversations need input, show a compact, dismiss-free **Needs Input (N)** attention pill at the top of the sidebar to jump to the next waiting session; hide it completely when zero. Default to **Day**, sorted by **last updated, newest first**; remember the user's grouping choice per profile. Use the last observed session activity for live rows and the saved file modification time for dormant rows; use creation time for a new draft. A completed message, run outcome or explicit rename can update recency. Typing, focusing, pinning and individual token deltas cannot. Break timestamp ties by stable identity.
 
 | Section or grouping | Membership and order |
 |---|---|
@@ -76,7 +76,7 @@ Click a row, or focus it with the arrow keys and press Return, to open it. Openi
 
 ### Transcript
 
-In an empty conversation, show the chosen workspace or **Choose Workspace…** above an already editable draft. A restored but dormant session offers **Resume Conversation** instead of an empty-history claim. A missing CLI or model shows a setup action without clearing the draft.
+In the center column, omit any permanent workspace header bar when the active conversation already has a valid workspace. Render a compact, on-demand contextual banner at the top of the center column only when user attention or action is needed: an unbound draft with no workspace chosen yet (**Choose Workspace…**), a dormant saved session awaiting resume (**Resume Conversation**), a missing recorded workspace (**Locate Missing Workspace…**), a temporary/ephemeral conversation indicator, or an actively starting worker (`ProgressView`). A missing CLI or model shows a setup action without clearing the draft.
 
 Use a chronological list of selectable messages on the active branch. Give user turns a **You** label and a lightly tinted, inset background; assistant replies have an **Assistant** label and a wider reading column. Neither role depends on color or alignment alone. Render Markdown, code, diffs and bounded image previews inline. Give tool calls compact disclosure rows with tool name, target and outcome; join partial and final results to the same row, including nested/parallel calls. Unknown tools get a generic text card. Show visible custom messages, branch/compaction summaries and failures in place, not as assistant prose.
 
