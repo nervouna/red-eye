@@ -123,6 +123,7 @@ public struct RedEyeCommands: Commands {
             Divider()
             toggle("Named Only", value: { $0.libraryNamedOnly }, set: { $0.libraryNamedOnly = $1 })
             toggle("Current Directory", value: { $0.libraryCurrentDirectoryOnly }, set: { $0.libraryCurrentDirectoryOnly = $1 })
+            toggle("Show Missing Workspaces", value: { $0.libraryShowMissingWorkspaces }, set: { $0.libraryShowMissingWorkspaces = $1 })
             Menu("Sort Order") {
                 ForEach(LibrarySortOrder.allCases, id: \.self) { sort in
                     toggle(sort.rawValue.capitalized, value: { $0.librarySortOrder == sort }, set: { window, _ in

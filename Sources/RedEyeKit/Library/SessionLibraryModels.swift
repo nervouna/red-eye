@@ -106,6 +106,7 @@ public struct LibraryConversationRow: Identifiable, Equatable, Sendable {
     public let createdAt: Date
     public let hasActiveWorker: Bool
     public let hasUnreadableMetadata: Bool
+    public let hasMissingWorkspace: Bool
 
     public init(
         identity: LibrarySessionIdentity,
@@ -121,7 +122,8 @@ public struct LibraryConversationRow: Identifiable, Equatable, Sendable {
         lastUpdated: Date,
         createdAt: Date? = nil,
         hasActiveWorker: Bool = false,
-        hasUnreadableMetadata: Bool = false
+        hasUnreadableMetadata: Bool = false,
+        hasMissingWorkspace: Bool = false
     ) {
         self.identity = identity
         self.sessionId = sessionId
@@ -137,6 +139,7 @@ public struct LibraryConversationRow: Identifiable, Equatable, Sendable {
         self.createdAt = createdAt ?? lastUpdated
         self.hasActiveWorker = hasActiveWorker
         self.hasUnreadableMetadata = hasUnreadableMetadata
+        self.hasMissingWorkspace = hasMissingWorkspace
     }
 
     public static func resolvedTitle(

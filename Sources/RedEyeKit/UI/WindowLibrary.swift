@@ -116,7 +116,8 @@ extension WindowState {
     var librarySearchOptions: LibrarySearchOptions {
         LibrarySearchOptions(query: conversationsSearchQuery, namedOnly: libraryNamedOnly,
                              currentDirectoryOnly: libraryCurrentDirectoryOnly ? session.librarySummary.directory : nil,
-                             sortOrder: librarySortOrder)
+                             sortOrder: librarySortOrder,
+                             includeMissingWorkspaces: libraryShowMissingWorkspaces)
     }
 
     var librarySections: [LibrarySection] { librarySections(contentMatches: []) }
@@ -166,13 +167,14 @@ extension WindowState {
             directory = await Task.detached(priority: .userInitiated) { Self.recordedWorkspace(for: file) }.value
         }
         guard !Task.isCancelled, selection == librarySelectionRevision else { return }
+        let label = Self.compactErrorTitle(row.title)
         guard let directory else {
-            libraryError = "The recorded workspace for \(row.title) could not be read."
+            libraryError = "The recorded workspace for \(label) could not be read."
             return
         }
         guard workspaceDirectoryExists(directory) else {
             missingWorkspaceFile = file
-            libraryError = "The recorded workspace for \(row.title) is missing: \(directory.path)"
+            libraryError = "The recorded workspace for \(label) is missing: \(directory.path)"
             return
         }
         missingWorkspaceFile = nil
@@ -188,8 +190,14 @@ extension WindowState {
             rememberRecent(file.path)
             if selection == librarySelectionRevision { selectDraft(coordinator.librarySummary.handle) }
         } else {
-            libraryError = coordinator.controls.lastError ?? "Pi did not open \(row.title)."
+            libraryError = coordinator.controls.lastError ?? "Pi did not open \(label)."
         }
+    }
+
+    private static func compactErrorTitle(_ title: String, limit: Int = 48) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        return String(trimmed.prefix(limit - 1)) + "…"
     }
 
     func togglePin(_ row: LibraryConversationRow) {

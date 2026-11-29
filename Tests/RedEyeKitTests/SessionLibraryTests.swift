@@ -50,7 +50,8 @@ struct SessionLibraryTests {
         lastUpdated: Date,
         createdAt: Date? = nil,
         hasActiveWorker: Bool = false,
-        hasUnreadableMetadata: Bool = false
+        hasUnreadableMetadata: Bool = false,
+        hasMissingWorkspace: Bool = false
     ) -> LibraryConversationRow {
         let identity: LibrarySessionIdentity
         let sessionFile: URL?
@@ -76,7 +77,8 @@ struct SessionLibraryTests {
             lastUpdated: lastUpdated,
             createdAt: createdAt ?? lastUpdated,
             hasActiveWorker: hasActiveWorker,
-            hasUnreadableMetadata: hasUnreadableMetadata
+            hasUnreadableMetadata: hasUnreadableMetadata,
+            hasMissingWorkspace: hasMissingWorkspace
         )
     }
 
@@ -861,5 +863,115 @@ struct SessionLibraryTests {
 
         let rows = await task.value
         #expect(rows.isEmpty)
+    }
+
+    @Test("Discovery scanner flags missing or absent working directories and clears when directory exists")
+    func discoveryFlagsMissingWorkspaces() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let existingWorkspace = tempDir.appendingPathComponent("existing-workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: existingWorkspace, withIntermediateDirectories: true)
+        let missingWorkspace = tempDir.appendingPathComponent("missing-workspace", isDirectory: true)
+        let regularFile = tempDir.appendingPathComponent("not-a-directory.txt")
+        try Data("x".utf8).write(to: regularFile)
+
+        let root = tempDir.appendingPathComponent("sessions", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        try writeSessionFile(
+            at: root.appendingPathComponent("valid.jsonl"),
+            sessionId: "11111111-1111-1111-1111-111111111111",
+            cwd: existingWorkspace.path
+        )
+        try writeSessionFile(
+            at: root.appendingPathComponent("missing.jsonl"),
+            sessionId: "22222222-2222-2222-2222-222222222222",
+            cwd: missingWorkspace.path
+        )
+        try writeSessionFile(
+            at: root.appendingPathComponent("file-cwd.jsonl"),
+            sessionId: "33333333-3333-3333-3333-333333333333",
+            cwd: regularFile.path
+        )
+        let noCwdFile = root.appendingPathComponent("no-cwd.jsonl")
+        try Data(#"{"type":"session","version":3,"id":"44444444-4444-4444-4444-444444444444","timestamp":"2026-04-15T10:00:00Z"}"#.utf8)
+            .write(to: noCwdFile)
+
+        let scanner = SessionDiscoveryScanner()
+        var discovered: [LibraryConversationRow] = []
+        for await batch in await scanner.discover(roots: [root]) {
+            discovered.append(contentsOf: batch.rows)
+        }
+
+        let byFile = Dictionary(uniqueKeysWithValues: discovered.compactMap { row in
+            row.sessionFile.map { ($0.lastPathComponent, row) }
+        })
+
+        #expect(byFile["valid.jsonl"]?.hasMissingWorkspace == false)
+        #expect(byFile["missing.jsonl"]?.hasMissingWorkspace == true)
+        #expect(byFile["file-cwd.jsonl"]?.hasMissingWorkspace == true)
+        #expect(byFile["no-cwd.jsonl"]?.hasMissingWorkspace == true)
+    }
+
+    @Test("Organizer hides missing-workspace saved rows by default while preserving drafts, pins, and active workers")
+    func organizerHidesMissingWorkspacesByDefault() {
+        let now = Date(timeIntervalSince1970: 1_776_268_800)
+        let validRow = makeRow(
+            filePath: "/sessions/valid.jsonl",
+            title: "Valid",
+            status: .saved,
+            lastUpdated: now,
+            hasMissingWorkspace: false
+        )
+        let missingSavedRow = makeRow(
+            filePath: "/sessions/missing-saved.jsonl",
+            title: "Missing Saved",
+            status: .saved,
+            lastUpdated: now.addingTimeInterval(-60),
+            hasMissingWorkspace: true
+        )
+        let missingPinnedRow = makeRow(
+            filePath: "/sessions/missing-pinned.jsonl",
+            title: "Missing Pinned",
+            isPinned: true,
+            status: .saved,
+            lastUpdated: now.addingTimeInterval(-120),
+            hasMissingWorkspace: true
+        )
+        let missingActiveWorkerRow = makeRow(
+            filePath: "/sessions/missing-active.jsonl",
+            title: "Missing Active",
+            status: .ready,
+            lastUpdated: now.addingTimeInterval(-180),
+            hasActiveWorker: true,
+            hasMissingWorkspace: true
+        )
+        let draftRow = LibraryConversationRow(
+            identity: .draft(SessionHandle()),
+            title: "Local Draft",
+            status: .draft,
+            lastUpdated: now.addingTimeInterval(-240)
+        )
+
+        let rows = [validRow, missingSavedRow, missingPinnedRow, missingActiveWorkerRow, draftRow]
+
+        let defaultSections = SessionLibraryOrganizer.organize(
+            rows: rows,
+            groupingMode: .day,
+            searchOptions: LibrarySearchOptions(),
+            now: now
+        )
+        let defaultTitles = defaultSections.flatMap(\.rows).map(\.title)
+        #expect(defaultTitles == ["Missing Pinned", "Valid", "Missing Active", "Local Draft"])
+
+        let revealedSections = SessionLibraryOrganizer.organize(
+            rows: rows,
+            groupingMode: .day,
+            searchOptions: LibrarySearchOptions(includeMissingWorkspaces: true),
+            now: now
+        )
+        let revealedTitles = revealedSections.flatMap(\.rows).map(\.title)
+        #expect(revealedTitles == ["Missing Pinned", "Valid", "Missing Saved", "Missing Active", "Local Draft"])
     }
 }

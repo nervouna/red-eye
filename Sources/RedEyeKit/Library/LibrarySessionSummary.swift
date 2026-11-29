@@ -31,12 +31,15 @@ struct LibrarySessionSummary: Equatable {
         let title = resolved.hasExplicitName ? resolved.title : (diskRow?.title ?? resolved.title)
         let created = diskRow?.createdAt ?? createdAt
         let updated = lastActivity ?? diskRow?.lastUpdated ?? created
+        let resolvedDirectory = directory ?? diskRow?.workingDirectory
+        let missingWorkspace = !hasWorker && file != nil && (diskRow?.hasMissingWorkspace ?? (resolvedDirectory == nil))
         return LibraryConversationRow(identity: identity, sessionId: id ?? diskRow?.sessionId, sessionFile: file,
-                                      workingDirectory: directory ?? diskRow?.workingDirectory, title: title,
+                                      workingDirectory: resolvedDirectory, title: title,
                                       hasExplicitName: resolved.hasExplicitName || diskRow?.hasExplicitName == true,
                                       isEphemeral: isEphemeral, isMissingFile: !hasWorker && diskRow?.isMissingFile == true,
                                       isPinned: pinned, status: status, lastUpdated: updated, createdAt: created,
-                                      hasActiveWorker: hasWorker, hasUnreadableMetadata: directory == nil && file != nil)
+                                      hasActiveWorker: hasWorker, hasUnreadableMetadata: directory == nil && file != nil,
+                                      hasMissingWorkspace: missingWorkspace)
     }
 }
 
@@ -46,6 +49,6 @@ extension LibraryConversationRow {
                                workingDirectory: workingDirectory, title: title, hasExplicitName: hasExplicitName,
                                isEphemeral: isEphemeral, isMissingFile: isMissingFile, isPinned: pinned, status: status,
                                lastUpdated: lastUpdated, createdAt: createdAt, hasActiveWorker: hasActiveWorker,
-                               hasUnreadableMetadata: hasUnreadableMetadata)
+                               hasUnreadableMetadata: hasUnreadableMetadata, hasMissingWorkspace: hasMissingWorkspace)
     }
 }
