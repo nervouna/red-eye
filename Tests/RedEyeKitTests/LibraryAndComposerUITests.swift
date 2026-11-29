@@ -199,6 +199,42 @@ struct LibraryAndComposerUITests {
         #expect(olderText.contains("Mar") && olderText.contains("20"))
     }
 
+    @Test func displayedRowIdentityTracksActiveConversationAndSurvivesFailedOpen() async throws {
+        try await withLibrary { window, _, _, saved in
+            window.composerDidPresent()
+            await window.discoverLibrary()
+
+            let firstHandle = window.activeDraftHandle
+            window.draftText = "First draft"
+            #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(firstHandle))
+
+            window.newConversation()
+            let secondHandle = window.activeDraftHandle
+            #expect(secondHandle != firstHandle)
+            #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(secondHandle))
+
+            let missingFile = saved.deletingLastPathComponent().appending(path: "missing-workspace.jsonl")
+            let missingWorkspace = saved.deletingLastPathComponent().appending(path: "does-not-exist", directoryHint: .isDirectory)
+            let missingHeader = try JSONEncoder().encode(["type": "session", "id": "missing", "cwd": missingWorkspace.path])
+            try (missingHeader + Data("\n".utf8)).write(to: missingFile)
+            let failedRow = LibraryConversationRow(
+                identity: .saved(profileRoot: missingFile.deletingLastPathComponent().path, canonicalFilePath: missingFile.path),
+                sessionFile: missingFile,
+                workingDirectory: missingWorkspace,
+                title: "Missing Workspace",
+                status: .saved,
+                lastUpdated: Date()
+            )
+
+            await window.activateLibraryRow(failedRow)
+            #expect(!window.isSelected(failedRow))
+            #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(secondHandle))
+
+            window.selectDraft(firstHandle)
+            #expect(window.displayedRowIdentity(in: window.libraryRows) == .draft(firstHandle))
+        }
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {

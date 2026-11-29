@@ -137,6 +137,10 @@ extension WindowState {
         return row.identity.draftHandle == activeDraftHandle
     }
 
+    func displayedRowIdentity(in rows: [LibraryConversationRow]) -> LibrarySessionIdentity? {
+        rows.first(where: { isSelected($0) })?.identity
+    }
+
     func libraryCoordinator(_ row: LibraryConversationRow) -> SessionCoordinator? {
         if let handle = row.identity.draftHandle { return sessionRegistry.sessions[handle] }
         return row.sessionFile.flatMap(sessionRegistry.coordinator(forSessionFile:))

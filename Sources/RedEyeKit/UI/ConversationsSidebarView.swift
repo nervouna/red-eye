@@ -214,14 +214,31 @@ public struct ConversationsSidebarView: View {
         }
         .listStyle(.sidebar)
         .focused($isListFocused)
+        .onAppear { syncFocusedRow(in: rows) }
+        .onChange(of: windowState.activeDraftHandle) { syncFocusedRow(in: windowState.libraryRows) }
+        .onChange(of: windowState.bindingIdentity) { syncFocusedRow(in: windowState.libraryRows) }
         .onChange(of: isListFocused) { windowState.libraryTarget = isListFocused ? focusedRow : nil }
         .onChange(of: focusedRow) { if isListFocused { windowState.libraryTarget = focusedRow } }
         .onDisappear { windowState.libraryTarget = nil }
         .onKeyPress(.return) {
             let expanded = sections.lazy.filter { !windowState.collapsedLibrarySections.contains($0.id) }
             guard let focusedRow, let row = expanded.flatMap(\.rows).first(where: { $0.identity == focusedRow }) else { return .ignored }
-            Task { await windowState.activateLibraryRow(row) }
+            activate(row)
             return .handled
+        }
+    }
+
+    private func syncFocusedRow(in rows: [LibraryConversationRow]) {
+        focusedRow = windowState.displayedRowIdentity(in: rows)
+    }
+
+    private func activate(_ row: LibraryConversationRow) {
+        focusedRow = row.id
+        Task {
+            await windowState.activateLibraryRow(row)
+            if !windowState.isSelected(row) {
+                syncFocusedRow(in: windowState.libraryRows)
+            }
         }
     }
 
@@ -259,11 +276,16 @@ public struct ConversationsSidebarView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(
+                isSelected && focusedRow != row.id ? Color.accentColor.opacity(0.10) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
             .contentShape(Rectangle())
             .simultaneousGesture(
                 TapGesture().onEnded {
-                    focusedRow = row.id
-                    Task { await windowState.activateLibraryRow(row) }
+                    activate(row)
                 }
             )
             .accessibilityAddTraits(isSelected ? .isSelected : [])
