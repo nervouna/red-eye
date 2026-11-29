@@ -301,7 +301,7 @@ public struct SettingsView: View {
             } header: {
                 Text("History Folders")
             } footer: {
-                Text("Additional folders Red Eye scans for saved Pi conversations.")
+                SettingsSectionFooter(text: "Additional folders Red Eye scans for saved Pi conversations.")
             }
         }
         .formStyle(.grouped)
@@ -344,7 +344,7 @@ public struct SettingsView: View {
             } header: {
                 Text("Project Extension Trust & Startup")
             } footer: {
-                Text("Pi asks before loading workspace extensions and skills. Offline mode skips Pi's startup network requests without sandboxing tools or model providers.")
+                SettingsSectionFooter(text: "Pi asks before loading workspace extensions and skills. Offline mode skips Pi's startup network requests without sandboxing tools or model providers.")
             }
 
             Section("Terminal Administration") {
@@ -427,6 +427,18 @@ public struct SettingsView: View {
     }
 }
 
+private struct SettingsSectionFooter: View {
+    let text: LocalizedStringKey
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 private struct SettingsHandoff: Identifiable {
     let id = UUID()
     let handoff: TerminalHandoff
@@ -471,7 +483,7 @@ private struct PiDefaultsView: View {
                         .textSelection(.enabled)
                 }
             } footer: {
-                Text("Defaults apply when starting a new Pi session and do not affect active conversations.")
+                SettingsSectionFooter(text: "Defaults apply when starting a new Pi session and do not affect active conversations.")
             }
 
             Section("Models & Thinking") {

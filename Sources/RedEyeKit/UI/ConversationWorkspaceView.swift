@@ -428,6 +428,7 @@ private struct ConversationInputView: View {
     private func composerFooter(_ state: SessionControls) -> some View {
         let shell = state.draftText.hasPrefix("!")
         let showsThinking = state.workerPhase != .ready || session.selectedModel?["reasoning"]?.boolValue != false
+        let usage = session.contextUsage
         return HStack(spacing: 4) {
             attachmentMenu
             modelPicker(showsThinking: showsThinking)
@@ -436,13 +437,8 @@ private struct ConversationInputView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             Spacer(minLength: 4)
-            if state.workerPhase == .ready || session.contextUsage.isAvailable || session.contextUsage.lifetimeUsage != nil {
-                ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
-            } else {
-                Button("Show Context Details", systemImage: "sidebar.right") { windowState.showSessionInfo(atContext: true) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(ComposerControlStyle())
-                    .help("Show Context Details")
+            if usage.hasUsageMetrics {
+                ContextRing(snapshot: usage) { windowState.showSessionInfo(atContext: true) }
             }
             if state.directShellCommandId != nil {
                 Button { session.stopDirectShell() } label: {

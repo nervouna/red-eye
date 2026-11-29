@@ -4,6 +4,7 @@ public struct RedEyeRootView: View {
     @State private var windowState: WindowState
     @State private var libraryWasActivated = false
     @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
@@ -215,10 +216,11 @@ public struct RedEyeRootView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .layoutPriority(1)
 
             if let path = windowState.selectedWorkspacePath {
                 workspacePill(path: path)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
             }
 
             Spacer(minLength: 0)
@@ -243,6 +245,13 @@ public struct RedEyeRootView: View {
         .padding(.trailing, 12)
         .frame(height: headerMetrics.height)
         .background { dragRegion }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(RedEyeBrand.hairline)
+                .frame(height: 1 / displayScale)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func workspacePill(path: String) -> some View {
@@ -257,6 +266,7 @@ public struct RedEyeRootView: View {
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .frame(maxWidth: 200)
             }
             .foregroundStyle(.secondary)
             .padding(.horizontal, 7)

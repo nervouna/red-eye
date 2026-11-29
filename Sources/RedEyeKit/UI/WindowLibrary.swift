@@ -180,6 +180,8 @@ extension WindowState {
         coordinator.previewSavedSession(sessionFile: canonicalFile, workingDirectory: directory)
         await coordinator.waitForPreviewLoad()
         guard !Task.isCancelled, selection == librarySelectionRevision else { return }
+        explicitlyOpenedWorkspace = workspaceExists ? coordinator.librarySummary.handle : nil
+        presentedInspector?.select(inspectorContext)
         if let error = coordinator.controls.lastError, coordinator.transcript.rows.isEmpty {
             libraryError = error
         } else {

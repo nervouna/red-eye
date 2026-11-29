@@ -345,7 +345,9 @@ struct ComposerEngineTests {
     @Test("ContextUsageSnapshot returns nil percent when unknown and never 0%")
     func contextUsageUnknownReturnsNilPercent() throws {
         let empty = ContextUsageSnapshot.empty
+        #expect(!empty.hasUsageMetrics)
         #expect(empty.percent == nil)
+        #expect(ContextUsageSnapshot(usedTokens: 0, contextWindow: 100).hasUsageMetrics)
         #expect(empty.ringDisplayText == "-")
         #expect(empty.accessibleLabel == "Context not available")
 
@@ -366,6 +368,7 @@ struct ComposerEngineTests {
         let unknownTokensStats = try JSONDecoder().decode(SessionStats.self, from: Data(unknownTokensJSON.utf8))
 
         let updated = empty.updating(from: unknownTokensStats)
+        #expect(updated.hasUsageMetrics)
         #expect(updated.percent == nil)
         #expect(updated.accessibleLabel == "Context not available")
         #expect(updated.lifetimeUsage?.totalTokens == 6000)
