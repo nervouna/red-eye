@@ -148,7 +148,7 @@ extension WindowState {
     func setAutoRetry(_ enabled: Bool) {
         runSessionAction { target in
             try await target.setAutoRetry(enabled)
-            RedEyeApplicationState.shared.recordAutoRetry(enabled, for: target.state.generation)
+            (self.application ?? RedEyeApplicationState.shared).recordAutoRetry(enabled, for: target.state.generation)
         }
     }
 

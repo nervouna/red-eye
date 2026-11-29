@@ -349,6 +349,31 @@ struct InspectorAndMenuTests {
         #expect(notice == "Red Eye will pause this session before handing it off to Terminal.")
         #expect(!notice.localizedCaseInsensitiveContains("writer"))
     }
+
+    @Test func autoRetryStateStartsUnknownAndUpdatesWhenExplicitlyRecorded() {
+        let application = RedEyeApplicationState.shared
+        let first = WorkerGeneration(rawValue: 9_000_001)
+        let second = WorkerGeneration(rawValue: 9_000_002)
+        defer {
+            application.autoRetryByGeneration[first] = nil
+            application.autoRetryByGeneration[second] = nil
+        }
+
+        #expect(application.autoRetryEnabled(for: first) == nil)
+        #expect(application.autoRetryEnabled(for: second) == nil)
+
+        application.recordAutoRetry(true, for: first)
+        #expect(application.autoRetryEnabled(for: first) == true)
+        #expect(application.autoRetryEnabled(for: second) == nil)
+
+        application.recordAutoRetry(false, for: first)
+        #expect(application.autoRetryEnabled(for: first) == false)
+        #expect(application.autoRetryEnabled(for: second) == nil)
+
+        application.recordAutoRetry(true, for: second)
+        #expect(application.autoRetryEnabled(for: first) == false)
+        #expect(application.autoRetryEnabled(for: second) == true)
+    }
 }
 
 @MainActor

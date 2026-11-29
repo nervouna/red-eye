@@ -288,11 +288,20 @@ public struct RedEyeCommands: Commands {
             item("End Background Session…", enabled: menuTarget?.ownsWorker == true) { window in Task { await window.endWorker() } }
             item("Replace Session…", enabled: idle) { $0.replaceSession() }
             Divider()
-            toggle("Auto-Retry on Error", enabled: ready, value: { window in
-                RedEyeApplicationState.shared.isAutoRetryEnabled(for: window.session.state.generation)
-            }, set: { window, enabled in
-                window.setAutoRetry(enabled)
-            })
+            Menu("Auto-Retry on Error") {
+                toggle("Enable", enabled: ready, value: { window in
+                    let application = window.application ?? RedEyeApplicationState.shared
+                    return application.autoRetryEnabled(for: window.session.state.generation) == true
+                }, set: { window, _ in
+                    window.setAutoRetry(true)
+                })
+                toggle("Disable", enabled: ready, value: { window in
+                    let application = window.application ?? RedEyeApplicationState.shared
+                    return application.autoRetryEnabled(for: window.session.state.generation) == false
+                }, set: { window, _ in
+                    window.setAutoRetry(false)
+                })
+            }
             Menu("Queue Delivery Modes") {
                 Menu("Send Next Turn Delivery") { queueModes(steering: true) }
                 Menu("Send After Turn Delivery") { queueModes(steering: false) }

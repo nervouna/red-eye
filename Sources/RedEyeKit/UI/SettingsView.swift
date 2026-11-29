@@ -48,8 +48,8 @@ public final class RedEyeApplicationState {
         return await launch.diagnosticEntries(for: generation)
     }
 
-    func isAutoRetryEnabled(for generation: WorkerGeneration) -> Bool {
-        autoRetryByGeneration[generation] ?? true
+    func autoRetryEnabled(for generation: WorkerGeneration) -> Bool? {
+        autoRetryByGeneration[generation]
     }
 
     func recordAutoRetry(_ enabled: Bool, for generation: WorkerGeneration) {
