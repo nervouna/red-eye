@@ -65,7 +65,7 @@ The orchestrator is the expensive part (44% of the cost in the first project: on
 
 - **Primary async path (`orchestrate-worker` extension)**: when `.pi/extensions/orchestrate-worker/index.ts` is loaded (requires the project to be trusted in Pi), run `git fetch origin` first so `origin/main` is current, then call `dispatch_worker` with `issue`, `branch` (`<N>-<slug>`), `model` (`google/gemini-4-hydrogen` default or `openai/gpt-6.2-sol`), optional `thinking` / `baseRef` / `sessionId`, and the filled [templates/brief.md](templates/brief.md) as `prompt`.
   - `dispatch_worker` creates or reuses the isolated worktree (default `../<repo>-worktrees/<branch>`), starts `pi -p --model <model> --session-id <sessionId>` in the background, and returns immediately with `jobId`, `sessionId`, `worktreePath`, `pid`, and `logFile`.
-  - Record `jobId`, `sessionId`, and `worktreePath`, then end the turn (or dispatch another worker on disjoint files, or review another PR) without polling. When a worker exits, a `worker-result` message automatically wakes up this conversation.
+  - Record `jobId`, `sessionId`, and `worktreePath`, then end the turn (or dispatch another worker on disjoint files, or review another PR) without polling. When a worker exits, `worker-result` wakes up this conversation with available usage metrics, its open PR number, and whether it is behind the local `origin/main` ref.
   - Use `list_workers` to inspect active or finished workers and `kill_worker` to terminate a stuck worker (worktree is preserved until `cleanup_worktree` is called explicitly).
 - **Zero-extension fallback (`git worktree` + `pi -p`)**: if the extension is not loaded, create the worktree from `origin/main` outside the repo, write the filled [templates/brief.md](templates/brief.md) to a temp file outside the git tree (for example `/tmp/brief-<N>.md`), and run `pi -p` with a deterministic `--session-id` so the session is persisted for rework and `scripts/usage.py`:
   ```sh
@@ -102,13 +102,15 @@ The orchestrator is the expensive part (44% of the cost in the first project: on
 In order:
 
 1. Read the report and the PR's Acceptance and Deviations.
-2. Check out `<N>-<slug>` (or a temporary worktree). If `main` moved, merge `main` into the PR branch (never rebase). Conflicts that need no decision (keep both sides, combine docs): resolve yourself in that merge commit and push. Conflicts that need a choice: back to an implementer.
+2. Check out `<N>-<slug>` (or a temporary worktree). If `main` moved, use `sync_pr_branch(jobId=...)` (or pass `worktreePath` or `branch`) to fetch, merge `origin/main` without rebasing, and push. The tool reports the resulting SHA or aborts and lists conflicting files. Resolve conflicts that need no decision yourself; send conflicts that need a choice back to the implementer.
 3. **Re-run every acceptance command yourself on the merged result**, then switch the orchestrator workspace back to `main`. In the first project all three defects were found this way, while every implementer report said "all pass".
 4. Spot-check the key diffs (`gh pr diff <PR> --name-only`, then the risky files only).
 5. UI: implementers cannot see the screen. Look yourself at a capture of the app's own window, not the whole desktop.
 6. Leftover tasks and processes: check `ps -axo pid,ppid,etime,command` (and `manage_task(Action="list")` in `agy`); stop what the implementer left running.
 7. Each deviation: accept with a reason, or send back. A deviation caused by a wrong spec is the orchestrator's error; say so.
 8. Post a review comment ([templates/review.md](templates/review.md)): commit, evidence, verdict.
+
+In Pi, start `watch_pr(prNumber=..., commitSha=...)` on the reviewed head and continue other work. It returns a watch ID immediately and wakes the session with `pr-gate-result`. CI and Codex are both watched by default; set `requestCodexReview=true` to post `@codex review` when a new round needs it. Rewatching the same SHA does not spend a round; by default the session tracks up to two distinct heads per PR. A settled watch with findings is not approval. If the head changes, start a new watch for the new SHA.
 
 **Rework.** Write a precise defect brief: what failed, the command and its output, what is asked. Run [scripts/usage.py](scripts/usage.py) on the implementer's session ID or `.jsonl` path (`<conversationId>` in `agy`, `<session-id>` or session file in `pi`) to check `last_context_tokens`:
 
@@ -123,7 +125,8 @@ If rework keeps failing, ask the user before writing the code yourself.
 
 ## Merge
 
-- After an "accepted" review, merge with a method the repository allows. Before the first merge check `gh api repos/<owner>/<repo> --jq '{squash:.allow_squash_merge,merge:.allow_merge_commit,rebase:.allow_rebase_merge}'`. Use the method the project's `AGENTS.md` names; otherwise squash if allowed, else a merge commit (`gh pr merge --merge`).
+- In Pi, once acceptance and the PR gates pass on the current head, use `finalize_pr(prNumber=..., expectedHeadSha=..., jobIds=[...])` (or pass `sessionIds`). `expectedHeadSha` verifies the live PR head matches the expected/accepted commit SHA before merging (and defaults to the last `watch_pr` accepted SHA for that PR when available). It fills available Delivery record metrics without overwriting manual entries, optionally posts `reviewBody`, confirms the merge, then updates local `main` and cleans up safe local worktrees and branches. By default it squash-merges, deletes the branch, and pulls `main`.
+- For manual delivery after an "accepted" review, merge with a method the repository allows. Before the first merge check `gh api repos/<owner>/<repo> --jq '{squash:.allow_squash_merge,merge:.allow_merge_commit,rebase:.allow_rebase_merge}'`. Use the method the project's `AGENTS.md` names; otherwise squash if allowed, else a merge commit (`gh pr merge --merge`).
 - Run `python3 <skill-dir>/scripts/usage.py <session-or-conversation-id> [...]` (pass every implementer session used for the PR; add `--pi-agent-dir <dir>` for Pi if not using `$PI_CODING_AGENT_DIR` / default locations, or `--app-data-dir <appDataDir>` for `agy`) and fill the delivery record in the PR body: resolved implementer model(s) from the session log (such as `gemini-4-hydrogen`, `gpt-6.2-sol`, or `gemini-4-neon`, not tier aliases), total tokens and tool calls, rework rounds, dispatch-to-merge time (with implementation duration from the script), defects found in review and in acceptance.
 - Clean up the implementer workspace after the PR is merged (never before its work is pushed or merged):
   - In `pi`: call `cleanup_worktree(jobId="<jobId>", deleteBranch=true)` (or `worktreePath`); fallback without the extension: `git worktree remove "<worktree>"` (and delete any temporary brief file).
