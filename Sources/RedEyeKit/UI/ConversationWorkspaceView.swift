@@ -3,8 +3,6 @@ import SwiftUI
 
 public struct ConversationWorkspaceView: View {
     @Bindable private var windowState: WindowState
-    @Environment(\.appearsActive) private var appearsActive
-    @State private var editorIsInstalled = false
     @FocusState private var findFocused: Bool
     @MainActor private static var hasReportedLaunchReady = false
 
@@ -33,15 +31,12 @@ public struct ConversationWorkspaceView: View {
             Divider()
             ConversationInputView(windowState: windowState, session: session) {
                 reportLaunchReadyIfNeeded()
-                editorIsInstalled = true
+                windowState.composerDidPresent()
             }
             .id(windowState.activeDraftHandle)
             .task(id: ContextRefreshKey(session)) { await windowState.refreshSmallContext(for: session) }
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: appearsActive && editorIsInstalled, initial: true) { _, acceptsTyping in
-            if acceptsTyping { windowState.composerDidPresent() }
-        }
     }
 
     private var findBar: some View {
@@ -115,7 +110,7 @@ private struct ConversationInputView: View {
     @State private var cursorOffset: Int?
     @State private var selectionRequest: EditorSelection?
     @State private var ignoredCompletion: ComposerPopoversView.Completion?
-    @State private var palette = SlashCommandPalette()
+    @State private var palette: SlashCommandPalette?
     @State private var renameText = ""
     @State private var isDropTarget = false
 
@@ -516,8 +511,8 @@ private struct ComposerEditor: NSViewRepresentable {
             coordinator.lastFocusRequest = focusRequest
             DispatchQueue.main.async { [weak editor, weak coordinator] in
                 guard let coordinator, coordinator.parent.focusRequest == focusRequest, let editor,
-                      let window = editor.window else { return }
-                window.makeFirstResponder(editor)
+                      let window = editor.window, window.isVisible else { return }
+                guard window.makeFirstResponder(editor), window.firstResponder === editor else { return }
                 coordinator.parent.editorPresented()
             }
         }

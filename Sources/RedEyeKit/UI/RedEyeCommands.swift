@@ -261,23 +261,23 @@ public struct RedEyeCommands: Commands {
             item("Reveal in Finder", enabled: windowState?.workspaceExists == true) {
                 if let directory = $0.session.controls.workingDirectory { NSWorkspace.shared.activateFileViewerSelecting([directory]) }
             }
-            item("Open Repository in Browser", enabled: windowState?.inspector.repository != nil) { $0.openRepository() }
+            item("Open Repository in Browser", enabled: windowState?.presentedInspector?.repository != nil) { $0.openRepository() }
             Menu("Git Commits") {
                 item("Show Recent Commits") { $0.revealInspector(.git) }
                 item("Refresh Git Commits", enabled: canInspectWorkspace) { $0.refreshGitFromMenu() }
-                item("Load More", enabled: windowState?.inspector.canLoadMore == true) { $0.refreshGitFromMenu(more: true) }
-                item("Copy Selected SHA", enabled: windowState?.inspector.selectedCommit != nil) {
-                    if let commit = $0.inspector.selectedCommit { copyToPasteboard(commit.sha) }
+                item("Load More", enabled: windowState?.presentedInspector?.canLoadMore == true) { $0.refreshGitFromMenu(more: true) }
+                item("Copy Selected SHA", enabled: windowState?.presentedInspector?.selectedCommit != nil) {
+                    if let commit = $0.presentedInspector?.selectedCommit { copyToPasteboard(commit.sha) }
                 }
-                item("Open Selected Commit", enabled: windowState?.inspector.selectedCommit?.commitURL != nil) {
-                    if let url = $0.inspector.selectedCommit?.commitURL { openSafeHTTPS(url) }
+                item("Open Selected Commit", enabled: windowState?.presentedInspector?.selectedCommit?.commitURL != nil) {
+                    if let url = $0.presentedInspector?.selectedCommit?.commitURL { openSafeHTTPS(url) }
                 }
             }
             Menu("Pull Requests") {
                 item("Show Pull Requests") { $0.revealInspector(.pullRequests) }
                 item("Look Up Pull Requests", enabled: canInspectWorkspace) { $0.lookupPullRequestsFromMenu() }
-                item("Open Selected Pull Request", enabled: windowState?.inspector.selectedPR?.url?.scheme == "https") {
-                    if let url = $0.inspector.selectedPR?.url { openSafeHTTPS(url) }
+                item("Open Selected Pull Request", enabled: windowState?.presentedInspector?.selectedPR?.url?.scheme == "https") {
+                    if let url = $0.presentedInspector?.selectedPR?.url { openSafeHTTPS(url) }
                 }
             }
         }

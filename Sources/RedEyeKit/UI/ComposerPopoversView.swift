@@ -5,7 +5,7 @@ struct ComposerPopoversView: ViewModifier {
     let session: SessionCoordinator
     let cursorOffset: Int?
     @Binding var ignoredCompletion: Completion?
-    @Binding var palette: SlashCommandPalette
+    @Binding var palette: SlashCommandPalette?
     let replaceDraft: (String, Int) -> Void
 
     enum Completion: Equatable {
@@ -129,15 +129,16 @@ private struct AtPathPanel: View {
 private struct SlashPalettePanel: View {
     let session: SessionCoordinator
     let query: String
-    @Binding var palette: SlashCommandPalette
+    @Binding var palette: SlashCommandPalette?
     let select: (SlashCommandEntry) -> Void
     @State private var status: String?
+    private static let builtInPalette = SlashCommandPalette()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Commands").font(.headline)
             if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
-            let entries = palette.filter(query: query)
+            let entries = (palette ?? Self.builtInPalette).filter(query: query)
             if entries.isEmpty { Text("No matching commands").foregroundStyle(.secondary) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {

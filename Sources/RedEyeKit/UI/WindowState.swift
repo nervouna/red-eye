@@ -78,7 +78,7 @@ public final class WindowState {
                 librarySelectionRevision += 1
                 composerPicker = nil
                 composerError = nil
-                inspector.select(inspectorContext)
+                presentedInspector?.select(inspectorContext)
                 presentation = nil
                 handoff = nil
                 terminalHandoff = nil
@@ -111,7 +111,7 @@ public final class WindowState {
     var missingWorkspaceFile: URL?
     var contextFocusRequest = 0
     let application: RedEyeApplicationState?
-    @ObservationIgnored lazy var inspector = WindowInspector(currentContext: { [weak self] in self?.inspectorContext })
+    private(set) var presentedInspector: WindowInspector?
     var explicitlyOpenedWorkspace: SessionHandle?
     var inspectorScrollTarget: InspectorSection?
     var inspectorScrollRevision = 0
@@ -198,8 +198,17 @@ public final class WindowState {
         }
     }
 
+    @discardableResult
+    func presentInspector() -> WindowInspector {
+        if let presentedInspector { return presentedInspector }
+        let inspector = WindowInspector(currentContext: { [weak self] in self?.inspectorContext })
+        presentedInspector = inspector
+        return inspector
+    }
+
     public var session: SessionCoordinator {
-        sessionRegistry.coordinator(
+        if let session = sessionRegistry.sessions[activeDraftHandle] { return session }
+        return sessionRegistry.coordinator(
             for: activeDraftHandle,
             workingDirectory: activeDraft?.workspacePath.map { URL(fileURLWithPath: $0) },
             draftText: activeDraft?.text ?? "",
@@ -242,6 +251,19 @@ public final class WindowState {
         }
     }
 
+    var conversationActivity: String {
+        let controls = session.controls
+        if !controls.blockingDialogs.isEmpty { return "Needs Input" }
+        switch controls.runPhase {
+        case .working: return "Working"
+        case .retrying: return "Retrying"
+        case .compacting: return "Compacting"
+        case .stopping: return "Stopping"
+        case .interrupted: return "Interrupted"
+        case .idle: return ""
+        }
+    }
+
     public var selectedWorkspacePath: String? {
         get {
             session.controls.workingDirectory?.path
@@ -250,7 +272,7 @@ public final class WindowState {
             let coordinator = session
             coordinator.chooseWorkspace(newValue.map { URL(fileURLWithPath: $0, isDirectory: true) })
             let path = coordinator.controls.workingDirectory?.path
-            inspector.select(inspectorContext)
+            presentedInspector?.select(inspectorContext)
             updateActiveDraft { draft in
                 draft.workspacePath = path
                 draft.updatedAt = Date()

@@ -8,13 +8,16 @@ import UniformTypeIdentifiers
 public final class RedEyeApplicationState {
     public static let shared = RedEyeApplicationState()
     public let registry: SessionRegistry
-    private let launch = LaunchConfiguration()
+    private let launch: LaunchConfiguration
     @ObservationIgnored weak var keyWindow: WindowState?
     var settingsTab = SettingsTab.general
-    var historyRoots = PreferencesStore().load().extraSessionRoots
+    var historyRoots: [String]
 
     private init() {
-        let configuration = launch
+        let preferences = PreferencesStore().load()
+        historyRoots = preferences.extraSessionRoots
+        let configuration = LaunchConfiguration(executablePath: preferences.customPiExecutablePath)
+        launch = configuration
         registry = SessionRegistry { directory, mode in
             try await configuration.makeWorker(directory: directory, mode: mode)
         }
@@ -48,14 +51,18 @@ public final class RedEyeApplicationState {
 @MainActor
 @Observable
 private final class LaunchConfiguration {
-    var executablePath = PreferencesStore().load().customPiExecutablePath
+    var executablePath: String?
     var trust = LaunchTrust.default
     var offline = UserDefaults.standard.bool(forKey: "offlineLaunch") {
         didSet { UserDefaults.standard.set(offline, forKey: "offlineLaunch") }
     }
-    private let resolver = PiExecutableResolver()
+    @ObservationIgnored private lazy var resolver = PiExecutableResolver()
     @ObservationIgnored private var workers: [WorkerGeneration: WeakWorker] = [:]
     @ObservationIgnored private var archivedLogs: [WorkerGeneration: [DiagnosticEntry]] = [:]
+
+    init(executablePath: String?) {
+        self.executablePath = executablePath
+    }
 
     func resolve() async throws -> ResolvedPiExecutable {
         try await resolver.resolve(executableURL: executablePath.map { URL(fileURLWithPath: $0) })

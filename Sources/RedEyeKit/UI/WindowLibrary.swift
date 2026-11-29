@@ -14,6 +14,12 @@ extension WindowState {
     func discoverLibrary() async {
         guard canDiscoverLibrary, !libraryDiscoveryComplete, !Task.isCancelled else { return }
         let revision = libraryScanRevision
+        do {
+            try await Task.sleep(for: .milliseconds(120))
+        } catch {
+            return
+        }
+        guard canPublishDiscovery(revision) else { return }
         let environment = libraryEnvironment
         let extraRoots = preferences.extraSessionRoots.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let pins = preferences.pinnedReferences
@@ -116,9 +122,14 @@ extension WindowState {
     var librarySections: [LibrarySection] { librarySections(contentMatches: []) }
 
     func librarySections(contentMatches: Set<LibrarySessionIdentity>, now: Date = Date()) -> [LibrarySection] {
-        if libraryCurrentDirectoryOnly && librarySearchOptions.currentDirectoryOnly == nil { return [] }
-        return SessionLibraryOrganizer.organize(rows: libraryRows, groupingMode: preferences.groupingMode,
-                                                searchOptions: librarySearchOptions, now: now, contentMatches: contentMatches)
+        librarySections(for: libraryRows, contentMatches: contentMatches, now: now)
+    }
+
+    func librarySections(for rows: [LibraryConversationRow], contentMatches: Set<LibrarySessionIdentity>, now: Date) -> [LibrarySection] {
+        let options = librarySearchOptions
+        if libraryCurrentDirectoryOnly && options.currentDirectoryOnly == nil { return [] }
+        return SessionLibraryOrganizer.organize(rows: rows, groupingMode: preferences.groupingMode,
+                                                searchOptions: options, now: now, contentMatches: contentMatches)
     }
 
     func isSelected(_ row: LibraryConversationRow) -> Bool {

@@ -20,8 +20,16 @@ struct TranscriptTimelineView: View {
     var body: some View {
         let state = session.transcript
         let rows = state.rows
+        if rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
+            Color.clear
+        } else {
+            timeline(state, rows: rows)
+        }
+    }
+
+    private func timeline(_ state: SessionTranscript, rows: [TimelineRow]) -> some View {
         let projection = ToolProjection(rows: rows, tools: state.tools)
-        ScrollView {
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if state.historyTruncated {
                     TimelineBanner(title: "Older History Unavailable", text: "This history exceeds the RPC record limit. Open the session in Pi to see the complete history.")

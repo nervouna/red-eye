@@ -9,8 +9,7 @@ struct RedEyeApp: App {
 
     var body: some Scene {
         WindowGroup(id: RedEyeCommands.mainWindowID) {
-            RedEyeRootView(windowState: WindowState(sessionRegistry: application.registry, application: application))
-                .modifier(RedEyeAppearanceModifier())
+            ConversationWindow(application: application)
         }
         .defaultSize(width: 1280, height: 800)
         .commands { RedEyeCommands() }
@@ -24,6 +23,28 @@ struct RedEyeApp: App {
         }
         .defaultSize(width: 650, height: 490)
         .commandsRemoved()
+    }
+}
+
+private struct ConversationWindow: View {
+    @StateObject private var state: State
+
+    init(application: RedEyeApplicationState) {
+        _state = StateObject(wrappedValue: State(application: application))
+    }
+
+    var body: some View {
+        RedEyeRootView(windowState: state.window)
+            .modifier(RedEyeAppearanceModifier())
+    }
+
+    @MainActor
+    private final class State: ObservableObject {
+        let window: WindowState
+
+        init(application: RedEyeApplicationState) {
+            window = WindowState(sessionRegistry: application.registry, application: application)
+        }
     }
 }
 
