@@ -195,11 +195,16 @@ public struct ConversationsSidebarView: View {
         let matches = Set(contentResult?.matches.map(\.identity) ?? [])
         let rows = windowState.libraryRows
         let sections = windowState.librarySections(for: rows, contentMatches: matches, now: currentDay)
+        let workspaceSubtitles = SidebarWorkspaceDisambiguation.subtitles(
+            in: sections,
+            grouping: windowState.preferences.groupingMode,
+            collapsedSectionIDs: windowState.collapsedLibrarySections
+        )
         return List(selection: $focusedRow) {
             ForEach(sections) { section in
                 Section(isExpanded: expansion(for: section)) {
                     ForEach(section.rows) { row in
-                        rowView(row)
+                        rowView(row, workspaceSubtitle: workspaceSubtitles[row.id])
                             .tag(row.identity)
                             .listRowSeparator(.hidden)
                     }
@@ -266,25 +271,35 @@ public struct ConversationsSidebarView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func rowView(_ row: LibraryConversationRow) -> some View {
+    private func rowView(_ row: LibraryConversationRow, workspaceSubtitle: String?) -> some View {
         let isSelected = windowState.isSelected(row)
-        return HStack(spacing: 6) {
-            Text(row.title)
-                .font(.subheadline)
-                .fontWeight(isSelected ? .semibold : .regular)
-                .lineLimit(1)
-            Spacer(minLength: 2)
-            if row.lastUpdated != .distantPast {
-                TimelineView(.periodic(from: row.lastUpdated, by: 60)) { context in
-                    Text(CompactRelativeTimeFormatter.format(row.lastUpdated, now: context.date))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(row.title)
+                    .font(.subheadline)
+                    .fontWeight(isSelected ? .semibold : .regular)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if row.lastUpdated != .distantPast {
+                    TimelineView(.periodic(from: row.lastUpdated, by: 60)) { context in
+                        Text(CompactRelativeTimeFormatter.format(row.lastUpdated, now: context.date))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .fixedSize()
                 }
-                .fixedSize()
+                statusIndicator(for: row)
             }
-            statusIndicator(for: row)
+            if let workspaceSubtitle {
+                Text(verbatim: workspaceSubtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
+        .padding(.vertical, workspaceSubtitle == nil ? 0 : 3)
         .padding(.horizontal, 6)
         .frame(minHeight: RedEyeMetrics.controlHeight)
         .background {
@@ -296,6 +311,7 @@ public struct ConversationsSidebarView: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { activate(row) })
+        .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityHint(row.isEphemeral ? "Unsaved" : "")
         .help(row.workingDirectory?.path ?? row.title)
@@ -384,5 +400,30 @@ public struct ConversationsSidebarView: View {
         let query: String
         let rows: [LibraryConversationRow]
         let historyComplete: Bool
+    }
+}
+
+enum SidebarWorkspaceDisambiguation {
+    static func subtitles(
+        in sections: [LibrarySection],
+        grouping: ConversationGroupingMode,
+        collapsedSectionIDs: Set<String>
+    ) -> [LibrarySessionIdentity: String] {
+        let visibleSections = sections.filter { !collapsedSectionIDs.contains($0.id) }
+        let pinnedIDs = Set(visibleSections.lazy.filter(\.isPinnedSection).flatMap(\.rows).map(\.id))
+        if grouping == .workingDirectory && pinnedIDs.isEmpty { return [:] }
+
+        let rowsByTitle = Dictionary(grouping: visibleSections.flatMap(\.rows), by: \.title)
+        var subtitles: [LibrarySessionIdentity: String] = [:]
+        for rows in rowsByTitle.values where rows.count > 1 {
+            let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: rows.compactMap(\.workingDirectory))
+            guard labels.count > 1 else { continue }
+            for row in rows where grouping != .workingDirectory || pinnedIDs.contains(row.id) {
+                guard let directory = row.workingDirectory else { continue }
+                let path = LibrarySessionIdentity.canonicalPath(for: directory)
+                subtitles[row.id] = labels[path]
+            }
+        }
+        return subtitles
     }
 }

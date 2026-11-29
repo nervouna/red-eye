@@ -188,6 +188,32 @@ struct LibraryAndComposerUITests {
         #expect(CompactRelativeTimeFormatter.format(oldDate, now: now, calendar: calendar, locale: locale) == "Jan 3")
     }
 
+    @Test func workspaceSubtitlesDisambiguateVisibleTitlesOutsideDirectorySections() {
+        let client = URL(fileURLWithPath: "/projects/client/web")
+        let server = URL(fileURLWithPath: "/projects/server/web")
+        func row(_ title: String, in workspace: URL) -> LibraryConversationRow {
+            LibraryConversationRow(
+                identity: .draft(SessionHandle()), workingDirectory: workspace, title: title,
+                status: .draft, lastUpdated: .distantPast
+            )
+        }
+        let pinned = row("Fix retries", in: client)
+        let duplicate = row("Fix retries", in: server)
+        let sameWorkspace = row("Fix retries", in: server)
+        let unique = row("Write tests", in: client)
+        let sections = [
+            LibrarySection(id: "pinned", title: "Pinned", rows: [pinned], isPinnedSection: true),
+            LibrarySection(id: "ordinary", title: "Ordinary", rows: [duplicate, sameWorkspace, unique])
+        ]
+
+        let day = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .day, collapsedSectionIDs: [])
+        #expect(day == [pinned.id: "client/web", duplicate.id: "server/web", sameWorkspace.id: "server/web"])
+        let directory = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .workingDirectory, collapsedSectionIDs: [])
+        #expect(directory == [pinned.id: "client/web"])
+        let collapsed = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .status, collapsedSectionIDs: ["pinned"])
+        #expect(collapsed.isEmpty)
+    }
+
     @Test func displayedRowIdentityTracksActiveConversationAndSurvivesFailedOpen() async throws {
         try await withLibrary { window, _, _, saved in
             window.composerDidPresent()
