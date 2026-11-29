@@ -38,7 +38,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public init(
         showConversations: Bool = true,
         conversationsWidth: Double = AppPreferences.defaultConversationsWidth,
-        showSessionInfo: Bool = true,
+        showSessionInfo: Bool = false,
         sessionInfoWidth: Double = AppPreferences.defaultSessionInfoWidth,
         groupingMode: ConversationGroupingMode = .day,
         pinnedReferences: [String] = [],
@@ -62,7 +62,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         let showConversations = try container.decodeIfPresent(Bool.self, forKey: .showConversations) ?? true
         let rawConversationsWidth = try container.decodeIfPresent(Double.self, forKey: .conversationsWidth)
             ?? Self.defaultConversationsWidth
-        let showSessionInfo = try container.decodeIfPresent(Bool.self, forKey: .showSessionInfo) ?? true
+        let showSessionInfo = try container.decodeIfPresent(Bool.self, forKey: .showSessionInfo) ?? false
         let rawSessionInfoWidth = try container.decodeIfPresent(Double.self, forKey: .sessionInfoWidth)
             ?? Self.defaultSessionInfoWidth
         let groupingMode = try container.decodeIfPresent(ConversationGroupingMode.self, forKey: .groupingMode)
