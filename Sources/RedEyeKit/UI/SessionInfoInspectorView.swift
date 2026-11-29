@@ -188,6 +188,12 @@ private struct InspectorContents: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: windowState.session.presentedModelLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityLabel("Selected Model: \(windowState.session.presentedModelLabel)")
             }
             if windowState.canChooseWorkspace {
                 Button("Choose Folder…") { windowState.chooseWorkspace() }
@@ -584,9 +590,9 @@ private struct InspectorContents: View {
                 }
             }
             HStack(spacing: 5) {
-                Text(session.selectedModelLabel ?? "Pi default")
+                Text(verbatim: session.presentedModelLabel)
                     .lineLimit(1)
-                    .accessibilityLabel("Selected Model: \(session.selectedModelLabel ?? "Pi default")")
+                    .accessibilityLabel("Selected Model: \(session.presentedModelLabel)")
                 if let answering = session.answeringModel ?? snapshot.answeringModel,
                    answering != session.selectedModelLabel {
                     Image(systemName: "arrow.right").accessibilityHidden(true)

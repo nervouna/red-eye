@@ -882,6 +882,71 @@ struct SessionCoordinatorTests {
         #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
     }
 
+    @Test(arguments: [false, true])
+    func appliesLaunchSelectionsBeforeFirstPrompt(modelAlreadySelected: Bool) async throws {
+        let workspace = FileManager.default.temporaryDirectory
+        let choice = ModelOption(provider: "local", modelID: "writer")
+        let worker = ConversationWorker(generation: 1, sessionFile: nil, model: modelAlreadySelected ? choice : nil)
+        var launches = 0
+        let session = SessionCoordinator(state: .init(workingDirectory: workspace)) { _, _ in
+            launches += 1
+            return worker
+        }
+
+        do {
+            try await session.chooseModel(choice)
+            try await session.chooseThinkingLevel(.high)
+            #expect(session.presentedModelLabel == "local/writer")
+            #expect(session.presentedThinkingLevel == .high)
+            #expect(launches == 0)
+            #expect(await worker.commands.isEmpty)
+
+            session.draftText = "Find the entry point"
+            session.submitDraft()
+            try await eventually { await worker.promptCount == 1 }
+            let prompt = PiRPCCommand.prompt(message: "Find the entry point")
+            let settingsAndPrompt = [
+                PiRPCCommand.setModel(provider: "local", modelId: "writer"),
+                .getAvailableThinkingLevels,
+                .setThinkingLevel(.high),
+                prompt
+            ]
+            let expected = [.getState] + (modelAlreadySelected ? Array(settingsAndPrompt.dropFirst()) : settingsAndPrompt)
+            #expect(await worker.commands == expected)
+            #expect(launches == 1)
+            #expect(session.presentedModelLabel == "local/writer")
+            #expect(session.presentedThinkingLevel == .high)
+            await worker.acceptPrompt()
+        } catch {
+            await session.shutdown()
+            throw error
+        }
+        await session.shutdown()
+    }
+
+    @Test func rejectedLaunchModelKeepsTheDraftAndDoesNotSendWithAnotherModel() async throws {
+        let worker = ConversationWorker(generation: 1, sessionFile: nil, rejectsModelChange: true)
+        let session = SessionCoordinator(state: .init(workingDirectory: FileManager.default.temporaryDirectory)) { _, _ in
+            worker
+        }
+        do {
+            try await session.chooseModel(.init(provider: "missing", modelID: "writer"))
+            session.draftText = "Do not send on another model"
+            session.submitDraft()
+            await session.waitForLaunch()
+
+            #expect(await worker.commands == [.getState, .setModel(provider: "missing", modelId: "writer")])
+            #expect(session.state.workerPhase == .ready)
+            #expect(session.state.lastError?.contains("Your message wasn’t sent.") == true)
+            #expect(session.draftText == "Do not send on another model")
+            #expect(session.presentedModelLabel != "missing/writer")
+        } catch {
+            await session.shutdown()
+            throw error
+        }
+        await session.shutdown()
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [
@@ -927,6 +992,8 @@ private actor ConversationWorker: PiRPCWorkerClient {
     nonisolated let events: AsyncStream<PiRPCWorkerEvent>
     private let stream: AsyncStream<PiRPCWorkerEvent>.Continuation
     private let sessionFile: URL?
+    private let model: ModelOption?
+    private let rejectsModelChange: Bool
     private var holdGetEntries: Bool
     private let entries: [JSONValue]
     private let leafId: String
@@ -946,8 +1013,12 @@ private actor ConversationWorker: PiRPCWorkerClient {
                 "role": .string("user"), "content": .string("Initial turn")
             ])])
         ],
-        leafId: String = "saved"
+        leafId: String = "saved",
+        model: ModelOption? = nil,
+        rejectsModelChange: Bool = false
     ) {
+        self.model = model
+        self.rejectsModelChange = rejectsModelChange
         self.generation = WorkerGeneration(rawValue: generation)
         self.sessionFile = sessionFile
         self.holdGetEntries = holdGetEntries
@@ -969,7 +1040,15 @@ private actor ConversationWorker: PiRPCWorkerClient {
             if let sessionFile {
                 payload["sessionFile"] = .string(sessionFile.path)
             }
+            if let model {
+                payload["model"] = .object(["provider": .string(model.provider), "id": .string(model.modelID)])
+            }
             return PiRPCResponse(success: true, data: .object(payload))
+        case let .setModel(provider, modelId):
+            if rejectsModelChange { return PiRPCResponse(success: false, error: "Model not found") }
+            return PiRPCResponse(success: true, data: .object(["provider": .string(provider), "id": .string(modelId)]))
+        case .getAvailableThinkingLevels:
+            return PiRPCResponse(success: true, data: .object(["levels": .array([.string("off"), .string("high")])]))
         case .prompt:
             promptCount += 1
             return try await withCheckedThrowingContinuation { prompt = $0 }

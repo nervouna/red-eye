@@ -13,6 +13,10 @@ public final class SessionCoordinator {
     var draftPinned = false
     private(set) var attachments: [ComposerAttachment] = []
     private(set) var selectedModel: JSONValue?
+    private var offlineCatalog: (workspace: URL?, options: OfflineModelCatalog)?
+    private(set) var pendingModelSelection: ModelOption?
+    private(set) var pendingThinkingSelection: ThinkingLevel?
+    private var configuringLaunch = false
     private(set) var contextUsage = ContextUsageSnapshot.empty
     private(set) var contextRevision = 0
     private(set) var answeringModel: String?
@@ -108,7 +112,9 @@ public final class SessionCoordinator {
     }
 
     public var isRunActive: Bool { Self.isActive(controls.runPhase) || controls.stopRunState != .idle || awaitingRunStart }
-    public var canSubmit: Bool { controls.canSubmit && !awaitingRunStart && !replacingBinding && !closing && acceptsWork }
+    public var canSubmit: Bool {
+        controls.canSubmit && !configuringLaunch && !awaitingRunStart && !replacingBinding && !closing && acceptsWork
+    }
     public var needsExplicitResume: Bool { controls.needsExplicitResume }
 
     var ownsWorker: Bool { launch != nil || worker != nil || closingTask != nil }
@@ -117,12 +123,13 @@ public final class SessionCoordinator {
         live.sessionFile == nil && live.sessionId == nil && !ownsWorker && !draftPinned &&
             live.workingDirectory == nil &&
             live.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            attachments.isEmpty && live.authoritativeRows.isEmpty &&
+            attachments.isEmpty && pendingModelSelection == nil && pendingThinkingSelection == nil &&
+            live.authoritativeRows.isEmpty &&
             live.streamingOverlay.rows.isEmpty && live.lastError == nil
     }
 
     var canRefreshContext: Bool {
-        guard controls.workerPhase == .ready else { return false }
+        guard controls.workerPhase == .ready, !configuringLaunch else { return false }
         if case .compacting = controls.runPhase { return false }
         return true
     }
@@ -280,6 +287,8 @@ public final class SessionCoordinator {
         }
     }
     func replaceWithPrefill() { apply(.dismissPrefill(accept: true)) }
+
+    func resolveRecoveredQueue(restore: Bool) { apply(.resolveRecoveredQueue(restore: restore)) }
 
     public func dismissError() { apply(.dismissError) }
 
@@ -668,9 +677,12 @@ public final class SessionCoordinator {
                         throw BindingError.unexpectedSession
                     }
                 }
+                configuringLaunch = pendingModelSelection != nil || pendingThinkingSelection != nil
                 receiveHandshake(response, mode: mode, rpcState: rpcState, deferInitialReconciliation: initialAction != nil)
+                let choicesApplied = await applyLaunchSelections(sending: initialAction != nil)
+                guard !closing, !Task.isCancelled, self.worker?.generation == worker.generation else { return }
                 var dispatchedInitialAction = false
-                if let initialAction, draftAtLaunch == draftRevision, Self.canSubmit(live) {
+                if choicesApplied, let initialAction, draftAtLaunch == draftRevision, Self.canSubmit(live) {
                     let policy = attachments.contains(where: \.isImage) ? imagePolicy : .default
                     do {
                         try ComposerAttachmentValidator.validateForSubmission(attachments: attachments, policy: policy)
@@ -692,6 +704,41 @@ public final class SessionCoordinator {
                 guard live.generation == failedGeneration, !closing else { return }
                 apply(.workerFailed(generation: failedGeneration, error: Self.setupMessage(error)))
             }
+        }
+    }
+
+    private func applyLaunchSelections(sending: Bool) async -> Bool {
+        guard configuringLaunch else { return true }
+        defer {
+            pendingModelSelection = nil
+            pendingThinkingSelection = nil
+            configuringLaunch = false
+        }
+        let generation = live.generation
+        do {
+            var changedModel = false
+            if let model = pendingModelSelection, model.id != selectedModelLabel {
+                let command = PiRPCCommand.setModel(provider: model.provider, modelId: model.modelID)
+                let reply = try await request(command, timeout: nil, duringLaunch: true)
+                guard reply.data.flatMap({ ModelOption($0) })?.id == model.id else {
+                    throw PiRPCDecodeError.missingField("model")
+                }
+                changedModel = true
+            }
+            if let level = pendingThinkingSelection, changedModel || level != live.thinkingLevel {
+                let reply = try await request(.getAvailableThinkingLevels, duringLaunch: true)
+                guard try reply.decodeAvailableThinkingLevels().contains(level) else {
+                    throw SessionRPCActionError.rejected("This model doesn’t support the selected thinking level.")
+                }
+                _ = try await request(.setThinkingLevel(level), duringLaunch: true)
+            }
+            return true
+        } catch {
+            guard !closing, !Task.isCancelled, live.generation == generation, worker != nil else { return false }
+            let message = "The selected model or thinking level couldn’t be applied. Review your choices and try again."
+            live.lastError = sending ? "Your message wasn’t sent. \(message)" : message
+            publish()
+            return false
         }
     }
 
@@ -1297,6 +1344,56 @@ public final class SessionCoordinator {
 }
 
 extension SessionCoordinator {
+    var canChooseModelAndThinking: Bool {
+        guard !configuringLaunch, !closing, acceptsWork else { return false }
+        return controls.workerPhase == .ready || (!ownsWorker && controls.workerPhase != .starting)
+    }
+
+    var offlineOptions: OfflineModelCatalog {
+        guard let offlineCatalog, offlineCatalog.workspace == controls.workingDirectory else { return .init() }
+        return offlineCatalog.options
+    }
+
+    private var presentedModel: ModelOption? {
+        pendingModelSelection ?? selectedModel.flatMap { ModelOption($0) } ?? offlineOptions.defaultModel
+    }
+
+    var presentedModelID: String? { presentedModel?.id }
+    var presentedModelLabel: String { presentedModel?.label ?? selectedModelLabel ?? "Default Model" }
+
+    var presentedThinkingLevel: ThinkingLevel {
+        if let pendingThinkingSelection { return pendingThinkingSelection }
+        if controls.workerPhase == .ready, let level = controls.thinkingLevel { return level }
+        return offlineOptions.thinkingLevel(for: presentedModel)
+    }
+
+    func refreshOfflineOptions(environment: [String: String] = ProcessInfo.processInfo.environment) async {
+        let workspace = controls.workingDirectory
+        let catalog = await Task.detached(priority: .utility) {
+            OfflineModelCatalog.load(workspace: workspace, environment: environment)
+        }.value
+        guard !Task.isCancelled, controls.workingDirectory == workspace else { return }
+        offlineCatalog = (workspace, catalog)
+    }
+
+    func chooseModel(_ model: ModelOption) async throws {
+        guard canChooseModelAndThinking else { throw SessionRPCActionError.workerNotReady }
+        if controls.workerPhase == .ready {
+            _ = try await setModel(provider: model.provider, modelId: model.modelID)
+        } else {
+            pendingModelSelection = model
+        }
+    }
+
+    func chooseThinkingLevel(_ level: ThinkingLevel) async throws {
+        guard canChooseModelAndThinking else { throw SessionRPCActionError.workerNotReady }
+        if controls.workerPhase == .ready {
+            try await setThinkingLevel(level)
+        } else {
+            pendingThinkingSelection = level
+        }
+    }
+
     public func loadAvailableModels() async throws -> [JSONValue] {
         try await request(.getAvailableModels).decodeAvailableModels()
     }
@@ -1452,11 +1549,13 @@ extension SessionCoordinator {
         try await request(.exportHTML(outputPath: outputPath), timeout: nil).decodeExportHTML()
     }
 
-    private func request(_ command: PiRPCCommand, timeout: Duration? = .seconds(8)) async throws -> PiRPCResponse {
+    private func request(
+        _ command: PiRPCCommand, timeout: Duration? = .seconds(8), duringLaunch: Bool = false
+    ) async throws -> PiRPCResponse {
         guard let worker, live.workerPhase == .ready, !closing, acceptsWork else {
             throw SessionRPCActionError.workerNotReady
         }
-        guard !replacingBinding else { throw SessionRPCActionError.sessionBusy }
+        guard !replacingBinding, duringLaunch || !configuringLaunch else { throw SessionRPCActionError.sessionBusy }
         let response = try await perform(command, on: worker, timeout: timeout)
         apply(.commandResponse(generation: live.generation, command: command, commandId: Self.commandID(), response: response))
         return response
@@ -1491,7 +1590,7 @@ extension SessionCoordinator {
         guard let worker, live.workerPhase == .ready, !closing, acceptsWork else {
             throw SessionRPCActionError.workerNotReady
         }
-        guard !replacingBinding, !hasActiveWork, requests.isEmpty, actionRequests.isEmpty,
+        guard !configuringLaunch, !replacingBinding, !hasActiveWork, requests.isEmpty, actionRequests.isEmpty,
               live.pendingSubmissionCommandIds.isEmpty, live.blockingDialogs.isEmpty, !live.isReconcilingHistory,
               reportedPendingMessages == 0, live.queue.steering.isEmpty, live.queue.followUp.isEmpty else {
             throw SessionRPCActionError.sessionBusy

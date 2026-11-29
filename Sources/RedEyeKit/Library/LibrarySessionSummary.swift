@@ -1,6 +1,6 @@
 import Foundation
 
-struct LibrarySessionSummary: Equatable {
+struct LibrarySessionSummary: Equatable, Sendable {
     let handle: SessionHandle
     let id: String?
     let file: URL?

@@ -77,20 +77,27 @@ struct ComposerPopoversView: ViewModifier {
     enum Completion: Equatable {
         case path(text: String, cursor: Int, directory: URL, query: String)
         case slash(query: String)
+        case shell(text: String, cursor: Int)
 
         static func active(in text: String, cursorOffset: Int?, directory: URL?) -> Self? {
-            if text.hasPrefix("/"), !text.dropFirst().contains(where: \.isWhitespace) {
-                return .slash(query: text)
-            }
             let offset = min(max(cursorOffset ?? text.utf16.count, 0), text.utf16.count)
-            guard let directory, let index = Range(NSRange(location: offset, length: 0), in: text)?.lowerBound,
-                  let token = AtPathSearcher.extractToken(in: text, cursorIndex: index) else { return nil }
+            guard let index = Range(NSRange(location: offset, length: 0), in: text)?.lowerBound else { return nil }
+            if index == text.endIndex || text[index].isWhitespace {
+                let prefix = text[..<index]
+                if prefix.hasPrefix("/"), !prefix.contains(where: \.isWhitespace) {
+                    return .slash(query: String(prefix))
+                }
+                if prefix == "!" || prefix == "!!" {
+                    return .shell(text: text, cursor: offset)
+                }
+            }
+            guard let directory, let token = AtPathSearcher.extractToken(in: text, cursorIndex: index) else { return nil }
             return .path(text: text, cursor: offset, directory: directory, query: token.query)
         }
 
         func hasSameKind(as other: Self?) -> Bool {
             switch (self, other) {
-            case (.slash, .slash), (.path, .path): true
+            case (.slash, .slash), (.path, .path), (.shell, .shell): true
             default: false
             }
         }
@@ -137,9 +144,21 @@ struct ComposerPopoversView: ViewModifier {
         switch completion {
         case let .slash(query):
             SlashPalettePanel(session: session, query: query, palette: $palette, controller: controller) { entry in
+                guard completion == .slash(query: query) else { return }
                 ignoredCompletion = completion
                 controller.reset()
-                window.selectSlashEntry(entry)
+                let tail = session.draftText.dropFirst(query.count)
+                let suffix = tail.isEmpty ? nil : String(tail.dropFirst())
+                window.selectSlashEntry(entry, preservingSuffix: suffix)
+            }
+        case let .shell(text, cursor):
+            ShellStarterPanel(controller: controller) { prefix in
+                guard completion == .shell(text: text, cursor: cursor) else { return }
+                ignoredCompletion = completion
+                controller.reset()
+                let tail = text.dropFirst(cursor)
+                let rest = tail.isEmpty ? " " : String(tail)
+                replaceDraft(prefix + rest, prefix.utf16.count + 1)
             }
         case let .path(text, cursor, directory, query):
             AtPathPanel(directory: directory, query: query, controller: controller) { match, attach in
@@ -330,111 +349,144 @@ private struct SlashPalettePanel: View {
     }
 }
 
+private struct ShellStarterPanel: View {
+    let controller: CompletionController
+    let select: (String) -> Void
+    private let prefixes = ["!", "!!"]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Run Shell").font(.headline)
+            ForEach(prefixes.indices, id: \.self) { index in
+                let selected = controller.highlightedIndex == index
+                Button {
+                    select(prefixes[index])
+                } label: {
+                    HStack {
+                        Text(prefixes[index]).font(.callout.monospaced())
+                        Text(index == 0 ? "Include output in the conversation" : "Keep output out of model context")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(6)
+                    .modifier(ComposerOptionHighlight(selected: selected))
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(12)
+        .frame(width: 320)
+        .onAppear { controller.updateItems(count: prefixes.count) }
+        .onChange(of: controller.acceptRequestID) {
+            guard let index = controller.highlightedIndex, prefixes.indices.contains(index) else { return }
+            select(prefixes[index])
+        }
+    }
+}
+
 struct ComposerPickerPanel: View {
     let picker: ComposerPicker
     let session: SessionCoordinator
     @Environment(\.dismiss) private var dismiss
-    @State private var models: [ModelOption] = []
-    @State private var levels: [ThinkingLevel] = []
-    @State private var status: String? = "Loading…"
+    @State private var liveModels: [ModelOption] = []
+    @State private var liveLevels: [ThinkingLevel] = []
+    @State private var status: String?
     @State private var busy = false
-    @FocusState private var focusedOption: String?
+
+    private var isLive: Bool { session.controls.workerPhase == .ready }
+    private var models: [ModelOption] {
+        let source = isLive ? liveModels : session.offlineOptions.models
+        var seen: Set<String> = []
+        return source.filter { seen.insert($0.id).inserted }.sorted {
+            if $0.provider != $1.provider { return $0.provider < $1.provider }
+            let order = $0.label.localizedStandardCompare($1.label)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+
+    private var levels: [ThinkingLevel] { isLive ? liveLevels : ThinkingLevel.allCases }
 
     var body: some View {
+        let choices = options
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    switch picker {
-                    case .model:
-                        ForEach(models) { model in
-                            option(model.label, id: model.id, selected: session.selectedModelLabel == model.id) {
-                                _ = try await session.setModel(provider: model.provider, modelId: model.modelID)
-                            }
-                        }
-                    case .thinking:
-                        ForEach(levels, id: \.self) { level in
-                            option(level.rawValue, id: level.rawValue, selected: session.controls.thinkingLevel == level) {
-                                try await session.setThinkingLevel(level)
-                            }
-                        }
-                    }
-                }
-                .disabled(busy)
+            Text(picker == .model ? "Model" : "Thinking Level").font(.headline)
+            if let status, !choices.isEmpty {
+                Text(status).font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxHeight: 260)
+            PickerOptionList(
+                options: choices,
+                selectedID: picker == .model ? session.presentedModelID : session.presentedThinkingLevel.rawValue,
+                searchPrompt: picker == .model ? "Search models" : "Search levels",
+                emptyMessage: status ?? (isLive ? "No choices available" : "No models configured for offline selection"),
+                focusRequest: 0
+            ) { id in
+                select(id)
+            } cancel: {
+                dismiss()
+            }
+            .disabled(busy)
         }
         .padding(12)
-        .frame(width: 320)
+        .frame(width: 330)
         .task(id: session.controls.workerPhase) { await load() }
     }
 
-    private var title: String {
+    private var options: [PickerOption] {
         switch picker {
-        case .model: "Model"
-        case .thinking: "Thinking Level"
+        case .model:
+            return models.map { model in
+                let title = model.name ?? model.modelID
+                let subtitle = model.name == nil ? nil : model.modelID
+                return PickerOption(id: model.id, title: title, group: model.provider, subtitle: subtitle)
+            }
+        case .thinking:
+            return levels.map { PickerOption(id: $0.rawValue, title: $0.rawValue.capitalized) }
         }
     }
 
     private func load() async {
-        guard session.controls.workerPhase == .ready else {
-            status = "Pi default. Send or resume to load choices."
+        status = nil
+        guard isLive else {
+            liveModels = []
+            liveLevels = []
+            await session.refreshOfflineOptions()
             return
         }
+        status = "Loading choices…"
         do {
             switch picker {
-            case .model: models = try await session.loadAvailableModels().compactMap(ModelOption.init)
-            case .thinking: levels = try await session.loadAvailableThinkingLevels()
+            case .model:
+                let result = try await session.loadAvailableModels()
+                guard !Task.isCancelled else { return }
+                liveModels = result.compactMap { ModelOption($0) }
+            case .thinking:
+                let result = try await session.loadAvailableThinkingLevels()
+                guard !Task.isCancelled else { return }
+                liveLevels = result
             }
-            status = models.isEmpty && levels.isEmpty ? "No choices available" : nil
+            status = nil
         } catch {
             if !Task.isCancelled { status = error.localizedDescription }
         }
     }
 
-    private func option(_ title: String, id: String, selected: Bool, action: @escaping () async throws -> Void) -> some View {
-        Button {
-            busy = true
-            Task {
-                defer { busy = false }
-                do {
-                    try await action()
-                    dismiss()
-                } catch { status = error.localizedDescription }
+    private func select(_ id: String) {
+        guard !busy else { return }
+        let model = picker == .model ? models.first(where: { $0.id == id }) : nil
+        let level = picker == .thinking ? ThinkingLevel(rawValue: id) : nil
+        guard model != nil || level != nil else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                if let model { try await session.chooseModel(model) }
+                if let level { try await session.chooseThinkingLevel(level) }
+                dismiss()
+            } catch {
+                status = error.localizedDescription
             }
-        } label: {
-            HStack {
-                Text(title).lineLimit(2)
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(RedEyeBrand.accent)
-                        .accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .modifier(ComposerOptionHighlight(selected: selected || focusedOption == id))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .focused($focusedOption, equals: id)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-struct ModelOption: Identifiable {
-    let provider: String
-    let modelID: String
-    let label: String
-    var id: String { "\(provider)/\(modelID)" }
-
-    init?(_ model: JSONValue) {
-        guard let provider = model["provider"]?.stringValue, let modelID = model["id"]?.stringValue else { return nil }
-        self.provider = provider
-        self.modelID = modelID
-        label = model["name"]?.stringValue.map { "\($0) (\(provider))" } ?? "\(provider)/\(modelID)"
     }
 }
 

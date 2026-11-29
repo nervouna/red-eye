@@ -1,5 +1,23 @@
 import SwiftUI
 
+struct ExtensionSelectOptions {
+    private let values: [String]
+    var showsSearch: Bool { values.count > 6 }
+
+    var rows: [PickerOption] {
+        values.indices.map { PickerOption(id: String($0), title: values[$0]) }
+    }
+
+    init(_ values: [String]) {
+        self.values = values
+    }
+
+    func value(for id: String) -> String? {
+        guard let index = Int(id), values.indices.contains(index) else { return nil }
+        return values[index]
+    }
+}
+
 struct ExtensionDialogCardView: View {
     let dialog: PendingExtensionDialog
     let remaining: Int
@@ -7,8 +25,11 @@ struct ExtensionDialogCardView: View {
     let answer: (ExtensionUIResponse) -> Void
     let cancel: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @State private var text: String
+    @State private var selectFocusRequest: Int?
     @FocusState private var focused: Bool
+    @FocusState private var textFocused: Bool
 
     init(
         dialog: PendingExtensionDialog,
@@ -32,9 +53,14 @@ struct ExtensionDialogCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Label("Extension Needs Input", systemImage: "questionmark.bubble.fill")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
+                Label {
+                    Text("Input Needed")
+                } icon: {
+                    Image(systemName: "questionmark.bubble.fill")
+                        .foregroundStyle(RedEyeBrand.needsInput)
+                }
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if remaining > 0 {
                     Text("\(remaining) more")
@@ -42,7 +68,7 @@ struct ExtensionDialogCardView: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
+                        .background(RedEyeBrand.needsInput.opacity(0.12), in: Capsule())
                 }
             }
 
@@ -50,26 +76,26 @@ struct ExtensionDialogCardView: View {
 
             bottomActionRow
         }
-        .padding(.vertical, 12)
-        .padding(.trailing, 12)
-        .padding(.leading, 15)
-        .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Color.accentColor)
-                .frame(width: 3)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
+        .padding(12)
+        .background(RedEyeBrand.elevatedSurface, in: .rect(cornerRadius: 10))
+        .overlay {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
-        )
+                .strokeBorder(RedEyeBrand.hairline, lineWidth: 1 / displayScale)
+                .allowsHitTesting(false)
+        }
+        .tint(RedEyeBrand.needsInput)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: dialog.id)
         .focusable()
         .focused($focused)
         .focusSection()
-        .onChange(of: focusRequest) { focused = true }
-        .onExitCommand(perform: cancel)
+        .onChange(of: focusRequest) {
+            switch dialog.request {
+            case .select: selectFocusRequest = focusRequest
+            case .input, .editor: textFocused = true
+            default: focused = true
+            }
+        }
+        .onExitCommand { cancel() }
     }
 
     @ViewBuilder
@@ -78,16 +104,20 @@ struct ExtensionDialogCardView: View {
         case let .select(id, title, options, _):
             Text(verbatim: title)
                 .font(.callout)
-            Menu("Choose an Option") {
-                ForEach(options.indices, id: \.self) { index in
-                    Button {
-                        answer(.value(id: id, value: options[index]))
-                    } label: {
-                        Text(verbatim: options[index])
-                    }
-                }
+            let choices = ExtensionSelectOptions(options)
+            PickerOptionList(
+                options: choices.rows,
+                searchPrompt: choices.showsSearch ? "Search options" : nil,
+                emptyMessage: "No options were provided",
+                tint: RedEyeBrand.needsInput,
+                maxHeight: 200,
+                focusRequest: selectFocusRequest
+            ) { selection in
+                guard let value = choices.value(for: selection) else { return }
+                answer(.value(id: id, value: value))
+            } cancel: {
+                cancel()
             }
-            .disabled(options.isEmpty)
         case let .confirm(_, title, message, _):
             Text(verbatim: title)
                 .font(.callout.weight(.medium))
@@ -103,11 +133,13 @@ struct ExtensionDialogCardView: View {
                 Text(verbatim: title)
             }
             .textFieldStyle(.roundedBorder)
+            .focused($textFocused)
             .onSubmit { answer(.value(id: id, value: text)) }
         case let .editor(_, title, _):
             Text(verbatim: title)
                 .font(.callout)
             TextEditor(text: $text)
+                .focused($textFocused)
                 .font(.callout)
                 .frame(height: 90)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
