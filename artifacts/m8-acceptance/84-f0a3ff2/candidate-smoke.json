@@ -1,0 +1,21 @@
+{
+  "mode": "smoke",
+  "app_path": "/tmp/red-eye-84-review-Oe7mKR/paired/candidate/Red Eye.app",
+  "bundle_bytes": 6718253,
+  "bundle_mib": 6.41,
+  "launch_runs": 3,
+  "launch_samples_ms": [
+    297.2,
+    298.78,
+    300.34
+  ],
+  "launch_p50_ms": 298.78,
+  "launch_p95_ms": 300.18,
+  "idle_duration_seconds": 3,
+  "idle_samples": 7,
+  "idle_phys_footprint_bytes": 38355952,
+  "idle_phys_footprint_mib": 36.58,
+  "idle_avg_cpu_percent": 0.0261,
+  "child_count": 0,
+  "budgets_passed": false
+}

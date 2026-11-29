@@ -1,0 +1,42 @@
+[
+  {
+    "stage": "01-empty-before-opening-menus",
+    "matching_canonical_sha256": "68048a15d677aeac332e21ddf2c92bc58cc7fbc1847c34f7a82f6fb01545c38f",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    },
+    "shortcut_metadata_exposed": false
+  },
+  {
+    "stage": "02-passive-preview",
+    "matching_canonical_sha256": "68048a15d677aeac332e21ddf2c92bc58cc7fbc1847c34f7a82f6fb01545c38f",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    },
+    "shortcut_metadata_exposed": false
+  },
+  {
+    "stage": "04-second-window",
+    "matching_canonical_sha256": "68048a15d677aeac332e21ddf2c92bc58cc7fbc1847c34f7a82f6fb01545c38f",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    },
+    "shortcut_metadata_exposed": false
+  },
+  {
+    "stage": "05-settings",
+    "matching_canonical_sha256": "68048a15d677aeac332e21ddf2c92bc58cc7fbc1847c34f7a82f6fb01545c38f",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    },
+    "shortcut_metadata_exposed": false
+  }
+]

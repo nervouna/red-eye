@@ -1,0 +1,21 @@
+# Command-menu performance candidate: first review
+
+Base: `d8ec94c99e3cfa4f6906235cb6ed54f0ac287b77`, using the retained, source-identical #82 Release executable (SHA-256 `7e672916f6dd4334472bd538cea4ec9487740193cd63e1a3bdae7eba20d20baa`). Candidate: #84 at `f0a3ff2565de475b971ffe6f999a9795a05faacc` (SHA-256 `ed8e8e27ada7381bee4f80b0f09f686c699036af48eec22afecd510249f00db1`). Both signed arm64 bundles were verified and copied side-by-side to the same volume. Apple M1 Pro, macOS 27.0.1, Xcode 27.1 / Swift 6.4. One default 1280 × 800 window on a 2× display, library shown, Inspector collapsed. Preflight verified a visible focused native editor, real text-value readback and the existing readiness file in each binary.
+
+Run `./scripts/measure-baseline.sh --mode full --app "<absolute bundle path>" --json-out report.json` on each binary in the fixed order below, after one separate smoke run on each. Fresh empty HOME, CF preferences, Pi and session directories per invocation. No other benchmark, build, debugger or GUI audit during the timed runs. Each full report contains 30 warm fresh-process launches and the 60-second mean physical footprint; the table does not pool percentiles.
+
+| Run | p50 launch | p95 launch | Mean physical footprint | Mean CPU | Children |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [A1: base](A1.json) | 301.88 ms | 313.61 ms | 47.27 MiB | 0.0669% | 0 |
+| [B1: candidate](B1.json) | 304.54 ms | 311.20 ms | 47.95 MiB | 0.0579% | 0 |
+| [B2: candidate](B2.json) | 303.24 ms | 307.79 ms | 48.30 MiB | 0.0668% | 0 |
+| [A2: base](A2.json) | 299.50 ms | 310.38 ms | 47.36 MiB | 0.0509% | 0 |
+
+`jq -e '.budgets_passed'` exited 1 for every run. The two candidate p95s were 2.4–2.6 ms lower, but the medians were higher and footprint increased by 0.68 and 0.94 MiB in the respective pairs. The candidate still eagerly materializes the command graph. Do not merge it as a performance improvement on this evidence. This is not a cold boot or a Gatekeeper test.
+
+## Behavior and control
+
+- [Native menu comparison](menu-parity.json): in Light, on the actual signed app, the ordered accessibility paths, roles and reported states for all three changed menus matched before opening a menu, after a passive synthetic history preview, with a second window, and with Settings open. The counts include menu parents and accessible separators. The unchanged File menu opened the second window. The moved Conversation and Pi commands routed to Models & Behavior and Advanced Settings. No external Terminal/Finder action or prompt was sent.
+- Both background apps exposed the window-scoped Pin/Inspector actions as disabled; those live actions were not exercised. The accessibility inventory did not expose shortcut key equivalents, and no physical key delivery is claimed. A separate offscreen AppKit test on the candidate invoked the pin action after changing the library target, and verified Settings routing without a conversation. Real preferences were unchanged, with zero app or Pi RPC processes after exit.
+- [Eager native-menu topology control](native-shell.json): a temporary copy of the **base** omitted the three app-specific SwiftUI command registrations, then inserted ordinary **static, nonfunctional** AppKit menu items with the same names, order, separators and submenu nesting. The items were installed synchronously in the app delegate's `applicationDidFinishLaunching`, anchored by the public windows-menu object without replacing the system main menu. The same three complete menus were observed immediately, after preview, in a second window and in Settings. The control did **not** implement production validation, routing or actions. It measured **288.37 ms p95, 43.39 MiB** (30 launches / 60 seconds, zero children). This is evidence to investigate a narrow native installation and validation boundary, **not** acceptance of a product implementation. It did not meet 40 MiB or disable restoration.
+- Separate positive-height 24-second [candidate](candidate-trace.json) and [native control](native-shell-trace.json) traces were not substituted for full runs. Both retained the normal late physical-footprint step and a 15.6 MiB dirty empty large allocation at +24 seconds.
