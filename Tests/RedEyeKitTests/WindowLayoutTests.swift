@@ -4,6 +4,78 @@ import Testing
 
 @Suite("WindowLayout Tests")
 struct WindowLayoutTests {
+    @Test("Default startup layout is two-column with Inspector collapsed")
+    @MainActor
+    func defaultTwoColumnStartupLayout() {
+        let layout = WindowLayoutPolicy.resolve(
+            windowWidth: 1280,
+            preferences: AppPreferences(),
+            lastExplicitlyShownPanel: nil
+        )
+        #expect(layout.conversations == .inline)
+        #expect(layout.sessionInfo == .collapsed)
+
+        let state = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: SessionRegistry())
+        #expect(state.effectiveLayout.conversations == .inline)
+        #expect(state.effectiveLayout.sessionInfo == .collapsed)
+        #expect(state.presentedInspector == nil)
+    }
+
+    @Test("Header metrics preserve zero top offset and stable height while reserving leading clearance when sidebar collapses")
+    func zeroJumpHeaderClearanceComputationWhenSidebarCollapses() {
+        let inline = WindowLayoutPolicy.headerMetrics(conversations: .inline, hasNeedsInputBadge: false)
+        let collapsed = WindowLayoutPolicy.headerMetrics(conversations: .collapsed, hasNeedsInputBadge: false)
+        let collapsedWithBadge = WindowLayoutPolicy.headerMetrics(conversations: .collapsed, hasNeedsInputBadge: true)
+        let overlay = WindowLayoutPolicy.headerMetrics(conversations: .overlay, hasNeedsInputBadge: false)
+
+        #expect(inline.topOffset == 0)
+        #expect(collapsed.topOffset == 0)
+        #expect(collapsedWithBadge.topOffset == 0)
+        #expect(overlay.topOffset == 0)
+
+        #expect(inline.height == collapsed.height)
+        #expect(inline.height == collapsedWithBadge.height)
+        #expect(inline.height == overlay.height)
+        #expect(inline.height == WindowLayoutPolicy.headerHeight)
+
+        #expect(inline.leadingClearance == 0)
+        #expect(collapsed.leadingClearance > WindowLayoutPolicy.trafficLightClearance)
+        #expect(overlay.leadingClearance == collapsed.leadingClearance)
+        #expect(
+            collapsedWithBadge.leadingClearance
+                == collapsed.leadingClearance + WindowLayoutPolicy.chromeControlSpacing + WindowLayoutPolicy.chromeControlWidth
+        )
+    }
+
+    @Test("Persisted showSessionInfo true restores Inspector inline on window creation")
+    @MainActor
+    func restoresPersistedInspectorVisibilityWhenTrue() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RedEyeRestoreTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = PreferencesStore(fileURL: tempDir.appendingPathComponent("preferences.json"))
+
+        let firstWindow = WindowState(
+            preferencesStore: store,
+            windowWidth: 1280,
+            sessionRegistry: SessionRegistry()
+        )
+        #expect(firstWindow.effectiveLayout.sessionInfo == .collapsed)
+
+        firstWindow.toggleSessionInfo()
+        #expect(firstWindow.preferences.showSessionInfo == true)
+        #expect(firstWindow.effectiveLayout.sessionInfo == .inline)
+
+        let restoredWindow = WindowState(
+            preferencesStore: store,
+            windowWidth: 1280,
+            sessionRegistry: SessionRegistry()
+        )
+        #expect(restoredWindow.preferences.showSessionInfo == true)
+        #expect(restoredWindow.effectiveLayout.conversations == .inline)
+        #expect(restoredWindow.effectiveLayout.sessionInfo == .inline)
+    }
+
     @Test("1280pt window shows both preferred panels inline")
     func wideWindowShowsBothInline() {
         let prefs = AppPreferences(

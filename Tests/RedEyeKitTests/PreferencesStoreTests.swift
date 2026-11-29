@@ -9,7 +9,7 @@ struct PreferencesStoreTests {
         let prefs = AppPreferences()
         #expect(prefs.showConversations == true)
         #expect(prefs.conversationsWidth == 250)
-        #expect(prefs.showSessionInfo == true)
+        #expect(prefs.showSessionInfo == false)
         #expect(prefs.sessionInfoWidth == 290)
         #expect(prefs.groupingMode == .day)
         #expect(prefs.pinnedReferences.isEmpty)
@@ -118,5 +118,28 @@ struct PreferencesStoreTests {
         #expect(loaded.conversationsWidth == 200)
         #expect(loaded.sessionInfoWidth == 400)
         #expect(loaded.groupingMode == .status)
+    }
+
+    @Test("PreferencesStore defaults omitted showSessionInfo to false and restores persisted true")
+    func omittedShowSessionInfoDefaultsToFalseAndRestoresTrue() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RedEyeTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let fileURL = tempDir.appendingPathComponent("preferences.json", isDirectory: false)
+        let legacyJSON = """
+        {
+          "showConversations": true,
+          "conversationsWidth": 250
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: fileURL)
+
+        let store = PreferencesStore(fileURL: fileURL)
+        #expect(store.load().showSessionInfo == false)
+
+        try store.save(AppPreferences(showConversations: true, showSessionInfo: true))
+        #expect(store.load().showSessionInfo == true)
     }
 }

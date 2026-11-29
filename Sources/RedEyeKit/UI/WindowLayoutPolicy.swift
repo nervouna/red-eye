@@ -30,8 +30,45 @@ public struct WindowLayoutResult: Sendable, Equatable {
     }
 }
 
+public struct HeaderChromeMetrics: Sendable, Equatable {
+    public let height: Double
+    public let topOffset: Double
+    public let leadingClearance: Double
+
+    public init(height: Double, topOffset: Double, leadingClearance: Double) {
+        self.height = height
+        self.topOffset = topOffset
+        self.leadingClearance = leadingClearance
+    }
+}
+
 public enum WindowLayoutPolicy {
     public static let minimumCenterWidth: Double = 480
+    public static let headerHeight: Double = 40
+    public static let trafficLightClearance: Double = 76
+    public static let chromeControlWidth: Double = 26
+    public static let chromeControlSpacing: Double = 4
+
+    public static func headerMetrics(
+        conversations: PanelDisplayMode,
+        hasNeedsInputBadge: Bool = false
+    ) -> HeaderChromeMetrics {
+        let leadingClearance: Double
+        if conversations == .inline {
+            leadingClearance = 0
+        } else {
+            let baseControls = 2 * chromeControlWidth + chromeControlSpacing
+            let attentionControl = (conversations == .collapsed && hasNeedsInputBadge)
+                ? (chromeControlSpacing + chromeControlWidth)
+                : 0
+            leadingClearance = trafficLightClearance + baseControls + attentionControl
+        }
+        return HeaderChromeMetrics(
+            height: headerHeight,
+            topOffset: 0,
+            leadingClearance: leadingClearance
+        )
+    }
 
     public static func resolve(
         windowWidth: Double,
