@@ -39,6 +39,32 @@ public enum LocalSessionHistoryReader {
         chunkSize: Int = LocalSessionHistoryReader.defaultChunkSize
     ) async throws -> LocalSessionHistoryResult {
         try Task.checkCancellation()
+        let task = Task.detached(priority: .userInitiated) {
+            try readSynchronously(
+                from: fileURL,
+                preferredLeafId: preferredLeafId,
+                maxLineBytes: maxLineBytes,
+                maxTotalBytes: maxTotalBytes,
+                maxEntries: maxEntries,
+                chunkSize: chunkSize
+            )
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    nonisolated private static func readSynchronously(
+        from fileURL: URL,
+        preferredLeafId: String?,
+        maxLineBytes: Int,
+        maxTotalBytes: Int,
+        maxEntries: Int,
+        chunkSize: Int
+    ) throws -> LocalSessionHistoryResult {
+        try Task.checkCancellation()
 
         let normalizedMaxTotalBytes = max(1, maxTotalBytes)
         let normalizedMaxEntries = max(1, maxEntries)

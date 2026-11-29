@@ -3,6 +3,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TranscriptTimelineView: View {
+    enum DisplayMode: Equatable {
+        case loading
+        case empty
+        case timeline
+    }
+
+    private static let bottomAnchorID = "transcript-bottom-anchor"
+
     let session: SessionCoordinator
     let query: String
     let restoredOffset: CGFloat?
@@ -19,107 +27,134 @@ struct TranscriptTimelineView: View {
     @State private var followsTail = true
     @State private var userScrolling = false
 
+    static func displayMode(for state: SessionTranscript, isReconcilingHistory: Bool) -> DisplayMode {
+        if state.rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
+            return isReconcilingHistory ? .loading : .empty
+        }
+        return .timeline
+    }
+
     var body: some View {
         let state = session.transcript
         let rows = state.rows
-        if rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
+        switch Self.displayMode(for: state, isReconcilingHistory: session.controls.isReconcilingHistory) {
+        case .loading:
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("Loading conversation")
+        case .empty:
             EmptyConversationView(
                 directory: session.librarySummary.directory ?? session.controls.workingDirectory,
                 chooseWorkspace: chooseWorkspace
             )
-        } else {
+        case .timeline:
             timeline(state, rows: rows)
         }
     }
 
     private func timeline(_ state: SessionTranscript, rows: [TimelineRow]) -> some View {
         let projection = ToolProjection(rows: rows, tools: state.tools)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                if state.historyTruncated {
-                    TimelineBanner(title: "Older History Unavailable", text: "This history exceeds the RPC record limit. Open the session in Pi to see the complete history.")
-                }
-                ForEach(rows) { row in
-                    let tools = projection.cards(for: row)
-                    if !projection.isJoinedResult(row), matches(row, tools: tools) {
-                        TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
-                            .equatable()
-                            .id(row.id)
-                            .background(selection == row.id ? RedEyeBrand.accent.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
-                            .simultaneousGesture(TapGesture().onEnded { selection = row.id })
-                            .contextMenu {
-                                Button("Copy Message") { copyToPasteboard(row.copyableText) }
-                                Button("Inspect Output…") {
-                                    selection = row.id
-                                    inspect()
-                                }
-                            }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    if state.historyTruncated {
+                        TimelineBanner(title: "Older History Unavailable", text: "This history exceeds the RPC record limit. Open the session in Pi to see the complete history.")
                     }
-                }
-                ForEach(projection.standalone) { tool in
-                    ToolDisclosureView(card: tool, expansion: toolExpansion)
-                        .equatable()
-                }
-                if state.directShellCommandId != nil {
-                    TimelineBanner(title: "Running Shell Command", text: state.directShellOutput)
-                }
-            }
-            .scrollTargetLayout()
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
-            .padding(16)
-        }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .scrollPosition($position)
-        .onChange(of: navigation) {
-            guard let navigation else { return }
-            navigate(navigation.destination, rows: rows, projection: projection)
-        }
-        .onChange(of: rows.isEmpty, initial: true) {
-            guard !didRestoreOffset, !rows.isEmpty, let restoredOffset else { return }
-            didRestoreOffset = true
-            followsTail = false
-            position.scrollTo(y: restoredOffset)
-        }
-        .onScrollPhaseChange { _, phase, context in
-            if phase == .idle, userScrolling {
-                followsTail = Self.isNearBottom(context.geometry)
-                userScrolling = false
-                if query.isEmpty { saveOffset(followsTail ? nil : context.geometry.visibleRect.minY) }
-            } else if phase == .interacting || phase == .decelerating {
-                userScrolling = true
-            }
-        }
-        .onScrollGeometryChange(for: ScrollExtent.self) { geometry in
-            ScrollExtent(height: geometry.contentSize.height, bottom: geometry.visibleRect.maxY)
-        } action: { old, new in
-            if old.height != new.height {
-                if followsTail, !userScrolling { position.scrollTo(edge: .bottom) }
-            } else if old.bottom != new.bottom, position.isPositionedByUser {
-                followsTail = new.height - new.bottom <= 36
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if !followsTail {
-                Button {
-                    jumpToLatest()
-                } label: {
-                    Label("Jump to Latest", systemImage: "arrow.down")
-                        .font(.callout.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .overlay {
-                            Capsule().strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+                    ForEach(rows) { row in
+                        let tools = projection.cards(for: row)
+                        if !projection.isJoinedResult(row), matches(row, tools: tools) {
+                            TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
+                                .equatable()
+                                .id(row.id)
+                                .background(selection == row.id ? RedEyeBrand.accent.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                                .simultaneousGesture(TapGesture().onEnded { selection = row.id })
+                                .contextMenu {
+                                    Button("Copy Message") { copyToPasteboard(row.copyableText) }
+                                    Button("Inspect Output…") {
+                                        selection = row.id
+                                        inspect()
+                                    }
+                                }
                         }
-                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    }
+                    ForEach(projection.standalone) { tool in
+                        ToolDisclosureView(card: tool, expansion: toolExpansion)
+                            .equatable()
+                    }
+                    if state.directShellCommandId != nil {
+                        TimelineBanner(title: "Running Shell Command", text: state.directShellOutput)
+                    }
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.bottomAnchorID)
                 }
-                .buttonStyle(.plain)
-                .padding(.bottom, 12)
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+                .scrollTargetLayout()
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+                .padding(16)
             }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollPosition($position)
+            .onChange(of: navigation) {
+                guard let navigation else { return }
+                navigate(navigation.destination, rows: rows, projection: projection)
+            }
+            .onChange(of: rows.isEmpty, initial: true) {
+                if !didRestoreOffset, !rows.isEmpty, let restoredOffset {
+                    didRestoreOffset = true
+                    followsTail = false
+                    position.scrollTo(y: restoredOffset)
+                    return
+                }
+                if !rows.isEmpty, followsTail, restoredOffset == nil {
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
+            }
+            .onChange(of: rows.last?.id) {
+                guard !rows.isEmpty, followsTail, !userScrolling else { return }
+                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
+            .onScrollPhaseChange { _, phase, context in
+                if phase == .idle, userScrolling {
+                    followsTail = Self.isNearBottom(context.geometry)
+                    userScrolling = false
+                    if query.isEmpty { saveOffset(followsTail ? nil : context.geometry.visibleRect.minY) }
+                } else if phase == .interacting || phase == .decelerating {
+                    userScrolling = true
+                }
+            }
+            .onScrollGeometryChange(for: ScrollExtent.self) { geometry in
+                ScrollExtent(height: geometry.contentSize.height, bottom: geometry.visibleRect.maxY)
+            } action: { old, new in
+                if old.height != new.height {
+                    if followsTail, !userScrolling { position.scrollTo(edge: .bottom) }
+                } else if old.bottom != new.bottom, position.isPositionedByUser {
+                    followsTail = new.height - new.bottom <= 36
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !followsTail {
+                    Button {
+                        jumpToLatest()
+                    } label: {
+                        Label("Jump to Latest", systemImage: "arrow.down")
+                            .font(.callout.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .overlay {
+                                Capsule().strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+                            }
+                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 12)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: followsTail)
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: followsTail)
     }
 
     private func jumpToLatest() {

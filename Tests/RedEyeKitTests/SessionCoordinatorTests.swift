@@ -568,6 +568,101 @@ struct SessionCoordinatorTests {
         await session.shutdown()
     }
 
+    @Test func recordTooLargeDefersHistoryTruncatedWhileLocalFallbackIsInFlightAndSetsItImmediatelyForEphemeral() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "deferred-oversize.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-deferred", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": "Prompt"]],
+            ["type": "message", "id": "e2", "parentId": "e1", "message": ["role": "assistant", "content": [["type": "text", "text": "Reply"]]]]
+        ]
+        var body = Data()
+        for record in records {
+            body.append(try JSONSerialization.data(withJSONObject: record))
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        actor ReadGate {
+            private var started = false
+            private var onStart: CheckedContinuation<Void, Never>?
+            private var onRelease: CheckedContinuation<Void, Never>?
+
+            func pause() async {
+                started = true
+                onStart?.resume()
+                onStart = nil
+                await withCheckedContinuation { onRelease = $0 }
+            }
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { onStart = $0 }
+            }
+
+            func release() {
+                onRelease?.resume()
+                onRelease = nil
+            }
+        }
+
+        let gate = ReadGate()
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let savedWorker = ConversationWorker(generation: 1, sessionFile: canonicalFile, holdGetEntries: true)
+        let savedSession = SessionCoordinator { _, _ in savedWorker }
+        savedSession.localHistoryReader = { url in
+            await gate.pause()
+            return try await LocalSessionHistoryReader.read(from: url)
+        }
+
+        savedSession.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        try await eventually {
+            await savedWorker.getEntriesCount == 1 && savedSession.state.pendingReconciliationCommandId != nil
+        }
+
+        await savedWorker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        await gate.waitUntilStarted()
+
+        #expect(savedSession.state.isReconcilingHistory == true)
+        #expect(savedSession.state.historyTruncated == false)
+        #expect(savedSession.state.historyOversizeBlocked == true)
+        #expect(savedSession.state.pendingReconciliationCommandId == nil)
+
+        await gate.release()
+        try await eventually {
+            savedSession.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")]
+                && !savedSession.state.isReconcilingHistory
+        }
+        #expect(savedSession.state.historyTruncated == false)
+
+        await savedSession.shutdown()
+
+        let ephemeralWorker = ConversationWorker(generation: 2, sessionFile: nil, holdGetEntries: true)
+        let ephemeralSession = SessionCoordinator { _, _ in ephemeralWorker }
+        ephemeralSession.chooseWorkspace(workspace)
+        ephemeralSession.draftText = "Hello"
+        ephemeralSession.submitDraft()
+        try await eventually { await ephemeralWorker.promptCount == 1 }
+        await ephemeralWorker.acceptPrompt()
+        await ephemeralWorker.emit(.agentSettled(aborted: false))
+        try await eventually {
+            await ephemeralWorker.getEntriesCount == 1 && ephemeralSession.state.pendingReconciliationCommandId != nil
+        }
+
+        await ephemeralWorker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        try await eventually {
+            ephemeralSession.state.historyTruncated && !ephemeralSession.state.isReconcilingHistory
+        }
+        #expect(ephemeralSession.state.historyOversizeBlocked == true)
+
+        await ephemeralSession.shutdown()
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [
@@ -612,7 +707,7 @@ private actor ConversationWorker: PiRPCWorkerClient {
     nonisolated let generation: WorkerGeneration
     nonisolated let events: AsyncStream<PiRPCWorkerEvent>
     private let stream: AsyncStream<PiRPCWorkerEvent>.Continuation
-    private let sessionFile: URL
+    private let sessionFile: URL?
     private var holdGetEntries: Bool
     private let entries: [JSONValue]
     private let leafId: String
@@ -625,7 +720,7 @@ private actor ConversationWorker: PiRPCWorkerClient {
 
     init(
         generation: UInt64,
-        sessionFile: URL = ConversationWorker.file,
+        sessionFile: URL? = ConversationWorker.file,
         holdGetEntries: Bool = false,
         entries: [JSONValue] = [
             .object(["id": .string("saved"), "type": .string("message"), "message": .object([
@@ -646,12 +741,16 @@ private actor ConversationWorker: PiRPCWorkerClient {
         commands.append(command)
         switch command {
         case .getState:
-            return PiRPCResponse(success: true, data: .object([
-                "sessionId": .string("saved"), "sessionFile": .string(sessionFile.path), "thinkingLevel": .string("off"),
+            var payload: [String: JSONValue] = [
+                "sessionId": .string("saved"), "thinkingLevel": .string("off"),
                 "isStreaming": .bool(false), "isCompacting": .bool(false), "autoCompactionEnabled": .bool(true),
                 "steeringMode": .string("one-at-a-time"), "followUpMode": .string("one-at-a-time"),
                 "messageCount": .number(0), "pendingMessageCount": .number(0)
-            ]))
+            ]
+            if let sessionFile {
+                payload["sessionFile"] = .string(sessionFile.path)
+            }
+            return PiRPCResponse(success: true, data: .object(payload))
         case .prompt:
             promptCount += 1
             return try await withCheckedThrowingContinuation { prompt = $0 }

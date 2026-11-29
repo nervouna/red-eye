@@ -299,6 +299,26 @@ struct LibraryAndComposerUITests {
         }
     }
 
+    @Test func transcriptTimelineDisplayModeDistinguishesLoadingEmptyAndTimeline() {
+        let emptyState = SessionTranscript(SessionState())
+        #expect(TranscriptTimelineView.displayMode(for: emptyState, isReconcilingHistory: true) == .loading)
+        #expect(TranscriptTimelineView.displayMode(for: emptyState, isReconcilingHistory: false) == .empty)
+
+        var truncatedSessionState = SessionState()
+        truncatedSessionState.historyTruncated = true
+        let truncatedState = SessionTranscript(truncatedSessionState)
+        #expect(TranscriptTimelineView.displayMode(for: truncatedState, isReconcilingHistory: true) == .timeline)
+        #expect(TranscriptTimelineView.displayMode(for: truncatedState, isReconcilingHistory: false) == .timeline)
+
+        var populatedSessionState = SessionState()
+        populatedSessionState.authoritativeRows = [
+            TimelineRow(id: .entry("e1"), content: .user(blocks: [.text(id: "t1", text: "Hello")]))
+        ]
+        let populatedState = SessionTranscript(populatedSessionState)
+        #expect(TranscriptTimelineView.displayMode(for: populatedState, isReconcilingHistory: true) == .timeline)
+        #expect(TranscriptTimelineView.displayMode(for: populatedState, isReconcilingHistory: false) == .timeline)
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {
