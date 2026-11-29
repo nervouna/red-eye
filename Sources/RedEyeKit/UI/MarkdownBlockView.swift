@@ -9,6 +9,7 @@ struct MarkdownDocument {
         case unorderedList([String])
         case orderedList(start: Int, items: [String])
         case blockquote(String)
+        case table(headers: [String], rows: [[String]])
         case thematicBreak
     }
 
@@ -54,7 +55,10 @@ struct MarkdownDocument {
             flushQuote()
         }
 
-        for line in source.components(separatedBy: .newlines) {
+        let lines = source.components(separatedBy: .newlines)
+        var index = 0
+        while index < lines.count {
+            let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let opened = language {
                 if trimmed == "```" {
@@ -64,26 +68,52 @@ struct MarkdownDocument {
                 } else {
                     code.append(line)
                 }
+                index += 1
                 continue
             }
             if trimmed.hasPrefix("```") {
                 flushAll()
                 language = String(trimmed.dropFirst(3).prefix(40))
+                index += 1
                 continue
             }
             if trimmed.isEmpty {
                 flushAll()
+                index += 1
+                continue
+            }
+            if index + 1 < lines.count,
+               !trimmed.hasPrefix(">"),
+               !trimmed.hasPrefix("#"),
+               let headers = parseTableHeader(trimmed, nextLine: lines[index + 1]) {
+                flushAll()
+                index += 2
+                var rows: [[String]] = []
+                while index < lines.count {
+                    let rowLine = lines[index].trimmingCharacters(in: .whitespaces)
+                    if rowLine.isEmpty || rowLine.hasPrefix("```") {
+                        break
+                    }
+                    guard let cells = parseTableRow(rowLine) else {
+                        break
+                    }
+                    rows.append(normalizeRow(cells, columnCount: headers.count))
+                    index += 1
+                }
+                result.append(.table(headers: headers, rows: rows))
                 continue
             }
             if isThematicBreak(trimmed) {
                 flushAll()
                 result.append(.thematicBreak)
+                index += 1
                 continue
             }
             let hashes = trimmed.prefix { $0 == "#" }.count
             if (1...6).contains(hashes), trimmed.dropFirst(hashes).first == " " {
                 flushAll()
                 result.append(.heading(level: hashes, text: String(trimmed.dropFirst(hashes + 1))))
+                index += 1
                 continue
             }
             if let quote = parseBlockquoteLine(trimmed) {
@@ -91,6 +121,7 @@ struct MarkdownDocument {
                 flushUnordered()
                 flushOrdered()
                 quoteLines.append(quote)
+                index += 1
                 continue
             }
             if let item = parseUnorderedListItem(trimmed) {
@@ -98,6 +129,7 @@ struct MarkdownDocument {
                 flushOrdered()
                 flushQuote()
                 unorderedItems.append(item)
+                index += 1
                 continue
             }
             if let (number, item) = parseOrderedListItem(trimmed) {
@@ -108,12 +140,14 @@ struct MarkdownDocument {
                     orderedStart = number
                 }
                 orderedItems.append(item)
+                index += 1
                 continue
             }
             flushUnordered()
             flushOrdered()
             flushQuote()
             paragraph.append(line)
+            index += 1
         }
 
         flushAll()
@@ -121,6 +155,108 @@ struct MarkdownDocument {
             result.append(.code(language: language, text: code.joined(separator: "\n")))
         }
         return result
+    }
+
+    private static func parseTableHeader(_ headerLine: String, nextLine: String) -> [String]? {
+        guard let headers = parseTableRow(headerLine),
+              let separator = parseTableRow(nextLine.trimmingCharacters(in: .whitespaces)),
+              headers.count == separator.count,
+              isTableSeparator(separator) else {
+            return nil
+        }
+        return headers
+    }
+
+    private static func parseTableRow(_ trimmedLine: String) -> [String]? {
+        guard containsUnescapedPipe(trimmedLine) else { return nil }
+        var body = trimmedLine
+        if body.hasPrefix("|") {
+            body.removeFirst()
+        }
+        if body.hasSuffix("|"), !isEscapedTrailingPipe(body) {
+            body.removeLast()
+        }
+
+        var cells: [String] = []
+        var current = ""
+        var inInlineCode = false
+        var index = body.startIndex
+
+        while index < body.endIndex {
+            let ch = body[index]
+            if ch == "\\", !inInlineCode {
+                let next = body.index(after: index)
+                if next < body.endIndex, body[next] == "|" {
+                    current.append("|")
+                    index = body.index(after: next)
+                    continue
+                }
+            }
+            if ch == "`" {
+                inInlineCode.toggle()
+                current.append(ch)
+                index = body.index(after: index)
+                continue
+            }
+            if ch == "|", !inInlineCode {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current.removeAll(keepingCapacity: true)
+                index = body.index(after: index)
+                continue
+            }
+            current.append(ch)
+            index = body.index(after: index)
+        }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells.isEmpty ? nil : cells
+    }
+
+    private static func containsUnescapedPipe(_ line: String) -> Bool {
+        var index = line.startIndex
+        while index < line.endIndex {
+            let ch = line[index]
+            if ch == "\\" {
+                let next = line.index(after: index)
+                index = next < line.endIndex ? line.index(after: next) : line.endIndex
+                continue
+            }
+            if ch == "|" {
+                return true
+            }
+            index = line.index(after: index)
+        }
+        return false
+    }
+
+    private static func isEscapedTrailingPipe(_ bodyWithoutTrailingPipe: String) -> Bool {
+        var backslashCount = 0
+        var index = bodyWithoutTrailingPipe.endIndex
+        while index > bodyWithoutTrailingPipe.startIndex {
+            index = bodyWithoutTrailingPipe.index(before: index)
+            if bodyWithoutTrailingPipe[index] == "\\" {
+                backslashCount += 1
+            } else {
+                break
+            }
+        }
+        return backslashCount % 2 == 1
+    }
+
+    private static func isTableSeparator(_ cells: [String]) -> Bool {
+        guard !cells.isEmpty else { return false }
+        return cells.allSatisfy { raw in
+            var slice = raw[...]
+            guard !slice.isEmpty else { return false }
+            if slice.first == ":" { slice = slice.dropFirst() }
+            if slice.last == ":" { slice = slice.dropLast() }
+            return !slice.isEmpty && slice.allSatisfy { $0 == "-" }
+        }
+    }
+
+    private static func normalizeRow(_ cells: [String], columnCount: Int) -> [String] {
+        if cells.count == columnCount { return cells }
+        if cells.count > columnCount { return Array(cells.prefix(columnCount)) }
+        return cells + Array(repeating: "", count: columnCount - cells.count)
     }
 
     private static func isThematicBreak(_ trimmed: String) -> Bool {
@@ -281,6 +417,9 @@ private struct FinalMarkdownView: View {
                         .frame(width: 2.5)
                 }
                 .frame(maxWidth: 720, alignment: .leading)
+        case let .table(headers, rows):
+            MarkdownTableView(headers: headers, rows: rows)
+                .frame(maxWidth: 760, alignment: .leading)
         case .thematicBreak:
             Divider()
                 .padding(.vertical, 4)
@@ -292,48 +431,141 @@ private struct FinalMarkdownView: View {
     }
 }
 
+private struct MarkdownTableView: View {
+    let headers: [String]
+    let rows: [[String]]
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(headers.indices, id: \.self) { col in
+                        InlineMarkdownView(text: headers[col])
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .background(RedEyeBrand.subtleSurface)
+
+                ForEach(rows.indices, id: \.self) { rowIndex in
+                    Rectangle()
+                        .fill(RedEyeBrand.hairline)
+                        .frame(height: 1)
+                        .gridCellUnsizedAxes([.horizontal])
+                    GridRow {
+                        ForEach(rows[rowIndex].indices, id: \.self) { col in
+                            InlineMarkdownView(text: rows[rowIndex][col])
+                                .font(.system(size: 13))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Table, \(headers.count) columns, \(rows.count) rows")
+    }
+}
+
 private struct MarkdownCodeBlockView: View {
     let language: String
     let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
+    @State private var asyncHighlighted: AttributedString?
+
+    private var lineCount: Int {
+        guard !text.isEmpty else { return 0 }
+        return text.reduce(into: 1) { count, ch in
+            if ch == "\n" { count += 1 }
+        }
+    }
+
+    private var displayedCode: AttributedString {
+        if text.utf8.count <= 16_384 {
+            return CodeSyntaxHighlighter.highlight(text, language: language)
+        }
+        return asyncHighlighted ?? AttributedString(text)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(verbatim: language.isEmpty ? "Code" : language)
+                Text(verbatim: language.isEmpty ? "Code" : language.lowercased())
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                if lineCount >= 6 {
+                    Text("\(lineCount) lines")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
                 Spacer()
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
-                    copied = true
+                    if reduceMotion {
+                        copied = true
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            copied = true
+                        }
+                    }
                 } label: {
                     Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(copied ? RedEyeBrand.working : .secondary)
+                .accessibilityLabel(copied ? "Copied code" : "Copy code")
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 4)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+
+            Rectangle()
+                .fill(RedEyeBrand.hairline)
+                .frame(height: 1)
 
             ScrollView(.horizontal) {
-                Text(verbatim: text)
+                Text(displayedCode)
                     .font(.system(size: 12.5, design: .monospaced))
-                    .lineSpacing(2)
+                    .lineSpacing(2.5)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
             }
         }
         .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+        }
+        .task(id: text) {
+            guard text.utf8.count > 16_384, text.utf8.count <= CodeSyntaxHighlighter.maxHighlightBytes else { return }
+            asyncHighlighted = CodeSyntaxHighlighter.highlight(text, language: language)
+        }
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.5))
             if !Task.isCancelled {
-                copied = false
+                if reduceMotion {
+                    copied = false
+                } else {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        copied = false
+                    }
+                }
             }
         }
     }

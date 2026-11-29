@@ -85,4 +85,146 @@ struct MarkdownRendererTests {
             .paragraph("9223372036854775807. First")
         ])
     }
+
+    @Test func parsesPipeTablesWithAlignmentsInlineCodeAndEscapes() {
+        let source = """
+            Summary:
+
+            | Tool | Status | Notes |
+            | :--- | :---: | ---: |
+            | `a | b` | Pass | Escaped \\| pipe |
+            | edit | Pass |
+            """
+        let blocks = MarkdownDocument.blocks(source)
+        #expect(blocks == [
+            .paragraph("Summary:"),
+            .table(
+                headers: ["Tool", "Status", "Notes"],
+                rows: [
+                    ["`a | b`", "Pass", "Escaped | pipe"],
+                    ["edit", "Pass", ""]
+                ]
+            )
+        ])
+    }
+
+    @Test func parsesPipeTableWithoutOuterPipesAndHeaderOnlyTable() {
+        let source = """
+            Key | Value
+            --- | ---
+            one | 1
+
+            | Only | Header |
+            | --- | --- |
+            """
+        let blocks = MarkdownDocument.blocks(source)
+        #expect(blocks == [
+            .table(headers: ["Key", "Value"], rows: [["one", "1"]]),
+            .table(headers: ["Only", "Header"], rows: [])
+        ])
+    }
+
+    @Test func rejectsMismatchedTableSeparatorAsParagraph() {
+        let source = """
+            | A | B |
+            | --- |
+            | 1 | 2 |
+            """
+        let blocks = MarkdownDocument.blocks(source)
+        #expect(blocks == [
+            .paragraph("| A | B |\n| --- |\n| 1 | 2 |")
+        ])
+    }
+
+    @Test(arguments: [
+        "swift", "ts", "typescript", "js", "javascript",
+        "python", "py", "bash", "sh", "zsh",
+        "json", "rust", "rs", "go", "yaml", "yml", "diff", "patch"
+    ])
+    func syntaxHighlighterSupportsAllSpecifiedLanguages(language: String) {
+        #expect(CodeSyntaxHighlighter.isSupported(language))
+    }
+
+    @Test func syntaxHighlighterTokenizesSwiftPythonJsonAndDiff() {
+        let swiftCode = """
+            // Greeting
+            struct User {
+                let count: Int = 42
+                func name() -> String { "Ada" }
+            }
+            """
+        let swiftTokens = CodeSyntaxHighlighter.tokenize(swiftCode, language: "swift")
+        #expect(swiftTokens.contains { $0.kind == .comment && String(swiftCode[$0.range]).contains("Greeting") })
+        #expect(swiftTokens.contains { $0.kind == .keyword && String(swiftCode[$0.range]) == "struct" })
+        #expect(swiftTokens.contains { $0.kind == .type && String(swiftCode[$0.range]) == "User" })
+        #expect(swiftTokens.contains { $0.kind == .number && String(swiftCode[$0.range]) == "42" })
+        #expect(swiftTokens.contains { $0.kind == .string && String(swiftCode[$0.range]) == "\"Ada\"" })
+
+        let highlightedSwift = CodeSyntaxHighlighter.highlight(swiftCode, language: "swift")
+        #expect(String(highlightedSwift.characters) == swiftCode)
+        #expect(highlightedSwift.runs.contains { $0.foregroundColor != nil })
+
+        let pyCode = "# note\ndef greet(n):\n    return True"
+        let pyTokens = CodeSyntaxHighlighter.tokenize(pyCode, language: "py")
+        #expect(pyTokens.contains { $0.kind == .comment })
+        #expect(pyTokens.contains { $0.kind == .keyword && String(pyCode[$0.range]) == "def" })
+        #expect(pyTokens.contains { $0.kind == .keyword && String(pyCode[$0.range]) == "True" })
+
+        let jsonCode = "{\"enabled\": true, \"count\": 3}"
+        let jsonTokens = CodeSyntaxHighlighter.tokenize(jsonCode, language: "json")
+        #expect(jsonTokens.contains { $0.kind == .keyword && String(jsonCode[$0.range]) == "true" })
+        #expect(jsonTokens.contains { $0.kind == .number && String(jsonCode[$0.range]) == "3" })
+
+        let diffCode = "@@ -1,2 +1,2 @@\n-old\n+new"
+        let diffTokens = CodeSyntaxHighlighter.tokenize(diffCode, language: "diff")
+        #expect(diffTokens.contains { $0.kind == .diffHeader })
+        #expect(diffTokens.contains { $0.kind == .diffRemoved })
+        #expect(diffTokens.contains { $0.kind == .diffAdded })
+    }
+
+    @Test func syntaxHighlighterTokenizesBashRustGoTypeScriptAndYaml() {
+        let tsCode = "const total: number = 10; // items"
+        #expect(CodeSyntaxHighlighter.tokenize(tsCode, language: "ts").contains { $0.kind == .keyword && String(tsCode[$0.range]) == "const" })
+
+        let bashCode = "if [ -f \"$HOME/app\" ]; then echo 1; fi"
+        #expect(CodeSyntaxHighlighter.tokenize(bashCode, language: "zsh").contains { $0.kind == .keyword && String(bashCode[$0.range]) == "if" })
+
+        let rustCode = "pub fn run(count: usize) -> bool { true }"
+        #expect(CodeSyntaxHighlighter.tokenize(rustCode, language: "rs").contains { $0.kind == .keyword && String(rustCode[$0.range]) == "fn" })
+
+        let goCode = "package main\nfunc main() { return }"
+        #expect(CodeSyntaxHighlighter.tokenize(goCode, language: "go").contains { $0.kind == .keyword && String(goCode[$0.range]) == "package" })
+
+        let yamlCode = "name: red-eye\nenabled: true # active"
+        let yamlTokens = CodeSyntaxHighlighter.tokenize(yamlCode, language: "yml")
+        #expect(yamlTokens.contains { $0.kind == .comment })
+        #expect(yamlTokens.contains { $0.kind == .keyword && String(yamlCode[$0.range]) == "true" })
+    }
+
+    @Test func syntaxHighlighterFallsBackToPlainTextAboveSafetyCapAndForUnknownLanguages() {
+        let oversized = String(repeating: "let x = 1\n", count: 7_000)
+        #expect(oversized.utf8.count > CodeSyntaxHighlighter.maxHighlightBytes)
+        #expect(CodeSyntaxHighlighter.tokenize(oversized, language: "swift").isEmpty)
+
+        let plain = CodeSyntaxHighlighter.highlight(oversized, language: "swift")
+        #expect(String(plain.characters) == oversized)
+        #expect(plain.runs.allSatisfy { $0.foregroundColor == nil })
+
+        let unknown = CodeSyntaxHighlighter.highlight("let x = 1", language: "brainfuck")
+        #expect(String(unknown.characters) == "let x = 1")
+        #expect(unknown.runs.allSatisfy { $0.foregroundColor == nil })
+    }
+
+    @Test func syntaxHighlighterMapsCommonFilePathsToLanguages() {
+        #expect(CodeSyntaxHighlighter.languageForPath("Sources/App.swift") == "swift")
+        #expect(CodeSyntaxHighlighter.languageForPath("web/index.ts") == "ts")
+        #expect(CodeSyntaxHighlighter.languageForPath("scripts/lint.py") == "python")
+        #expect(CodeSyntaxHighlighter.languageForPath("scripts/build.sh") == "bash")
+        #expect(CodeSyntaxHighlighter.languageForPath("Package.json") == "json")
+        #expect(CodeSyntaxHighlighter.languageForPath("main.rs") == "rust")
+        #expect(CodeSyntaxHighlighter.languageForPath("cmd/server.go") == "go")
+        #expect(CodeSyntaxHighlighter.languageForPath(".github/ci.yml") == "yaml")
+        #expect(CodeSyntaxHighlighter.languageForPath("changes.patch") == "diff")
+        #expect(CodeSyntaxHighlighter.languageForPath("notes.txt") == "")
+    }
 }
