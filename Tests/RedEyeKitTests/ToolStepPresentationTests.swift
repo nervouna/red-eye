@@ -60,12 +60,14 @@ struct ToolStepPresentationTests {
         #expect(presentation.target == "Sources/Greeter.swift")
         #expect(presentation.badge == "+2 −1")
 
-        guard case let .edit(_, hunks, addedLines, removedLines) = presentation.detail else {
+        guard case let .edit(_, edits, addedLines, removedLines) = presentation.detail else {
             Issue.record("Expected edit detail")
             return
         }
+        #expect(edits == [ToolEditChange(oldText: oldText, newText: newText)])
         #expect(addedLines == 2)
         #expect(removedLines == 1)
+        let hunks = InlineDiffBuilder.buildHunks(for: edits)
         #expect(hunks.count == 1)
         let lines = hunks[0].lines
         #expect(lines.contains(DiffLine(kind: .context, text: "func greet() {")))
@@ -85,13 +87,146 @@ struct ToolStepPresentationTests {
         ])
         let presentation = ToolStepPresentation.build(toolName: "edit", arguments: args, argumentsText: "")
         #expect(presentation.badge == "+2 −2")
-        guard case let .edit(_, hunks, addedLines, removedLines) = presentation.detail else {
+        guard case let .edit(_, edits, addedLines, removedLines) = presentation.detail else {
             Issue.record("Expected edit detail")
             return
         }
-        #expect(hunks.count == 2)
+        #expect(edits == [
+            ToolEditChange(oldText: "let a = 1", newText: "let a = 2\nlet b = 3"),
+            ToolEditChange(oldText: "let c = 4", newText: "")
+        ])
         #expect(addedLines == 2)
         #expect(removedLines == 2)
+        let hunks = InlineDiffBuilder.buildHunks(for: edits)
+        #expect(hunks.count == 2)
+    }
+
+    @Test func editBadgeUsesLinearPrefixSuffixSummaryWhileHunksDeferToLcsOnExpand() {
+        let oldText = "A\nB\nC\nD"
+        let newText = "A\nX\nC\nY\nD"
+        let args = JSONValue.object([
+            "path": .string("Sources/Example.swift"),
+            "oldText": .string(oldText),
+            "newText": .string(newText)
+        ])
+
+        let presentation = ToolStepPresentation.build(toolName: "edit", arguments: args, argumentsText: "")
+        #expect(presentation.badge == "+3 −2")
+        guard case let .edit(path, edits, addedLines, removedLines) = presentation.detail else {
+            Issue.record("Expected edit detail")
+            return
+        }
+        #expect(path == "Sources/Example.swift")
+        #expect(addedLines == 3)
+        #expect(removedLines == 2)
+        #expect(edits == [ToolEditChange(oldText: oldText, newText: newText)])
+
+        let hunks = InlineDiffBuilder.buildHunks(for: edits)
+        #expect(hunks.count == 1)
+        #expect(hunks[0].addedCount == 2)
+        #expect(hunks[0].removedCount == 1)
+        #expect(hunks[0].lines == [
+            DiffLine(kind: .context, text: "A"),
+            DiffLine(kind: .added, text: "X"),
+            DiffLine(kind: .removed, text: "B"),
+            DiffLine(kind: .context, text: "C"),
+            DiffLine(kind: .added, text: "Y"),
+            DiffLine(kind: .context, text: "D")
+        ])
+    }
+
+    @Test func editSummaryHandlesLargeInputsLinearly() {
+        let sharedPrefix = (0..<1_500).map { "line \($0)" }
+        let sharedSuffix = (1_500..<3_000).map { "line \($0)" }
+        let oldText = (sharedPrefix + ["old middle"] + sharedSuffix).joined(separator: "\n")
+        let newText = (sharedPrefix + ["new middle 1", "new middle 2"] + sharedSuffix).joined(separator: "\n")
+        let args = JSONValue.object([
+            "path": .string("Sources/Large.swift"),
+            "oldText": .string(oldText),
+            "newText": .string(newText)
+        ])
+
+        let presentation = ToolStepPresentation.build(toolName: "edit", arguments: args, argumentsText: "")
+        #expect(presentation.badge == "+2 −1")
+        guard case let .edit(_, edits, addedLines, removedLines) = presentation.detail else {
+            Issue.record("Expected edit detail")
+            return
+        }
+        #expect(edits.count == 1)
+        #expect(addedLines == 2)
+        #expect(removedLines == 1)
+    }
+
+    @Test func transcriptMatchCountMatchesRawToolFieldsWithoutBuildingPresentations() {
+        let state = SessionState(
+            tools: [
+                "call-live": ToolCallItem(
+                    toolCallId: "call-live",
+                    toolName: "bash",
+                    argsSummary: "{\"command\":\"swift test\"}",
+                    output: "live stdout marker"
+                )
+            ],
+            authoritativeRows: [
+                TimelineRow(
+                    id: .entry("user-1"),
+                    content: .user(blocks: [.text(id: "u1", text: "Please update App.swift")])
+                ),
+                TimelineRow(
+                    id: .entry("assistant-edit"),
+                    content: .assistant(
+                        blocks: [
+                            .toolCall(
+                                id: "tc-edit",
+                                toolCallId: "call-edit",
+                                name: "edit",
+                                argumentsText: "{\"path\":\"Sources/App.swift\",\"oldText\":\"a\",\"newText\":\"b\"}",
+                                arguments: nil
+                            )
+                        ],
+                        isStreaming: false,
+                        stopReason: "toolUse",
+                        errorMessage: nil
+                    )
+                ),
+                TimelineRow(
+                    id: .entry("result-edit"),
+                    content: .toolResult(
+                        toolCallId: "call-edit",
+                        toolName: "edit",
+                        content: [.text(id: "r1", text: "App.swift updated")],
+                        isError: false,
+                        details: nil
+                    )
+                ),
+                TimelineRow(
+                    id: .entry("assistant-live"),
+                    content: .assistant(
+                        blocks: [
+                            .toolCall(
+                                id: "tc-live",
+                                toolCallId: "call-live",
+                                name: "",
+                                argumentsText: "",
+                                arguments: nil
+                            )
+                        ],
+                        isStreaming: true,
+                        stopReason: nil,
+                        errorMessage: nil
+                    )
+                )
+            ]
+        )
+
+        let transcript = SessionTranscript(state)
+        #expect(transcript.matchCount(for: "App.swift") == 2)
+        #expect(transcript.matchCount(for: "edit") == 1)
+        #expect(transcript.matchCount(for: "Edited") == 0)
+        #expect(transcript.matchCount(for: "bash") == 1)
+        #expect(transcript.matchCount(for: "swift test") == 1)
+        #expect(transcript.matchCount(for: "live stdout marker") == 1)
+        #expect(transcript.matchCount(for: "Ran") == 0)
     }
 
     @Test func mapsWriteWithLineCountAndLanguage() {

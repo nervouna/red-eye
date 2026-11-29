@@ -228,12 +228,13 @@ struct MarkdownDocument {
         return false
     }
 
-    private static func isEscapedTrailingPipe(_ bodyWithoutTrailingPipe: String) -> Bool {
+    private static func isEscapedTrailingPipe(_ body: String) -> Bool {
+        guard body.hasSuffix("|") else { return false }
         var backslashCount = 0
-        var index = bodyWithoutTrailingPipe.endIndex
-        while index > bodyWithoutTrailingPipe.startIndex {
-            index = bodyWithoutTrailingPipe.index(before: index)
-            if bodyWithoutTrailingPipe[index] == "\\" {
+        var index = body.index(before: body.endIndex)
+        while index > body.startIndex {
+            index = body.index(before: index)
+            if body[index] == "\\" {
                 backslashCount += 1
             } else {
                 break

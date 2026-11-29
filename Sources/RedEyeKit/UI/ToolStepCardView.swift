@@ -27,6 +27,11 @@ struct DiffHunk: Equatable, Sendable {
     let removedCount: Int
 }
 
+struct ToolEditChange: Equatable, Sendable {
+    let oldText: String
+    let newText: String
+}
+
 struct ToolParameter: Equatable, Sendable {
     let key: String
     let value: String
@@ -34,7 +39,7 @@ struct ToolParameter: Equatable, Sendable {
 
 enum ToolStepDetail: Equatable, Sendable {
     case read(path: String, lineRange: String?)
-    case edit(path: String, hunks: [DiffHunk], addedLines: Int, removedLines: Int)
+    case edit(path: String, edits: [ToolEditChange], addedLines: Int, removedLines: Int)
     case write(path: String, lineCount: Int, content: String, language: String)
     case bash(command: String)
     case search(pattern: String?, scope: String?, extraParameters: [ToolParameter])
@@ -152,25 +157,27 @@ struct ToolStepPresentation: Equatable, Sendable {
         }
 
         let path = firstString(in: object, keys: ["path", "file_path", "filePath"]) ?? ""
-        var editPairs: [(String, String)] = []
+        var edits: [ToolEditChange] = []
 
         if let editsArray = object["edits"]?.arrayValue {
             for item in editsArray {
                 guard let editObject = item.objectValue else { continue }
                 let oldText = firstString(in: editObject, keys: ["oldText", "old_text", "oldString", "old_string"]) ?? ""
                 let newText = firstString(in: editObject, keys: ["newText", "new_text", "newString", "new_string"]) ?? ""
-                editPairs.append((oldText, newText))
+                edits.append(ToolEditChange(oldText: oldText, newText: newText))
             }
         } else if let oldText = firstString(in: object, keys: ["oldText", "old_text", "oldString", "old_string"]),
                   let newText = firstString(in: object, keys: ["newText", "new_text", "newString", "new_string"]) {
-            editPairs.append((oldText, newText))
+            edits.append(ToolEditChange(oldText: oldText, newText: newText))
         }
 
-        let hunks = editPairs.compactMap { pair in
-            InlineDiffBuilder.buildHunk(oldText: pair.0, newText: pair.1)
+        var added = 0
+        var removed = 0
+        for edit in edits {
+            let counts = InlineDiffBuilder.summarizeLineCounts(oldText: edit.oldText, newText: edit.newText)
+            added += counts.added
+            removed += counts.removed
         }
-        let added = hunks.reduce(0) { $0 + $1.addedCount }
-        let removed = hunks.reduce(0) { $0 + $1.removedCount }
         let badge = formatDiffBadge(added: added, removed: removed)
 
         return ToolStepPresentation(
@@ -179,7 +186,7 @@ struct ToolStepPresentation: Equatable, Sendable {
             target: concisePath(path),
             fullTarget: path,
             badge: badge,
-            detail: .edit(path: path, hunks: hunks, addedLines: added, removedLines: removed)
+            detail: .edit(path: path, edits: edits, addedLines: added, removedLines: removed)
         )
     }
 
@@ -491,6 +498,35 @@ enum InlineDiffBuilder {
     private static let contextLines = 2
     private static let maxDPProduct = 250_000
 
+    static func summarizeLineCounts(oldText: String, newText: String) -> (added: Int, removed: Int) {
+        if oldText == newText {
+            return (0, 0)
+        }
+        let oldLines = splitLines(oldText)
+        let newLines = splitLines(newText)
+
+        var prefix = 0
+        while prefix < oldLines.count && prefix < newLines.count && oldLines[prefix] == newLines[prefix] {
+            prefix += 1
+        }
+        var suffix = 0
+        while suffix < (oldLines.count - prefix) && suffix < (newLines.count - prefix)
+            && oldLines[oldLines.count - 1 - suffix] == newLines[newLines.count - 1 - suffix] {
+            suffix += 1
+        }
+
+        return (
+            added: newLines.count - prefix - suffix,
+            removed: oldLines.count - prefix - suffix
+        )
+    }
+
+    static func buildHunks(for edits: [ToolEditChange]) -> [DiffHunk] {
+        edits.compactMap { edit in
+            buildHunk(oldText: edit.oldText, newText: edit.newText)
+        }
+    }
+
     static func buildHunk(oldText: String, newText: String) -> DiffHunk? {
         if oldText.isEmpty && newText.isEmpty {
             return nil
@@ -723,13 +759,13 @@ struct ToolStepCardView: View, Equatable {
                 ToolPathHeader(path: path, suffix: lineRange)
                 resultBlocksView(monospacedLanguage: CodeSyntaxHighlighter.languageForPath(path))
 
-            case let .edit(path, hunks, addedLines, removedLines):
+            case let .edit(path, edits, addedLines, removedLines):
                 ToolPathHeader(
                     path: path,
                     suffix: addedLines > 0 || removedLines > 0 ? "+\(addedLines) −\(removedLines)" : nil
                 )
-                if !hunks.isEmpty {
-                    InlineDiffCardView(hunks: hunks)
+                if !edits.isEmpty {
+                    InlineDiffCardView(edits: edits)
                 }
                 if card.status == .failed || !hasOnlyEmptyOrSuccessEditResult {
                     resultBlocksView(monospacedLanguage: nil)
@@ -930,34 +966,45 @@ private struct ToolPathHeader: View {
 }
 
 private struct InlineDiffCardView: View {
-    let hunks: [DiffHunk]
+    let edits: [ToolEditChange]
+    @State private var cachedEdits: [ToolEditChange]?
+    @State private var hunks: [DiffHunk] = []
 
     var body: some View {
-        ScrollView(.horizontal) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(hunks.indices, id: \.self) { hunkIndex in
-                    if hunkIndex > 0 {
-                        Rectangle()
-                            .fill(RedEyeBrand.hairline)
-                            .frame(height: 1)
-                            .padding(.vertical, 4)
+        Group {
+            if !hunks.isEmpty {
+                ScrollView(.horizontal) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(hunks.indices, id: \.self) { hunkIndex in
+                            if hunkIndex > 0 {
+                                Rectangle()
+                                    .fill(RedEyeBrand.hairline)
+                                    .frame(height: 1)
+                                    .padding(.vertical, 4)
+                            }
+                            ForEach(hunks[hunkIndex].lines.indices, id: \.self) { lineIndex in
+                                let line = hunks[hunkIndex].lines[lineIndex]
+                                diffLineRow(line)
+                            }
+                        }
                     }
-                    ForEach(hunks[hunkIndex].lines.indices, id: \.self) { lineIndex in
-                        let line = hunks[hunkIndex].lines[lineIndex]
-                        diffLineRow(line)
-                    }
+                    .padding(.vertical, 4)
+                    .frame(minWidth: 420, alignment: .leading)
                 }
+                .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 7))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .textSelection(.enabled)
             }
-            .padding(.vertical, 4)
-            .frame(minWidth: 420, alignment: .leading)
         }
-        .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 7))
-        .overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+        .onChange(of: edits, initial: true) { _, newEdits in
+            guard cachedEdits != newEdits else { return }
+            cachedEdits = newEdits
+            hunks = InlineDiffBuilder.buildHunks(for: newEdits)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-        .textSelection(.enabled)
     }
 
     private func diffLineRow(_ line: DiffLine) -> some View {

@@ -65,8 +65,8 @@ struct TranscriptTimelineView: View {
                         )
                     }
                     ForEach(rows) { row in
-                        let tools = projection.cards(for: row)
-                        if !projection.isJoinedResult(row), matches(row, tools: tools) {
+                        if !projection.isJoinedResult(row), state.rowMatches(row, query: query) {
+                            let tools = projection.cards(for: row)
                             TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
                                 .equatable()
                                 .id(row.id)
@@ -110,7 +110,7 @@ struct TranscriptTimelineView: View {
             .scrollPosition($position)
             .onChange(of: navigation) {
                 guard let navigation else { return }
-                navigate(navigation.destination, rows: rows, projection: projection)
+                navigate(navigation.destination, state: state, rows: rows, projection: projection)
             }
             .onChange(of: rows.isEmpty, initial: true) {
                 if !didRestoreOffset, !rows.isEmpty, let restoredOffset {
@@ -181,7 +181,7 @@ struct TranscriptTimelineView: View {
         }
     }
 
-    private func navigate(_ destination: TranscriptDestination, rows: [TimelineRow], projection: ToolProjection) {
+    private func navigate(_ destination: TranscriptDestination, state: SessionTranscript, rows: [TimelineRow], projection: ToolProjection) {
         if destination == .latest {
             jumpToLatest()
             return
@@ -193,7 +193,7 @@ struct TranscriptTimelineView: View {
         let matching = rows.indices.filter { index in
             let row = rows[index]
             if promptsOnly && row.role != .user { return false }
-            return !projection.isJoinedResult(row) && matches(row, tools: projection.cards(for: row))
+            return !projection.isJoinedResult(row) && state.rowMatches(row, query: query)
         }
         let target: Int?
         if backward { target = matching.last { $0 < (currentIndex ?? rows.count) } ?? matching.last }
@@ -205,14 +205,6 @@ struct TranscriptTimelineView: View {
 
     private static func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height - geometry.visibleRect.maxY <= 36
-    }
-
-    private func matches(_ row: TimelineRow, tools: [String: ToolCardModel]) -> Bool {
-        guard !query.isEmpty else { return true }
-        return row.copyableText.localizedStandardContains(query) || tools.values.contains {
-            "\($0.name) \($0.presentation.verb) \($0.presentation.target) \($0.arguments) \($0.output)"
-                .localizedStandardContains(query)
-        }
     }
 }
 
@@ -891,16 +883,48 @@ private struct EmptyConversationView: View {
 extension SessionTranscript {
     func matchCount(for query: String) -> Int {
         guard !query.isEmpty else { return 0 }
-        let projection = ToolProjection(rows: rows, tools: tools)
+        let attachedCallIDs = attachedToolCallIDs()
         return rows.reduce(0) { count, row in
-            guard !projection.isJoinedResult(row) else { return count }
-            let cards = projection.cards(for: row)
-            let rowMatches = row.copyableText.localizedStandardContains(query) || cards.values.contains {
-                "\($0.name) \($0.presentation.verb) \($0.presentation.target) \($0.arguments) \($0.output)"
-                    .localizedStandardContains(query)
+            if case let .toolResult(id, _, _, _, _) = row.content, attachedCallIDs.contains(id) {
+                return count
             }
-            return count + (rowMatches ? 1 : 0)
+            return count + (rowMatches(row, query: query) ? 1 : 0)
         }
+    }
+
+    func rowMatches(_ row: TimelineRow, query: String) -> Bool {
+        guard !query.isEmpty else { return true }
+        if row.copyableText.localizedStandardContains(query) {
+            return true
+        }
+        if case let .assistant(blocks, _, _, _) = row.content {
+            return blocks.contains { block in
+                guard case let .toolCall(_, callID, name, arguments, _) = block else { return false }
+                let live = tools[callID]
+                let resolvedName = name.isEmpty ? (live?.toolName ?? "") : name
+                let resolvedArguments = arguments.isEmpty ? (live?.argsSummary ?? "") : arguments
+                let output = live?.output ?? ""
+                return resolvedName.localizedStandardContains(query)
+                    || resolvedArguments.localizedStandardContains(query)
+                    || output.localizedStandardContains(query)
+            }
+        }
+        if case let .toolResult(_, name, _, _, _) = row.content {
+            return name.localizedStandardContains(query)
+        }
+        return false
+    }
+
+    private func attachedToolCallIDs() -> Set<String> {
+        var attached = Set<String>()
+        for row in rows {
+            if case let .assistant(blocks, _, _, _) = row.content {
+                for case let .toolCall(_, id, _, _, _) in blocks where !id.isEmpty {
+                    attached.insert(id)
+                }
+            }
+        }
+        return attached
     }
 }
 

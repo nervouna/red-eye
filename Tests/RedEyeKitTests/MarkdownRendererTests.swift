@@ -124,6 +124,28 @@ struct MarkdownRendererTests {
         ])
     }
 
+    @Test func preservesEscapedTrailingPipeWithoutOuterPipesAndStripsOuterPipeAfterEscapedBackslash() {
+        let escapedPipeSource = """
+            A | B
+            --- | ---
+            x | y\\|
+            """
+        let escapedPipeBlocks = MarkdownDocument.blocks(escapedPipeSource)
+        #expect(escapedPipeBlocks == [
+            .table(headers: ["A", "B"], rows: [["x", "y|"]])
+        ])
+
+        let escapedBackslashSource = """
+            A | B
+            --- | ---
+            x | y\\\\|
+            """
+        let escapedBackslashBlocks = MarkdownDocument.blocks(escapedBackslashSource)
+        #expect(escapedBackslashBlocks == [
+            .table(headers: ["A", "B"], rows: [["x", "y\\\\"]])
+        ])
+    }
+
     @Test func rejectsMismatchedTableSeparatorAsParagraph() {
         let source = """
             | A | B |
