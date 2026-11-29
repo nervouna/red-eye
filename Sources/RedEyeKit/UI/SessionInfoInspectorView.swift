@@ -12,6 +12,11 @@ struct ContextMeterMetrics: Equatable, Sendable {
     let level: ContextMeterLevel
     let clampedFraction: Double?
 
+    var percentLabel: String {
+        guard let clampedFraction else { return "—" }
+        return "\(Int((clampedFraction * 100).rounded()))%"
+    }
+
     init(percent: Double?) {
         guard let percent, percent.isFinite else {
             level = .unknown
@@ -65,10 +70,10 @@ struct PullRequestBadgeAppearance: Equatable, Sendable {
 
     var color: Color {
         switch tone {
-        case .green: .green
+        case .green: RedEyeBrand.working
         case .purple: .purple
         case .gray: .secondary
-        case .red: .red
+        case .red: RedEyeBrand.accent
         }
     }
 }
@@ -95,42 +100,30 @@ private struct InspectorContents: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedWorkspacePath = false
     @State private var copiedWorkspacePathToken = 0
+    @State private var isWorkspaceHovered = false
     @State private var hoveredCommitID: String?
+    @FocusState private var workspaceActionFocus: WorkspaceAction?
+    @State private var showsUsageDetails = false
+
+    private enum WorkspaceAction: Hashable {
+        case copy
+        case reveal
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: RedEyeMetrics.inspectorSectionSpacing) {
                     ForEach(InspectorSection.allCases) { section in
-                        let isExpanded = inspector.sections.contains(section)
-                        DisclosureGroup(isExpanded: Binding(
-                            get: { inspector.sections.contains(section) },
-                            set: { expanded in
-                                let update = {
-                                    if expanded { inspector.sections.insert(section) }
-                                    else { inspector.sections.remove(section) }
-                                }
-                                if reduceMotion {
-                                    update()
-                                } else {
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        update()
-                                    }
-                                }
-                            }
-                        )) {
-                            if isExpanded {
-                                content(section)
-                                    .padding(.top, 6)
-                                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
-                            }
-                        } label: {
-                            sectionHeader(section)
+                        InspectorSectionBlock(title: section.rawValue, isExpanded: expansion(for: section)) {
+                            content(section)
+                        } actions: {
+                            sectionActions(section)
                         }
                         .id(section)
                     }
                 }
-                .padding(12)
+                .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .onChange(of: windowState.inspectorScrollRevision, initial: true) {
@@ -182,44 +175,74 @@ private struct InspectorContents: View {
         inspector.refreshGit(for: windowState.inspectorContext)
     }
 
+    private func expansion(for section: InspectorSection) -> Binding<Bool> {
+        Binding {
+            inspector.sections.contains(section)
+        } set: { expanded in
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                if expanded { inspector.sections.insert(section) }
+                else { inspector.sections.remove(section) }
+            }
+        }
+    }
+
     @ViewBuilder
-    private func sectionHeader(_ section: InspectorSection) -> some View {
-        HStack(spacing: 6) {
-            Text(section.rawValue)
-                .font(.subheadline.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            switch section {
-            case .workspace:
-                EmptyView()
-            case .git:
-                headerRefreshButton(
-                    help: "Refresh Git Commits",
-                    disabled: windowState.inspectorContext == nil || inspector.isLoadingGit
-                ) {
-                    inspector.refreshGit(for: windowState.inspectorContext)
+    private func sectionActions(_ section: InspectorSection) -> some View {
+        switch section {
+        case .workspace:
+            if hasWorkspaceSecondaryActions {
+                Menu("Workspace Actions", systemImage: "ellipsis.circle") {
+                    if !windowState.workspaceExists, let file = windowState.session.controls.sessionFile {
+                        Button("Locate…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
+                        Button("Fork…") { windowState.forkInAnotherDirectory(file: file) }
+                    }
+                    if inspector.repository != nil {
+                        Button("Open Repository") { windowState.openRepository() }
+                    }
+                    if windowState.canChooseWorkspace {
+                        Button("Choose Workspace…") { windowState.chooseWorkspace() }
+                    }
                 }
-            case .pullRequests:
-                headerRefreshButton(
-                    help: "Look Up Pull Requests",
-                    disabled: windowState.inspectorContext == nil || inspector.isLoadingPR
-                ) {
-                    inspector.lookupPullRequests(for: windowState.inspectorContext)
-                }
-            case .context:
-                headerRefreshButton(
-                    help: "Refresh Context",
-                    disabled: !windowState.session.canRefreshContext
-                ) {
-                    windowState.refreshContext()
-                }
-            case .usage:
-                headerRefreshButton(
-                    help: "Refresh Usage",
-                    disabled: !windowState.session.canRefreshContext
-                ) {
-                    windowState.refreshContext()
-                }
+                .modifier(InspectorIconMenu())
+            }
+        case .git:
+            headerRefreshButton(
+                help: "Refresh Git Commits",
+                disabled: windowState.inspectorContext == nil || inspector.isLoadingGit
+            ) {
+                inspector.refreshGit(for: windowState.inspectorContext)
+            }
+        case .pullRequests:
+            headerRefreshButton(
+                help: "Look Up Pull Requests",
+                disabled: windowState.inspectorContext == nil || inspector.isLoadingPR
+            ) {
+                inspector.lookupPullRequests(for: windowState.inspectorContext)
+            }
+        case .context:
+            Menu("Context Actions", systemImage: "ellipsis.circle") {
+                Button("Compact…") { windowState.presentation = .compact }
+                    .disabled(!windowState.canModifyBinding)
+                Button("Inspect Messages") { windowState.presentation = .messages }
+                    .disabled(!windowState.canInspectPi)
+                Button("Refresh Context") { windowState.refreshContext() }
+                    .disabled(!windowState.session.canRefreshContext)
+                Toggle("Auto-Compaction", isOn: autoCompaction)
+                    .disabled(!windowState.canInspectPi)
+            }
+            .modifier(InspectorIconMenu())
+        case .usage:
+            Button {
+                showsUsageDetails.toggle()
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Show Usage Details")
+            .help("Show Usage Details")
+            .popover(isPresented: $showsUsageDetails, arrowEdge: .trailing) {
+                usageDetails
             }
         }
     }
@@ -247,82 +270,72 @@ private struct InspectorContents: View {
         }
     }
 
-    private var workspace: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let workspace = windowState.session.controls.workingDirectory {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.fill")
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: workspace.lastPathComponent)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                HStack(alignment: .center, spacing: 6) {
-                    Text(verbatim: workspace.path)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .help(workspace.path)
-                    Spacer(minLength: 4)
-                    Button {
-                        copyToPasteboard(workspace.path)
-                        setCopiedPath(true)
-                        copiedWorkspacePathToken += 1
-                    } label: {
-                        Image(systemName: copiedWorkspacePath ? "checkmark" : "doc.on.doc")
-                            .foregroundStyle(copiedWorkspacePath ? .green : .secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .help(copiedWorkspacePath ? "Copied Path" : "Copy Path")
-                    .accessibilityLabel(copiedWorkspacePath ? "Copied Path" : "Copy Path")
-
-                    if windowState.workspaceExists {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([workspace])
-                        } label: {
-                            Image(systemName: "arrow.up.forward.square")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
-                        .help("Reveal in Finder")
-                        .accessibilityLabel("Reveal in Finder")
-                    }
-                }
-                if !windowState.workspaceExists {
-                    Text("The recorded workspace is missing.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if hasWorkspaceSecondaryActions {
-                    HStack(spacing: 6) {
-                        if !windowState.workspaceExists, let file = windowState.session.controls.sessionFile {
-                            Button("Locate…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
-                            Button("Fork…") { windowState.forkInAnotherDirectory(file: file) }
-                        }
-                        if inspector.repository != nil {
-                            Button("Open Repository") { windowState.openRepository() }
-                        }
-                        if windowState.canChooseWorkspace {
-                            Button("Choose Workspace…") { windowState.chooseWorkspace() }
-                        }
-                    }
-                    .controlSize(.small)
-                }
-            } else {
-                Text("No workspace selected")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                if windowState.canChooseWorkspace {
-                    Button("Choose Workspace…") { windowState.chooseWorkspace() }
-                        .controlSize(.small)
+    @ViewBuilder private var workspace: some View {
+        if let workspace = windowState.session.controls.workingDirectory {
+            HStack(spacing: 6) {
+                Image(systemName: windowState.workspaceExists ? "folder" : "exclamationmark.triangle")
+                    .foregroundStyle(windowState.workspaceExists ? Color.secondary : RedEyeBrand.needsInput)
+                    .accessibilityLabel(windowState.workspaceExists ? "Folder" : "Recorded workspace missing")
+                Text(verbatim: NSString(string: workspace.path).abbreviatingWithTildeInPath)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(workspace.path)
+                Spacer(minLength: 0)
+                workspaceButtons(workspace)
+                    .opacity(isWorkspaceHovered || workspaceActionFocus != nil || copiedWorkspacePath ? 1 : 0.01)
+            }
+            .onHover { isWorkspaceHovered = $0 }
+            .contextMenu {
+                Button("Copy Path") { copyWorkspacePath(workspace) }
+                if windowState.workspaceExists {
+                    Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([workspace]) }
                 }
             }
+        } else if windowState.canChooseWorkspace {
+            Button("Choose Workspace…", systemImage: "folder") { windowState.chooseWorkspace() }
+                .buttonStyle(.plain)
+                .font(.caption)
+        } else {
+            Text("No workspace selected")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    private func workspaceButtons(_ workspace: URL) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                copyWorkspacePath(workspace)
+            } label: {
+                Image(systemName: copiedWorkspacePath ? "checkmark" : "doc.on.doc")
+                    .foregroundStyle(copiedWorkspacePath ? RedEyeBrand.working : .secondary)
+            }
+            .focused($workspaceActionFocus, equals: .copy)
+            .help(copiedWorkspacePath ? "Copied Path" : "Copy Path")
+            .accessibilityLabel(copiedWorkspacePath ? "Copied Path" : "Copy Path")
+
+            if windowState.workspaceExists {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([workspace])
+                } label: {
+                    Image(systemName: "arrow.up.forward.square").foregroundStyle(.secondary)
+                }
+                .focused($workspaceActionFocus, equals: .reveal)
+                .help("Reveal in Finder")
+                .accessibilityLabel("Reveal in Finder")
+            }
+        }
+        .font(.caption)
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+    }
+
+    private func copyWorkspacePath(_ workspace: URL) {
+        copyToPasteboard(workspace.path)
+        setCopiedPath(true)
+        copiedWorkspacePathToken += 1
     }
 
     private var hasWorkspaceSecondaryActions: Bool {
@@ -345,59 +358,12 @@ private struct InspectorContents: View {
                     Text(verbatim: branchLabel(snapshot.branch))
                         .font(.caption.weight(.medium))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
+                .foregroundStyle(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(inspector.commits) { commit in
-                        Button {
-                            inspector.selectedCommit = commit
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text(verbatim: commit.subject)
-                                        .font(.callout)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                    Spacer(minLength: 4)
-                                    Text(verbatim: commit.shortSHA)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text("\(commit.authorName), \(commit.authoredAt.formatted(date: .abbreviated, time: .omitted))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                commitRowBackground(for: commit),
-                                in: RoundedRectangle(cornerRadius: 6)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { hovering in
-                            hoveredCommitID = hovering ? commit.id : (hoveredCommitID == commit.id ? nil : hoveredCommitID)
-                        }
-                        .accessibilityAddTraits(inspector.selectedCommit == commit ? .isSelected : [])
-                        .contextMenu {
-                            Button("Copy SHA") { copyToPasteboard(commit.sha) }
-                            if let url = commit.commitURL {
-                                Button("Open Commit") { openSafeHTTPS(url) }
-                            }
-                        }
+                        commitRow(commit)
                     }
-                }
-                if let commit = inspector.selectedCommit {
-                    HStack(spacing: 6) {
-                        Button("Copy SHA") { copyToPasteboard(commit.sha) }
-                        if let url = commit.commitURL {
-                            Button("Open Commit") { openSafeHTTPS(url) }
-                        }
-                    }
-                    .controlSize(.small)
                 }
             case .notAGitRepository:
                 Text("Not a Git repository")
@@ -413,13 +379,13 @@ private struct InspectorContents: View {
                     .foregroundStyle(.secondary)
             case nil:
                 if !inspector.isLoadingGit {
-                    Text("Open a workspace to see recent commits.")
-                        .font(.callout)
+                    Text("No workspace selected")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             if inspector.commitLimitReached {
-                Text("Showing up to 100 recent commits.")
+                Text("100 recent commits")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -430,14 +396,50 @@ private struct InspectorContents: View {
         }
     }
 
-    private func commitRowBackground(for commit: GitCommitSummary) -> Color {
-        if inspector.selectedCommit == commit {
-            return Color.accentColor.opacity(0.14)
+    private func commitRow(_ commit: GitCommitSummary) -> some View {
+        let isSelected = inspector.selectedCommit == commit
+        return HStack(spacing: 4) {
+            Button {
+                inspector.selectedCommit = commit
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: commit.subject)
+                        .font(.callout)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(verbatim: commit.shortSHA).font(.caption2.monospaced())
+                        Text(CompactRelativeTimeFormatter.format(commit.authoredAt))
+                            .font(.caption2.monospacedDigit())
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .help("\(commit.authorName), \(commit.authoredAt.formatted())")
+
+            if isSelected || hoveredCommitID == commit.id {
+                Menu("Commit Actions", systemImage: "ellipsis") {
+                    commitActions(commit)
+                }
+                .modifier(InspectorIconMenu())
+            }
         }
-        if hoveredCommitID == commit.id {
-            return Color.primary.opacity(0.05)
+        .padding(.vertical, 3)
+        .onHover { hovering in
+            if hovering { hoveredCommitID = commit.id }
+            else if hoveredCommitID == commit.id { hoveredCommitID = nil }
         }
-        return .clear
+        .contextMenu { commitActions(commit) }
+    }
+
+    @ViewBuilder private func commitActions(_ commit: GitCommitSummary) -> some View {
+        Button("Copy SHA") { copyToPasteboard(commit.sha) }
+        if let url = commit.commitURL {
+            Button("Open Commit") { openSafeHTTPS(url) }
+        }
     }
 
     private func branchLabel(_ branch: GitBranchState) -> String {
@@ -475,11 +477,10 @@ private struct InspectorContents: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(alignment: .center, spacing: 6) {
                                     Text(badge.label)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(badge.color)
-                                        .padding(.horizontal, 6)
+                                        .font(.system(size: 9, weight: .medium))
+                                        .padding(.horizontal, 5)
                                         .padding(.vertical, 2)
-                                        .background(badge.color.opacity(0.14), in: Capsule())
+                                        .background(badge.color.opacity(0.15), in: Capsule())
                                     Text("#\(pr.number)")
                                         .font(.caption.monospaced())
                                         .foregroundStyle(.secondary)
@@ -530,146 +531,130 @@ private struct InspectorContents: View {
                     .controlSize(.small)
                     .accessibilityLabel("Looking up pull requests")
             }
-            if case .notChecked = inspector.pullRequests {
-                Button("Look Up Pull Requests") {
-                    inspector.lookupPullRequests(for: windowState.inspectorContext)
-                }
-                .controlSize(.small)
-                .disabled(windowState.inspectorContext == nil || inspector.isLoadingPR)
-            }
         }
+    }
+
+    private var autoCompaction: Binding<Bool> {
+        Binding(
+            get: { windowState.session.state.autoCompactionEnabled },
+            set: { windowState.setAutoCompaction($0) }
+        )
     }
 
     private var context: some View {
         let session = windowState.session
         let snapshot = session.contextUsage
-        let metrics = ContextMeterMetrics(snapshot: snapshot)
 
         return VStack(alignment: .leading, spacing: 8) {
-            ContextProgressBar(metrics: metrics, accessibleLabel: snapshot.accessibleLabel)
-
-            VStack(alignment: .leading, spacing: 4) {
-                if let used = snapshot.usedTokens, let window = snapshot.contextWindow {
-                    InspectorKeyValueRow(
-                        label: "Tokens",
-                        value: "\(used.formatted()) / \(window.formatted())",
-                        monospaced: true
-                    )
-                    InspectorKeyValueRow(
-                        label: "Effective Window",
-                        value: "\(window.formatted()) tokens",
-                        monospaced: true
-                    )
-                } else {
-                    InspectorKeyValueRow(label: "Tokens", value: "Unavailable")
-                }
-
-                InspectorKeyValueRow(
-                    label: "Selected Model",
-                    value: session.selectedModelLabel ?? "Pi default"
-                )
-
-                if let answering = session.answeringModel ?? snapshot.answeringModel {
-                    InspectorKeyValueRow(label: "Answering Model", value: answering)
-                }
-
-                if let date = snapshot.lastUpdated {
-                    InspectorKeyValueRow(label: "Last Updated", value: date.formatted())
-                }
-
-                if case .compacting = session.controls.runPhase {
-                    InspectorKeyValueRow(label: "Status", value: "Compaction in progress")
-                } else if snapshot.isStale {
-                    InspectorKeyValueRow(label: "Status", value: "Estimate out of date")
-                }
-
-                HStack {
-                    Text("Auto-Compaction")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Toggle("Auto-Compaction", isOn: Binding(
-                        get: { session.state.autoCompactionEnabled },
-                        set: { windowState.setAutoCompaction($0) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                }
-                .disabled(!windowState.canInspectPi)
-            }
-
             HStack(spacing: 6) {
-                Button("Compact…") { windowState.presentation = .compact }
-                    .disabled(!windowState.canModifyBinding)
-                Button("Inspect Messages") { windowState.presentation = .messages }
-                    .disabled(!windowState.canInspectPi)
+                ContextGauge(snapshot: snapshot)
+                if case .compacting = session.controls.runPhase {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("Compaction in progress")
+                        .help("Compaction in progress")
+                }
             }
-            .controlSize(.small)
+            HStack(spacing: 5) {
+                Text(session.selectedModelLabel ?? "Pi default")
+                    .lineLimit(1)
+                    .accessibilityLabel("Selected Model: \(session.selectedModelLabel ?? "Pi default")")
+                if let answering = session.answeringModel ?? snapshot.answeringModel,
+                   answering != session.selectedModelLabel {
+                    Image(systemName: "arrow.right").accessibilityHidden(true)
+                    Text(verbatim: answering)
+                        .lineLimit(1)
+                        .accessibilityLabel("Answering Model: \(answering)")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            Toggle("Auto-Compaction", isOn: autoCompaction)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.caption)
+                .disabled(!windowState.canInspectPi)
         }
     }
 
     private var usage: some View {
         let session = windowState.session
-        return VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                InspectorKeyValueRow(label: "Session", value: windowState.selectedConversationTitle)
-                if let id = session.librarySummary.id {
-                    InspectorKeyValueRow(label: "Session ID", value: id, monospaced: true, selectable: true)
-                }
-                InspectorKeyValueRow(
-                    label: "Storage",
-                    value: session.controls.sessionFile == nil ? "Temporary or unsaved" : "Saved"
+        return Group {
+            if let totals = session.contextUsage.lifetimeUsage {
+                let proportions = TokenProportions(
+                    input: totals.inputTokens,
+                    output: totals.outputTokens,
+                    cacheRead: totals.cacheReadTokens,
+                    cacheWrite: totals.cacheWriteTokens
                 )
-                if let file = session.controls.sessionFile {
-                    InspectorKeyValueRow(label: "File", value: file.lastPathComponent, selectable: true)
-                }
-                InspectorKeyValueRow(label: "Worker", value: session.librarySummary.status.displayName)
-                InspectorKeyValueRow(label: "Run", value: session.controls.runPhase.displayName)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Lifetime Usage")
-                    .font(.subheadline.weight(.semibold))
-                Text("These totals are separate from current context usage.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if let totals = session.contextUsage.lifetimeUsage {
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: 8, alignment: .leading),
-                        GridItem(.flexible(), spacing: 8, alignment: .leading)
-                    ], spacing: 8) {
-                        InspectorMetricTile(
-                            label: "Input / Output",
-                            value: "\(totals.inputTokens.formatted()) / \(totals.outputTokens.formatted())"
-                        )
-                        InspectorMetricTile(
-                            label: "Cache Read / Write",
-                            value: "\(totals.cacheReadTokens.formatted()) / \(totals.cacheWriteTokens.formatted())"
-                        )
-                        InspectorMetricTile(
-                            label: "Messages / Tools",
-                            value: "\(totals.totalMessages) / \(totals.toolCalls)"
-                        )
-                        InspectorMetricTile(
-                            label: "Estimated Cost",
-                            value: totals.cost.formatted(.currency(code: "USD"))
-                        )
+                VStack(alignment: .leading, spacing: 10) {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                        GridRow {
+                            InspectorMetric(label: "Tokens", value: compactTokenCount(totals.totalTokens))
+                            InspectorMetric(label: "Cost", value: totals.cost.formatted(.currency(code: "USD")))
+                        }
+                        GridRow {
+                            InspectorMetric(label: "Messages", value: totals.totalMessages.formatted())
+                            InspectorMetric(label: "Cache", value: proportions?.cache.formatted(.percent.precision(.fractionLength(0))) ?? "—")
+                        }
                     }
-                } else {
-                    Text("Usage not available")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    if let proportions {
+                        UsageProportionBar(proportions: proportions)
+                    }
                 }
+            } else {
+                Text("—")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Usage not available")
             }
         }
         .task(id: windowState.bindingIdentity) {
             guard session.canRefreshContext, session.contextUsage.lifetimeUsage == nil else { return }
             try? await windowState.refreshContext(for: session)
         }
+    }
+
+    private var usageDetails: some View {
+        let session = windowState.session
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Lifetime Usage").font(.subheadline.weight(.semibold))
+                Spacer()
+                headerRefreshButton(help: "Refresh Usage", disabled: !session.canRefreshContext) {
+                    windowState.refreshContext()
+                }
+            }
+            InspectorKeyValueRow(label: "Session", value: windowState.selectedConversationTitle)
+            if let id = session.librarySummary.id {
+                InspectorKeyValueRow(label: "Session ID", value: id, monospaced: true, selectable: true)
+            }
+            if let file = session.controls.sessionFile {
+                InspectorKeyValueRow(label: "File", value: file.lastPathComponent, selectable: true)
+            }
+            HStack(spacing: 8) {
+                Label(
+                    session.controls.sessionFile == nil ? "Temporary or unsaved" : "Saved",
+                    systemImage: session.controls.sessionFile == nil ? "doc.badge.ellipsis" : "doc"
+                )
+                .help(session.controls.sessionFile == nil ? "Temporary or unsaved" : "Saved")
+                Label(session.librarySummary.status.displayName, systemImage: "bolt.circle")
+                    .help(session.librarySummary.status.displayName)
+                Label(session.controls.runPhase.displayName, systemImage: "waveform")
+                    .help(session.controls.runPhase.displayName)
+            }
+            .labelStyle(.iconOnly)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let totals = session.contextUsage.lifetimeUsage {
+                InspectorKeyValueRow(label: "Input", value: totals.inputTokens.formatted(), monospaced: true)
+                InspectorKeyValueRow(label: "Output", value: totals.outputTokens.formatted(), monospaced: true)
+                InspectorKeyValueRow(label: "Cache Read", value: totals.cacheReadTokens.formatted(), monospaced: true)
+                InspectorKeyValueRow(label: "Cache Write", value: totals.cacheWriteTokens.formatted(), monospaced: true)
+                InspectorKeyValueRow(label: "Tools", value: totals.toolCalls.formatted(), monospaced: true)
+            }
+        }
+        .padding(14)
+        .frame(width: 245)
     }
 }
 
@@ -703,72 +688,122 @@ private struct InspectorKeyValueRow: View {
     }
 }
 
-private struct InspectorMetricTile: View {
+private struct InspectorIconMenu: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .labelStyle(.iconOnly)
+            .fixedSize()
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct InspectorMetric: View {
     let label: String
     let value: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: value)
+                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            Text(verbatim: value)
-                .font(.callout.monospacedDigit().weight(.medium))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
 }
 
-private struct ContextProgressBar: View {
-    let metrics: ContextMeterMetrics
-    let accessibleLabel: String
+private struct ContextGauge: View {
+    let snapshot: ContextUsageSnapshot
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Context Usage")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(percentText)
-                    .font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(barColor)
-            }
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(.quaternary)
-                    if let fraction = metrics.clampedFraction {
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: max(geometry.size.width * fraction, fraction > 0 ? 4 : 0))
-                    }
+        let metrics = ContextMeterMetrics(snapshot: snapshot)
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().strokeBorder(.quaternary, lineWidth: 3)
+                if let fraction = metrics.clampedFraction, fraction > 0 {
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(gaugeColor(metrics.level), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
                 }
             }
-            .frame(height: 6)
+            .padding(1.5)
+            .frame(width: 38, height: 38)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(metrics.percentLabel)
+                    .font(.system(size: 18, weight: .semibold).monospacedDigit())
+                if let used = snapshot.usedTokens, let window = snapshot.contextWindow {
+                    Text("\(compactTokenCount(used)) / \(compactTokenCount(window))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+            if snapshot.isStale {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .foregroundStyle(RedEyeBrand.needsInput)
+                    .help("Estimate out of date")
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Context Usage")
-        .accessibilityValue(accessibleLabel)
+        .accessibilityValue(snapshot.isStale ? "\(snapshot.accessibleLabel), Estimate out of date" : snapshot.accessibleLabel)
+        .help(snapshot.lastUpdated.map { "Last Updated: \($0.formatted())" } ?? snapshot.accessibleLabel)
     }
 
-    private var percentText: String {
-        guard let fraction = metrics.clampedFraction else { return "Unknown" }
-        return "\(Int((fraction * 100).rounded()))%"
-    }
-
-    private var barColor: Color {
-        switch metrics.level {
+    private func gaugeColor(_ level: ContextMeterLevel) -> Color {
+        switch level {
         case .unknown: .secondary
-        case .normal: .accentColor
-        case .elevated: .orange
-        case .critical: .red
+        case .normal: RedEyeBrand.working
+        case .elevated: RedEyeBrand.needsInput
+        case .critical: RedEyeBrand.accent
         }
     }
+}
+
+private struct UsageProportionBar: View {
+    let proportions: TokenProportions
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                Rectangle().fill(RedEyeBrand.accent).frame(width: geometry.size.width * proportions.input)
+                Rectangle().fill(RedEyeBrand.working).frame(width: geometry.size.width * proportions.output)
+                Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: geometry.size.width * proportions.cache)
+            }
+        }
+        .frame(height: 4)
+        .clipShape(Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Token Breakdown")
+        .accessibilityValue(breakdown)
+        .help(breakdown)
+    }
+
+    private var breakdown: String {
+        let format = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0))
+        return "Input \(proportions.input.formatted(format)), Output \(proportions.output.formatted(format)), Cache \(proportions.cache.formatted(format))"
+    }
+}
+
+private func compactTokenCount(_ count: Int) -> String {
+    let format = FloatingPointFormatStyle<Double>().precision(.fractionLength(0...1))
+    if count >= 1_000_000 {
+        return "\((Double(count) / 1_000_000).formatted(format))m"
+    }
+    if count >= 1_000 {
+        return "\((Double(count) / 1_000).formatted(format))k"
+    }
+    return count.formatted()
 }
 
 private extension RunPhase {

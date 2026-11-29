@@ -253,6 +253,28 @@ struct InspectorAndMenuTests {
         #expect(snapshotElevated.clampedFraction == 0.8)
     }
 
+    @Test(arguments: [
+        (nil as Double?, "—"), (0, "0%"), (19.6, "20%"), (140, "100%")
+    ])
+    func contextGaugeDistinguishesUnknownFromEmpty(percent: Double?, label: String) {
+        #expect(ContextMeterMetrics(percent: percent).percentLabel == label)
+    }
+
+    @Test func usageBarSharesItsWidthAcrossInputOutputAndBothCacheCounts() throws {
+        let proportions = try #require(TokenProportions(input: 20, output: 10, cacheRead: 50, cacheWrite: 20))
+        #expect(proportions.input == 0.2)
+        #expect(proportions.output == 0.1)
+        #expect(proportions.cache == 0.7)
+    }
+
+    @Test func usageBarOmitsEmptySamplesAndDoesNotOverflowLargeTokenCounts() throws {
+        #expect(TokenProportions(input: 0, output: 0, cacheRead: 0, cacheWrite: 0) == nil)
+        let proportions = try #require(TokenProportions(input: -1, output: 0, cacheRead: .max, cacheWrite: .max))
+        #expect(proportions.input == 0)
+        #expect(proportions.output == 0)
+        #expect(proportions.cache == 1)
+    }
+
     @Test func pullRequestBadgeMapsStatesToLabelsAndTones() {
         let open = PullRequestBadgeAppearance(state: .open)
         #expect(open.label == "Open")

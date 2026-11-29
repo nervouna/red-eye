@@ -18,7 +18,6 @@ public struct RedEyeRootView: View {
 
     public var body: some View {
         let layout = windowState.effectiveLayout
-        let needsInputCount = windowState.backgroundNeedsInput.count
         let discoverLibrary = libraryWasActivated && windowState.canDiscoverLibrary
 
         GeometryReader { geometry in
@@ -26,7 +25,7 @@ public struct RedEyeRootView: View {
                 HSplitView {
                     if layout.conversations == .inline {
                         conversationsSidebar
-                            .background(.ultraThinMaterial)
+                            .padding(.top, chromeHeight)
                             .frame(
                                 minWidth: AppPreferences.conversationsWidthRange.lowerBound,
                                 idealWidth: layout.conversationsWidth,
@@ -40,11 +39,11 @@ public struct RedEyeRootView: View {
                             }
                     }
 
-                    ConversationWorkspaceView(windowState: windowState)
+                    conversationPaper(layout: layout)
 
                     if layout.sessionInfo == .inline {
                         sessionInfoInspector
-                            .background(.ultraThinMaterial)
+                            .padding(.top, RedEyeMetrics.paperInset)
                             .frame(
                                 minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
                                 idealWidth: layout.sessionInfoWidth,
@@ -62,6 +61,7 @@ public struct RedEyeRootView: View {
                 if layout.conversations == .overlay {
                     overlayContainer(alignment: .leading) {
                         conversationsSidebar
+                            .padding(.top, chromeHeight)
                             .frame(width: layout.conversationsWidth)
                             .background(.regularMaterial)
                     } onDismiss: {
@@ -78,21 +78,34 @@ public struct RedEyeRootView: View {
                     } onDismiss: {
                         windowState.dismissOverlay(.sessionInfo)
                     }
+                    .padding(.top, layout.conversations == .inline ? chromeHeight : 2 * chromeHeight)
                     .transition(reduceMotion ? .identity : .opacity)
                 }
+            }
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    dragRegion.frame(width: RedEyeMetrics.trafficLightClearance)
+                    leadingControls(showAttention: layout.conversations == .collapsed)
+                }
+                .frame(height: chromeHeight)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.conversations)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.sessionInfo)
             .onAppear {
-                windowState.windowWidth = geometry.size.width
+                windowState.windowWidth = geometry.size.width - paperHorizontalInset
             }
             .onChange(of: geometry.size.width) { _, newWidth in
-                windowState.windowWidth = newWidth
+                windowState.windowWidth = newWidth - paperHorizontalInset
             }
         }
-        .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
+        .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth + paperHorizontalInset, minHeight: 320)
+        .background {
+            VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .tint(RedEyeBrand.accent)
         .navigationTitle(windowState.selectedConversationTitle)
-        .navigationSubtitle(windowState.navigationSubtitle)
         .onChange(of: appearsActive, initial: true) {
             if appearsActive { windowState.application?.keyWindow = windowState }
         }
@@ -118,65 +131,131 @@ public struct RedEyeRootView: View {
         .onChange(of: windowState.boundLibraryPaths) { old, new in
             windowState.persistBoundLibraryReferences(new.filter { !old.contains($0) })
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    windowState.toggleConversations()
-                } label: {
-                    Label(
-                        needsInputCount > 0 ? "Conversations: Needs Input" : "Conversations",
-                        systemImage: needsInputCount > 0 ? "sidebar.left.badge.exclamationmark" : "sidebar.left"
-                    )
-                }
-                .accessibilityLabel(needsInputCount > 0 ? "Show or Hide Conversations, Needs Input" : "Show or Hide Conversations")
-                .accessibilityAddTraits(layout.conversations != .collapsed ? .isSelected : [])
+        .focusedSceneValue(\.windowState, windowState)
+    }
 
-                if needsInputCount > 0 {
-                    Button {
-                        windowState.jumpToNeedsInput()
-                    } label: {
-                        Label("Needs Input (\(needsInputCount))", systemImage: "exclamationmark.bubble")
-                    }
-                    .help("Jump to the next conversation needing input")
-                }
+    private var paperHorizontalInset: CGFloat { 2 * RedEyeMetrics.paperInset }
 
-                Button {
-                    windowState.newConversation()
-                } label: {
-                    Label("New", systemImage: "square.and.pencil")
-                }
-                .accessibilityLabel("New Conversation")
+    private var chromeHeight: CGFloat {
+        RedEyeMetrics.controlHeight + 2 * RedEyeMetrics.paperInset
+    }
+
+    private func leadingControls(showAttention: Bool) -> some View {
+        let needsInputCount = showAttention ? windowState.backgroundNeedsInput.count : 0
+        return HStack(spacing: 3) {
+            chromeButton(
+                needsInputCount > 0 ? "Show or Hide Conversations, Needs Input" : "Show or Hide Conversations",
+                symbol: "sidebar.left"
+            ) {
+                windowState.toggleConversations()
             }
-
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    windowState.findInConversation()
-                } label: {
-                    Label("Find", systemImage: "magnifyingglass")
+            .overlay(alignment: .topTrailing) {
+                if needsInputCount > 0 {
+                    Circle()
+                        .fill(RedEyeBrand.needsInput)
+                        .frame(width: 5, height: 5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .accessibilityLabel("Find in Conversation")
+            }
+            .accessibilityAddTraits(windowState.effectiveLayout.conversations != .collapsed ? .isSelected : [])
 
-                if windowState.session.isRunActive {
-                    Button {
-                        windowState.session.stopRun()
-                    } label: {
-                        Label("Stop Run", systemImage: "stop.circle.fill")
-                    }
-                    .tint(.red)
-                    .disabled(!windowState.session.canStopRun)
-                    .help("Stop active run")
+            chromeButton("New Conversation", symbol: "plus") { windowState.newConversation() }
+            if needsInputCount > 0 {
+                chromeButton("Needs Input (\(needsInputCount))", symbol: "exclamationmark.bubble") {
+                    windowState.jumpToNeedsInput()
                 }
-
-                Button {
-                    windowState.toggleSessionInfo()
-                } label: {
-                    Label("Session Info", systemImage: "sidebar.right")
-                }
-                .accessibilityLabel("Show or Hide Session Info")
-                .accessibilityAddTraits(layout.sessionInfo != .collapsed ? .isSelected : [])
+                .foregroundStyle(RedEyeBrand.needsInput)
+                .help("Jump to the next conversation needing input")
             }
         }
-        .focusedSceneValue(\.windowState, windowState)
+    }
+
+    private func conversationPaper(layout: WindowLayoutResult) -> some View {
+        let shape = RoundedRectangle(cornerRadius: RedEyeMetrics.paperRadius)
+        return VStack(spacing: 0) {
+            conversationHeader(layout: layout)
+            ConversationWorkspaceView(windowState: windowState)
+        }
+        .background {
+            shape.fill(RedEyeBrand.canvasSurface)
+                .shadow(color: .black.opacity(0.10), radius: 5, y: 2)
+        }
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(RedEyeBrand.hairline, lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .padding(RedEyeMetrics.paperInset)
+        .padding(.top, layout.conversations == .inline ? 0 : chromeHeight)
+    }
+
+    private func conversationHeader(layout: WindowLayoutResult) -> some View {
+        HStack(spacing: 8) {
+            Text(windowState.selectedConversationTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .layoutPriority(1)
+            if let path = windowState.selectedWorkspacePath {
+                Text(verbatim: NSString(string: path).abbreviatingWithTildeInPath)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(path)
+            }
+            Spacer(minLength: 0)
+            activityIndicator
+            if windowState.session.isRunActive {
+                chromeButton("Stop Run", symbol: "stop.circle.fill") { windowState.session.stopRun() }
+                    .foregroundStyle(RedEyeBrand.accent)
+                    .disabled(!windowState.session.canStopRun)
+                    .help("Stop active run")
+            }
+            chromeButton("Show or Hide Session Info", symbol: "sidebar.right") {
+                windowState.toggleSessionInfo()
+            }
+            .accessibilityAddTraits(layout.sessionInfo != .collapsed ? .isSelected : [])
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: RedEyeMetrics.controlHeight + RedEyeMetrics.paperInset)
+        .background { dragRegion }
+    }
+
+    private var dragRegion: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var activityIndicator: some View {
+        let controls = windowState.session.controls
+        let activity = windowState.conversationActivity
+        if !controls.blockingDialogs.isEmpty {
+            ConversationStatusSymbol(symbol: "circle.circle", color: RedEyeBrand.needsInput, label: activity)
+        } else if case .interrupted = controls.runPhase {
+            ConversationStatusSymbol(symbol: "exclamationmark.circle.fill", color: RedEyeBrand.accent, label: activity)
+        } else if !activity.isEmpty || controls.workerPhase == .starting || windowState.session.isRunActive {
+            ConversationStatusSymbol(
+                symbol: "circle.dotted",
+                color: RedEyeBrand.working,
+                label: activity.isEmpty ? "Starting…" : activity
+            )
+        }
+    }
+
+    private func chromeButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .frame(width: RedEyeMetrics.controlHeight, height: RedEyeMetrics.controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
+        .help(label)
     }
 
     private struct LibraryDiscoveryTask: Equatable {
@@ -207,7 +286,6 @@ public struct RedEyeRootView: View {
     ) -> some View {
         ZStack(alignment: alignment) {
             Color.black.opacity(0.18)
-                .ignoresSafeArea()
                 .onTapGesture(perform: onDismiss)
 
             content()

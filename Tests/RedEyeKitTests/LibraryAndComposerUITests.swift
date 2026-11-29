@@ -167,36 +167,51 @@ struct LibraryAndComposerUITests {
         }
     }
 
-    @Test func adaptiveSidebarTimestampFormatting() {
+    @Test(arguments: [
+        (-60.0, "now"), (0, "now"), (59, "now"), (60, "1m"), (3599, "59m"),
+        (3600, "1h"), (86399, "23h"), (86400, "1d"), (604799, "6d"),
+        (604800, "1w"), (1209600, "2w")
+    ])
+    func compactRelativeTimestampBoundaries(age: TimeInterval, expected: String) {
+        let now = Date(timeIntervalSince1970: 1_776_268_800)
+        #expect(CompactRelativeTimeFormatter.format(now.addingTimeInterval(-age), now: now) == expected)
+    }
+
+    @Test func compactRelativeTimestampUsesShortDateForOlderItemsAndOmitsUnknownDates() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let locale = Locale(identifier: "en_US_POSIX")
-        let now = calendar.date(from: DateComponents(year: 2026, month: 4, day: 15, hour: 16, minute: 0))!
-        let today = calendar.date(from: DateComponents(year: 2026, month: 4, day: 15, hour: 14, minute: 32))!
-        let yesterday = calendar.date(from: DateComponents(year: 2026, month: 4, day: 14, hour: 9, minute: 15))!
-        let threeDaysAgo = calendar.date(from: DateComponents(year: 2026, month: 4, day: 12, hour: 11, minute: 0))!
-        let older = calendar.date(from: DateComponents(year: 2026, month: 3, day: 20, hour: 10, minute: 0))!
+        let locale = Locale(identifier: "en_US")
+        let now = Date(timeIntervalSince1970: 1_776_268_800)
+        let oldDate = calendar.date(from: DateComponents(year: 2026, month: 1, day: 3))!
 
-        #expect(
-            SidebarTimestampFormatter.format(.distantPast, now: now, calendar: calendar, locale: locale) == ""
-        )
+        #expect(CompactRelativeTimeFormatter.format(.distantPast, now: now) == "")
+        #expect(CompactRelativeTimeFormatter.format(oldDate, now: now, calendar: calendar, locale: locale) == "Jan 3")
+    }
 
-        let todayText = SidebarTimestampFormatter.format(today, now: now, calendar: calendar, locale: locale, isGroupedByDay: true)
-        #expect(todayText.contains("14:32") || todayText.contains("2:32"))
-        #expect(!todayText.contains("2026"))
+    @Test func workspaceSubtitlesDisambiguateVisibleTitlesOutsideDirectorySections() {
+        let client = URL(fileURLWithPath: "/projects/client/web")
+        let server = URL(fileURLWithPath: "/projects/server/web")
+        func row(_ title: String, in workspace: URL) -> LibraryConversationRow {
+            LibraryConversationRow(
+                identity: .draft(SessionHandle()), workingDirectory: workspace, title: title,
+                status: .draft, lastUpdated: .distantPast
+            )
+        }
+        let pinned = row("Fix retries", in: client)
+        let duplicate = row("Fix retries", in: server)
+        let sameWorkspace = row("Fix retries", in: server)
+        let unique = row("Write tests", in: client)
+        let sections = [
+            LibrarySection(id: "pinned", title: "Pinned", rows: [pinned], isPinnedSection: true),
+            LibrarySection(id: "ordinary", title: "Ordinary", rows: [duplicate, sameWorkspace, unique])
+        ]
 
-        let yesterdayGroupedText = SidebarTimestampFormatter.format(yesterday, now: now, calendar: calendar, locale: locale, isGroupedByDay: true)
-        #expect(yesterdayGroupedText.contains("9:15"))
-        #expect(!yesterdayGroupedText.contains("2026"))
-
-        let yesterdayUngroupedText = SidebarTimestampFormatter.format(yesterday, now: now, calendar: calendar, locale: locale, isGroupedByDay: false)
-        #expect(yesterdayUngroupedText == "Yesterday")
-
-        let weekdayText = SidebarTimestampFormatter.format(threeDaysAgo, now: now, calendar: calendar, locale: locale, isGroupedByDay: false)
-        #expect(weekdayText == "Sunday")
-
-        let olderText = SidebarTimestampFormatter.format(older, now: now, calendar: calendar, locale: locale, isGroupedByDay: false)
-        #expect(olderText.contains("Mar") && olderText.contains("20"))
+        let day = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .day, collapsedSectionIDs: [])
+        #expect(day == [pinned.id: "client/web", duplicate.id: "server/web", sameWorkspace.id: "server/web"])
+        let directory = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .workingDirectory, collapsedSectionIDs: [])
+        #expect(directory == [pinned.id: "client/web"])
+        let collapsed = SidebarWorkspaceDisambiguation.subtitles(in: sections, grouping: .status, collapsedSectionIDs: ["pinned"])
+        #expect(collapsed.isEmpty)
     }
 
     @Test func displayedRowIdentityTracksActiveConversationAndSurvivesFailedOpen() async throws {
