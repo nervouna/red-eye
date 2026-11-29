@@ -47,6 +47,9 @@ public final class SessionCoordinator {
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var oversizeCommandID: String?
     @ObservationIgnored private var localHistoryTask: Task<Void, Never>?
+    @ObservationIgnored var localHistoryReader: @Sendable (URL) async throws -> LocalSessionHistoryResult = {
+        try await LocalSessionHistoryReader.read(from: $0)
+    }
 
     public init(state: SessionState = SessionState(), executableURL: URL? = nil, workerFactory: WorkerFactory? = nil) {
         self.state = state
@@ -632,6 +635,21 @@ public final class SessionCoordinator {
             live.directShellOutput = String(live.directShellOutput.suffix(32_768))
         }
         execute(effects)
+        if live.historyOversizeBlocked,
+           live.needsDeferredReconciliation,
+           live.workerPhase == .ready,
+           live.runPhase == .idle,
+           !live.isReconcilingHistory,
+           localHistoryTask == nil,
+           let sessionFile = live.sessionFile,
+           let workerGeneration = worker?.generation {
+            live.needsDeferredReconciliation = false
+            startLocalHistoryFallback(
+                sessionFile: sessionFile,
+                generation: live.generation,
+                workerGeneration: workerGeneration
+            )
+        }
         if deferredPaint {
             schedulePaint()
         } else {
@@ -703,17 +721,14 @@ public final class SessionCoordinator {
         workerGeneration: WorkerGeneration
     ) {
         localHistoryTask?.cancel()
-        let preferredLeafId = live.activeLeafId
         let startedRevision = live.activityRevision
         live.isReconcilingHistory = true
         publish()
 
+        let reader = localHistoryReader
         localHistoryTask = Task { [weak self] in
             do {
-                let result = try await LocalSessionHistoryReader.read(
-                    from: sessionFile,
-                    preferredLeafId: preferredLeafId
-                )
+                let result = try await reader(sessionFile)
                 guard let self else { return }
                 guard !Task.isCancelled,
                       !closing,
@@ -723,6 +738,21 @@ public final class SessionCoordinator {
                     return
                 }
                 localHistoryTask = nil
+                if live.activityRevision != startedRevision {
+                    if live.workerPhase == .ready && live.runPhase == .idle {
+                        live.needsDeferredReconciliation = false
+                        startLocalHistoryFallback(
+                            sessionFile: sessionFile,
+                            generation: generation,
+                            workerGeneration: workerGeneration
+                        )
+                    } else {
+                        live.isReconcilingHistory = false
+                        live.needsDeferredReconciliation = true
+                        publish()
+                    }
+                    return
+                }
                 live.entriesById = result.entriesById
                 live.activeLeafId = result.leafId
                 if let lastEntryId = result.lastEntryId {
@@ -732,10 +762,9 @@ public final class SessionCoordinator {
                     entriesById: result.entriesById,
                     leafId: result.leafId
                 )
-                if live.activityRevision == startedRevision {
-                    live.streamingOverlay.clear()
-                }
+                live.streamingOverlay.clear()
                 live.isReconcilingHistory = false
+                live.needsDeferredReconciliation = false
                 live.historyTruncated = result.truncated
                 live.historyOversizeBlocked = true
                 publish()
