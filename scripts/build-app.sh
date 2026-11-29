@@ -54,11 +54,13 @@ fi
 APP_BUNDLE="$OUTPUT_DIR/Red Eye.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
+RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
 rm -rf "$APP_BUNDLE"
-mkdir -p "$MACOS_DIR"
+mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$EXECUTABLE_PATH" "$MACOS_DIR/RedEye"
 cp "$REPO_ROOT/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+cp "$REPO_ROOT/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 
 if [[ "$CONFIGURATION" == "release" ]]; then
     strip -x "$MACOS_DIR/RedEye"
