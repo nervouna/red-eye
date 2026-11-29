@@ -1,0 +1,124 @@
+[
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdChar": "N",
+    "AXMenuItemCmdModifiers": 0,
+    "path": [
+      "File",
+      "New Conversation"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdChar": "N",
+    "AXMenuItemCmdModifiers": 1,
+    "path": [
+      "File",
+      "New Window"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": false,
+    "AXMenuItemCmdChar": "0",
+    "AXMenuItemCmdModifiers": 2,
+    "path": [
+      "View",
+      "Show/Hide Inspector"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": false,
+    "AXMenuItemCmdChar": "U",
+    "AXMenuItemCmdModifiers": 6,
+    "path": [
+      "Conversation",
+      "Model & Context",
+      "Show Context & Usage"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdChar": "J",
+    "AXMenuItemCmdModifiers": 2,
+    "path": [
+      "Pi",
+      "Models & Behavior Settings…"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdChar": "K",
+    "AXMenuItemCmdModifiers": 2,
+    "path": [
+      "Pi",
+      "Advanced",
+      "Trust, Packages & Updates…"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdModifiers": 0,
+    "path": [
+      "Window",
+      "New Conversation"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdModifiers": 0,
+    "path": [
+      "Help"
+    ],
+    "role": "AXMenuBarItem"
+  },
+  {
+    "AXEnabled": true,
+    "path": [
+      "Help"
+    ],
+    "role": "AXMenu"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdModifiers": 8,
+    "path": [
+      "Help",
+      "Keyboard Shortcuts…"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": true,
+    "AXMenuItemCmdModifiers": 8,
+    "path": [
+      "Help",
+      "Pi Help"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": false,
+    "AXMenuItemCmdModifiers": 8,
+    "path": [
+      "Help",
+      "Installed Release Notes"
+    ],
+    "role": "AXMenuItem"
+  },
+  {
+    "AXEnabled": false,
+    "AXMenuItemCmdModifiers": 8,
+    "path": [
+      "Help",
+      "Report a Bug…"
+    ],
+    "role": "AXMenuItem"
+  }
+]

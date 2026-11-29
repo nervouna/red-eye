@@ -1,0 +1,78 @@
+[
+  {
+    "stage": "01-empty-before-opening-menus",
+    "ordered_menu_bar": [
+      "File",
+      "Edit",
+      "View",
+      "Conversation",
+      "Workspace",
+      "Pi",
+      "Window",
+      "Help"
+    ],
+    "matched_canonical_sha256": "2654fb6332bd90ec98bdf71cef7da5fa9d391267a935f55e76b12843323a1245",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    }
+  },
+  {
+    "stage": "02-passive-preview",
+    "ordered_menu_bar": [
+      "File",
+      "Edit",
+      "View",
+      "Conversation",
+      "Workspace",
+      "Pi",
+      "Window",
+      "Help"
+    ],
+    "matched_canonical_sha256": "2654fb6332bd90ec98bdf71cef7da5fa9d391267a935f55e76b12843323a1245",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    }
+  },
+  {
+    "stage": "04-second-window",
+    "ordered_menu_bar": [
+      "File",
+      "Edit",
+      "View",
+      "Conversation",
+      "Workspace",
+      "Pi",
+      "Window",
+      "Help"
+    ],
+    "matched_canonical_sha256": "2654fb6332bd90ec98bdf71cef7da5fa9d391267a935f55e76b12843323a1245",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    }
+  },
+  {
+    "stage": "05-settings",
+    "ordered_menu_bar": [
+      "File",
+      "Edit",
+      "View",
+      "Conversation",
+      "Workspace",
+      "Pi",
+      "Window",
+      "Help"
+    ],
+    "matched_canonical_sha256": "2654fb6332bd90ec98bdf71cef7da5fa9d391267a935f55e76b12843323a1245",
+    "native_menuitem_counts": {
+      "Conversation": 38,
+      "Workspace": 17,
+      "Pi": 41
+    }
+  }
+]
