@@ -476,6 +476,9 @@ actor ScriptedSessionWorker: PiRPCWorkerClient {
     private var switchOverride: URL?
     private var shouldHoldMessages = false
     private var pendingMessages: CheckedContinuation<PiRPCResponse, Error>?
+    private var shouldHoldGetEntries = false
+    private var pendingGetEntries: CheckedContinuation<PiRPCResponse, Error>?
+    private var getEntriesWaiting: CheckedContinuation<Void, Never>?
     private(set) var didStop = false
     private(set) var wasStarted = false
     private(set) var previousWasStoppedAtLaunch = false
@@ -498,6 +501,18 @@ actor ScriptedSessionWorker: PiRPCWorkerClient {
     func setVeto(_ veto: Bool) { self.veto = veto }
     func redirectSwitch(to file: URL?) { switchOverride = file }
     func holdMessages() { shouldHoldMessages = true }
+    func holdGetEntries() { shouldHoldGetEntries = true }
+
+    func waitForGetEntries() async {
+        if pendingGetEntries != nil { return }
+        await withCheckedContinuation { getEntriesWaiting = $0 }
+    }
+
+    func releaseGetEntries() {
+        shouldHoldGetEntries = false
+        pendingGetEntries?.resume(returning: currentEntries)
+        pendingGetEntries = nil
+    }
 
     func releaseMessages() {
         shouldHoldMessages = false
@@ -513,6 +528,10 @@ actor ScriptedSessionWorker: PiRPCWorkerClient {
         didStop = true
         pendingMessages?.resume(throwing: PiRPCWorkerError.workerStopped)
         pendingMessages = nil
+        pendingGetEntries?.resume(throwing: PiRPCWorkerError.workerStopped)
+        pendingGetEntries = nil
+        getEntriesWaiting?.resume()
+        getEntriesWaiting = nil
         publish(.terminated(exitCode: 0, unexpected: false))
         stream.finish()
     }
@@ -535,8 +554,14 @@ actor ScriptedSessionWorker: PiRPCWorkerClient {
                 "autoCompactionEnabled": .bool(true), "steeringMode": .string("one-at-a-time"),
                 "followUpMode": .string("one-at-a-time"), "messageCount": .number(1), "pendingMessageCount": .number(0)
             ])
+        case .getEntries where shouldHoldGetEntries:
+            return try await withCheckedThrowingContinuation { continuation in
+                pendingGetEntries = continuation
+                getEntriesWaiting?.resume()
+                getEntriesWaiting = nil
+            }
         case .getEntries:
-            return reply(["leafId": .string("seed"), "entries": .array([seed])])
+            return currentEntries
         case .prompt(message: "Start delayed run", images: nil, streamingBehavior: nil):
             return reply(["disposition": .string("started")])
         case .prompt:
@@ -592,6 +617,13 @@ actor ScriptedSessionWorker: PiRPCWorkerClient {
         default:
             return PiRPCResponse(success: false, error: "Unexpected fixture command: \(command.wireType)")
         }
+    }
+
+    private var currentEntries: PiRPCResponse {
+        let seed: JSONValue = .object(["id": .string("seed"), "type": .string("message"), "message": .object([
+            "role": .string("user"), "content": .string("Saved turn")
+        ])])
+        return reply(["leafId": .string("seed"), "entries": .array([seed])])
     }
 
     private var currentMessages: PiRPCResponse {

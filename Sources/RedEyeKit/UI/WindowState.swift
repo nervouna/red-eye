@@ -463,7 +463,6 @@ public final class WindowState {
            let file = existing.controls.sessionFile,
            !existing.ownsWorker,
            existing.controls.workerPhase == .dormant,
-           existing.transcript.authoritativeRows.isEmpty,
            !existing.controls.isReconcilingHistory {
             existing.previewSavedSession(sessionFile: file, workingDirectory: existing.controls.workingDirectory)
         }

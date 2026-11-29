@@ -839,6 +839,49 @@ struct SessionCoordinatorTests {
         #expect(session.state.sessionFile == SessionRegistry.canonicalSessionFileURL(fileB))
     }
 
+    @Test func previewSavedSessionReloadsWhenBackingFileChangesExternallyWithoutStartingWorker() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "external-update.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        func encodeLine(_ object: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: object) + Data("\n".utf8)
+        }
+
+        var body = Data()
+        body.append(try encodeLine(["type": "session", "version": 3, "id": "sess-ext", "timestamp": timestamp, "cwd": workspace.path]))
+        body.append(try encodeLine(["type": "session_info", "id": "info-1", "parentId": NSNull(), "name": "Initial Name"]))
+        body.append(try encodeLine(["type": "message", "id": "e1", "parentId": "info-1", "message": ["role": "user", "content": "First turn"]]))
+        try body.write(to: sessionFile)
+
+        var launches = 0
+        let session = SessionCoordinator { _, _ in
+            launches += 1
+            return ConversationWorker(generation: UInt64(launches), sessionFile: sessionFile)
+        }
+
+        session.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+        #expect(launches == 0)
+        #expect(session.state.sessionName == "Initial Name")
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1")])
+
+        body.append(try encodeLine(["type": "session_info", "id": "info-2", "parentId": "e1", "name": "Renamed Externally"]))
+        body.append(try encodeLine(["type": "message", "id": "e2", "parentId": "info-2", "message": ["role": "assistant", "content": [["type": "text", "text": "External reply"]]]]))
+        try body.write(to: sessionFile)
+
+        session.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+        #expect(launches == 0)
+        #expect(!session.ownsWorker)
+        #expect(session.state.workerPhase == .dormant)
+        #expect(session.state.sessionName == "Renamed Externally")
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [

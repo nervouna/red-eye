@@ -150,8 +150,10 @@ extension WindowState {
         case .clone:
             Task {
                 await runComposerAction(on: target) {
-                    if target.controls.workerPhase == .dormant {
-                        await target.ensureResumedForLiveAction()
+                    if target.controls.workerPhase == .dormant
+                        || target.controls.workerPhase == .starting
+                        || target.controls.isReconcilingHistory {
+                        await target.ensureResumedForLiveAction(waitForReconciliation: true)
                     }
                     try await target.cloneCurrentBranch()
                 }

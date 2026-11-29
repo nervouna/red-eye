@@ -483,6 +483,108 @@ struct LibraryAndComposerUITests {
         #expect(TranscriptTimelineView.displayMode(for: populatedState, isReconcilingHistory: false) == .timeline)
     }
 
+    @Test func cloneSlashCommandOnDormantPreviewWaitsForPostResumeReconciliation() async throws {
+        try await withLibrary { window, _, worker, saved in
+            let header = try JSONEncoder().encode(["type": "session", "id": "fixture", "cwd": saved.deletingLastPathComponent().path])
+            let message = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "id": "seed",
+                "message": ["role": "user", "content": "Saved turn"]
+            ])
+            try (header + Data("\n".utf8) + message + Data("\n".utf8)).write(to: saved)
+
+            await worker.holdGetEntries()
+            window.composerDidPresent()
+            await window.discoverLibrary()
+            let row = try #require(window.libraryRows.first { $0.sessionFile?.path == saved.path })
+            await window.activateLibraryRow(row)
+            #expect(window.session.controls.workerPhase == .dormant)
+            #expect(await worker.commands.isEmpty)
+
+            window.draftText = "/clone"
+            window.submitDraft()
+
+            await worker.waitForGetEntries()
+            #expect(window.session.controls.isReconcilingHistory)
+            #expect(!(await worker.commands.contains(.clone)))
+            #expect(window.composerError == nil)
+
+            await worker.releaseGetEntries()
+            try await eventually {
+                window.session.controls.sessionFile?.lastPathComponent == "clone.jsonl"
+                    && !window.session.controls.isReconcilingHistory
+            }
+            #expect(window.composerError == nil)
+            #expect(await worker.commands.contains(.clone))
+        }
+    }
+
+    @Test func reselectingAndRefreshingDormantPreviewReflectsExternalSessionUpdates() async throws {
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        let root = temp.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = root.appending(path: "a.jsonl")
+        let fileB = root.appending(path: "b.jsonl")
+
+        func encodeLine(_ object: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: object) + Data("\n".utf8)
+        }
+
+        var dataA = Data()
+        dataA.append(try encodeLine(["type": "session", "id": "sess-a", "cwd": root.path]))
+        dataA.append(try encodeLine(["type": "session_info", "id": "info-1", "name": "Initial Title"]))
+        dataA.append(try encodeLine(["type": "message", "id": "a1", "parentId": "info-1", "message": ["role": "user", "content": "First"]]))
+        try dataA.write(to: fileA)
+
+        var dataB = Data()
+        dataB.append(try encodeLine(["type": "session", "id": "sess-b", "cwd": root.path]))
+        dataB.append(try encodeLine(["type": "message", "id": "b1", "parentId": NSNull(), "message": ["role": "user", "content": "Other"]]))
+        try dataB.write(to: fileB)
+
+        let worker = ScriptedSessionWorker(generation: 1, file: fileA)
+        let registry = SessionRegistry(workerFactory: { _, _ in worker })
+        let window = WindowState(preferences: .init(showSessionInfo: false), preferencesStore: nil,
+                                 sessionRegistry: registry, libraryEnvironment: ["PI_CODING_AGENT_SESSION_DIR": root.path])
+
+        window.composerDidPresent()
+        await window.discoverLibrary()
+        let rowA = try #require(window.libraryRows.first { $0.sessionFile?.path == fileA.path })
+        let rowB = try #require(window.libraryRows.first { $0.sessionFile?.path == fileB.path })
+
+        await window.activateLibraryRow(rowA)
+        #expect(window.session.controls.sessionName == "Initial Title")
+        #expect(window.session.transcript.rows.map(\.id) == [.entry("a1")])
+        #expect(await worker.commands.isEmpty)
+
+        await window.activateLibraryRow(rowB)
+        #expect(window.session.transcript.rows.map(\.id) == [.entry("b1")])
+
+        dataA.append(try encodeLine(["type": "session_info", "id": "info-2", "parentId": "a1", "name": "Updated Title"]))
+        dataA.append(try encodeLine(["type": "message", "id": "a2", "parentId": "info-2", "message": ["role": "assistant", "content": [["type": "text", "text": "Second"]]]]))
+        try dataA.write(to: fileA)
+
+        await window.activateLibraryRow(rowA)
+        #expect(window.session.controls.sessionName == "Updated Title")
+        #expect(window.selectedConversationTitle == "Updated Title")
+        #expect(window.session.transcript.rows.map(\.id) == [.entry("a1"), .entry("a2")])
+        #expect(await worker.commands.isEmpty)
+
+        dataA.append(try encodeLine(["type": "session_info", "id": "info-3", "parentId": "a2", "name": "Refreshed Title"]))
+        dataA.append(try encodeLine(["type": "message", "id": "a3", "parentId": "info-3", "message": ["role": "user", "content": "Third"]]))
+        try dataA.write(to: fileA)
+
+        window.refreshLibrary()
+        await window.session.waitForPreviewLoad()
+        #expect(window.session.controls.sessionName == "Refreshed Title")
+        #expect(window.selectedConversationTitle == "Refreshed Title")
+        #expect(window.session.transcript.rows.map(\.id) == [.entry("a1"), .entry("a2"), .entry("a3")])
+        #expect(await worker.commands.isEmpty)
+
+        await registry.shutdownAllWorkers()
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {

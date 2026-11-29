@@ -79,6 +79,15 @@ extension WindowState {
         libraryDiscoveryComplete = false
         unavailableLibraryRoots = []
         libraryScanRevision += 1
+        for coordinator in sessionRegistry.sessions.values where !coordinator.ownsWorker {
+            coordinator.invalidatePreviewCache()
+        }
+        let current = session
+        if !current.ownsWorker,
+           current.controls.workerPhase == .dormant,
+           let file = current.controls.sessionFile {
+            current.previewSavedSession(sessionFile: file, workingDirectory: current.controls.workingDirectory)
+        }
     }
 
     var libraryRows: [LibraryConversationRow] {
