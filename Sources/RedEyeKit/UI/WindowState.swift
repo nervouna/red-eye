@@ -312,8 +312,6 @@ public final class WindowState {
 
     var shouldShowWorkspaceBanner: Bool {
         Self.shouldShowWorkspaceBanner(
-            canChooseWorkspace: canChooseWorkspace,
-            hasWorkspace: selectedWorkspacePath != nil,
             canResume: canResume,
             hasMissingWorkspace: hasMissingWorkspace,
             isTemporary: temporaryDrafts.contains(activeDraftHandle),
@@ -322,19 +320,12 @@ public final class WindowState {
     }
 
     nonisolated static func shouldShowWorkspaceBanner(
-        canChooseWorkspace: Bool,
-        hasWorkspace: Bool,
         canResume: Bool,
         hasMissingWorkspace: Bool,
         isTemporary: Bool,
         workerPhase: WorkerPhase
     ) -> Bool {
-        if canChooseWorkspace && !hasWorkspace { return true }
-        if canResume { return true }
-        if hasMissingWorkspace { return true }
-        if isTemporary { return true }
-        if workerPhase == .starting { return true }
-        return false
+        canResume || hasMissingWorkspace || isTemporary || workerPhase == .starting
     }
 
     public var selectedWorkspacePath: String? {

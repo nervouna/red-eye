@@ -11,6 +11,7 @@ struct TranscriptTimelineView: View {
     let navigation: TranscriptNavigation?
     @Binding var selection: TimelineRowIdentity?
     let inspect: () -> Void
+    let chooseWorkspace: (() -> Void)?
     let saveOffset: (CGFloat?) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didRestoreOffset = false
@@ -22,7 +23,10 @@ struct TranscriptTimelineView: View {
         let state = session.transcript
         let rows = state.rows
         if rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
-            EmptyConversationView(directory: session.librarySummary.directory ?? session.controls.workingDirectory)
+            EmptyConversationView(
+                directory: session.librarySummary.directory ?? session.controls.workingDirectory,
+                chooseWorkspace: chooseWorkspace
+            )
         } else {
             timeline(state, rows: rows)
         }
@@ -31,7 +35,7 @@ struct TranscriptTimelineView: View {
     private func timeline(_ state: SessionTranscript, rows: [TimelineRow]) -> some View {
         let projection = ToolProjection(rows: rows, tools: state.tools)
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 18) {
+            LazyVStack(alignment: .leading, spacing: 22) {
                 if state.historyTruncated {
                     TimelineBanner(title: "Older History Unavailable", text: "This history exceeds the RPC record limit. Open the session in Pi to see the complete history.")
                 }
@@ -41,7 +45,7 @@ struct TranscriptTimelineView: View {
                         TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
                             .equatable()
                             .id(row.id)
-                            .background(selection == row.id ? Color.accentColor.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
+                            .background(selection == row.id ? RedEyeBrand.accent.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
                             .simultaneousGesture(TapGesture().onEnded { selection = row.id })
                             .contextMenu {
                                 Button("Copy Message") { copyToPasteboard(row.copyableText) }
@@ -61,7 +65,7 @@ struct TranscriptTimelineView: View {
                 }
             }
             .scrollTargetLayout()
-            .frame(maxWidth: 800)
+            .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
             .padding(16)
         }
@@ -106,7 +110,7 @@ struct TranscriptTimelineView: View {
                         .padding(.vertical, 7)
                         .background(.ultraThinMaterial, in: Capsule())
                         .overlay {
-                            Capsule().strokeBorder(.quaternary, lineWidth: 1)
+                            Capsule().strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
                         }
                         .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                 }
@@ -183,14 +187,41 @@ private struct ScrollExtent: Equatable {
     let bottom: CGFloat
 }
 
+enum ToolLogTarget {
+    static func label(arguments: JSONValue?, fallback: String) -> String {
+        let value: JSONValue?
+        if let arguments {
+            value = arguments
+        } else if fallback.hasPrefix("{") {
+            value = try? JSONDecoder().decode(JSONValue.self, from: Data(fallback.utf8))
+        } else {
+            return fallback
+        }
+        for key in ["path", "file_path", "command", "pattern", "query", "url"] {
+            if let target = value?[key]?.stringValue, !target.isEmpty {
+                return target
+            }
+        }
+        if value?.objectValue?.isEmpty == true { return "" }
+        return value?.stringValue ?? fallback
+    }
+}
+
 private struct ToolCard: Equatable, Identifiable {
+    enum Status: String {
+        case requested = "Requested"
+        case active = "Running"
+        case finished = "Finished"
+        case failed = "Failed"
+    }
+
     let id: String
     let name: String
+    let target: String
     let arguments: String
     let output: String
     let result: [ContentBlock]?
-    let active: Bool
-    let failed: Bool
+    let status: Status
 }
 
 private struct ToolProjection {
@@ -217,8 +248,8 @@ private struct ToolProjection {
     func cards(for row: TimelineRow) -> [String: ToolCard] {
         guard case let .assistant(blocks, _, _, _) = row.content else { return [:] }
         var cards: [String: ToolCard] = [:]
-        for case let .toolCall(blockID, id, name, arguments, _) in blocks {
-            cards[blockID] = card(key: blockID, callID: id, name: name, arguments: arguments)
+        for case let .toolCall(blockID, id, name, arguments, value) in blocks {
+            cards[blockID] = card(key: blockID, callID: id, name: name, arguments: arguments, value: value)
         }
         return cards
     }
@@ -234,16 +265,23 @@ private struct ToolProjection {
             .map { card(key: $0.id, callID: $0.id, name: $0.toolName, arguments: $0.argsSummary) }
     }
 
-    private func card(key: String, callID: String, name: String, arguments: String) -> ToolCard {
+    private func card(key: String, callID: String, name: String, arguments: String, value: JSONValue? = nil) -> ToolCard {
         let live = tools[callID]
+        let title = name.isEmpty ? (live?.toolName ?? "Tool") : name
+        let details = arguments.isEmpty ? (live?.argsSummary ?? "") : arguments
+        let target = ToolLogTarget.label(arguments: value, fallback: details)
         if case let .toolResult(_, _, content, failed, _) = results[callID] {
-            return ToolCard(id: key, name: name, arguments: arguments, output: "", result: content, active: false, failed: failed)
+            return ToolCard(id: key, name: title, target: target, arguments: details,
+                            output: "", result: content, status: failed ? .failed : .finished)
         }
-        return ToolCard(
-            id: key, name: name.isEmpty ? (live?.toolName ?? "Tool") : name,
-            arguments: arguments.isEmpty ? (live?.argsSummary ?? "") : arguments,
-            output: live?.output ?? "", result: nil, active: live?.isActive == true, failed: live?.isError == true
-        )
+        return ToolCard(id: key, name: title, target: target, arguments: details,
+                        output: live?.output ?? "", result: nil, status: status(of: live))
+    }
+
+    private func status(of live: ToolCallItem?) -> ToolCard.Status {
+        guard let live else { return .requested }
+        if live.isError { return .failed }
+        return live.isActive ? .active : .finished
     }
 }
 
@@ -259,8 +297,7 @@ private struct TranscriptRowView: View, Equatable {
             turn("You", blocks: blocks, streaming: false)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
-                .frame(maxWidth: 720, alignment: .leading)
+                .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 10))
         case let .assistant(blocks, streaming, stopReason, error):
             turn("Assistant", blocks: blocks, streaming: streaming)
             if let error {
@@ -271,8 +308,11 @@ private struct TranscriptRowView: View, Equatable {
                     .frame(maxWidth: 720, alignment: .leading)
             }
         case let .toolResult(id, name, content, failed, _):
-            ToolDisclosureView(card: ToolCard(id: id, name: name, arguments: "", output: "", result: content, active: false, failed: failed),
-                               expansion: toolExpansion)
+            ToolDisclosureView(
+                card: ToolCard(id: id, name: name, target: "", arguments: "", output: "",
+                               result: content, status: failed ? .failed : .finished),
+                expansion: toolExpansion
+            )
                 .frame(maxWidth: 720, alignment: .leading)
         case let .bashExecution(command, output, exitCode, cancelled, truncated, excluded):
             TimelineBanner(title: shellTitle(exitCode, cancelled, truncated, excluded), text: "\(command)\n\(output)", failed: (exitCode ?? 0) != 0)
@@ -297,10 +337,6 @@ private struct TranscriptRowView: View, Equatable {
 
     private func turn(_ title: String, blocks: [ContentBlock], streaming: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
             ForEach(blocks.filter { block in
                 if case .thinking = block { return showThinking }
                 return true
@@ -315,6 +351,8 @@ private struct TranscriptRowView: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
     }
 
     private func shellTitle(_ code: Int?, _ cancelled: Bool, _ truncated: Bool, _ excluded: Bool) -> String {
@@ -348,6 +386,9 @@ private struct TranscriptBlockView: View, Equatable {
 private struct ToolDisclosureView: View, Equatable {
     let card: ToolCard
     let expansion: ToolExpansion
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.displayScale) private var displayScale
     @State private var expanded = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -355,74 +396,120 @@ private struct ToolDisclosureView: View, Equatable {
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
+        VStack(alignment: .leading, spacing: 3) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    statusIcon
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    HStack(spacing: 0) {
+                        Text(verbatim: card.name)
+                            .font(.system(size: 13, weight: .medium))
+                            .layoutPriority(1)
+                        if !card.target.isEmpty {
+                            Text(verbatim: "(\(card.target))")
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .lineLimit(1)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue("\(card.status.rawValue), \(expanded ? "Expanded" : "Collapsed")")
+            .help(card.status.rawValue)
+
+            if expanded {
+                output
+            } else if card.status == .failed {
+                let error = card.result.map(blockText) ?? card.output
+                if !error.isEmpty {
+                    Text(verbatim: error)
+                        .font(.caption)
+                        .foregroundStyle(RedEyeBrand.accent)
+                        .lineLimit(3)
+                        .modifier(ToolOutputGuide(lineWidth: 1 / displayScale))
+                }
+            }
+        }
+        .onChange(of: expansion, initial: true) { expanded = expansion.expanded }
+    }
+
+    private var output: some View {
+        VStack(alignment: .leading, spacing: 6) {
             if !card.arguments.isEmpty { Text(verbatim: card.arguments).font(.callout.monospaced()) }
             if let result = card.result {
                 ForEach(result) { block in TranscriptBlockView(block: block, streaming: false).equatable() }
             } else if !card.output.isEmpty {
                 Text(verbatim: card.output).font(.callout.monospaced())
             }
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    statusIcon
-                    Text(verbatim: card.name)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                    if !card.arguments.isEmpty {
-                        Text(verbatim: card.arguments)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 8)
-                    Text(status)
-                        .font(.caption)
-                        .foregroundStyle(card.failed ? Color.red : Color.secondary)
-                }
-                if card.failed {
-                    let error = card.result.map(blockText) ?? card.output
-                    if !error.isEmpty {
-                        Text(verbatim: error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .lineLimit(3)
-                    }
-                }
+        }
+        .modifier(ToolOutputGuide(lineWidth: 1 / displayScale))
+    }
+
+    @ViewBuilder private var statusIcon: some View {
+        switch card.status {
+        case .requested:
+            if differentiateWithoutColor {
+                Circle().strokeBorder(.secondary.opacity(0.55), lineWidth: 1)
+            } else {
+                Circle().fill(.secondary.opacity(0.45))
             }
-        }
-        .padding(8)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-        .textSelection(.enabled)
-        .onChange(of: expansion, initial: true) { expanded = expansion.expanded }
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        if card.active {
-            ProgressView()
-                .controlSize(.mini)
-        } else if card.failed {
+        case .active:
+            if reduceMotion {
+                Circle().strokeBorder(RedEyeBrand.working, lineWidth: 1.25)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .controlSize(.mini)
+                    .fixedSize()
+                    .scaleEffect(0.55)
+                    .tint(RedEyeBrand.working)
+            }
+        case .finished:
+            if differentiateWithoutColor {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(RedEyeBrand.working)
+            } else {
+                Circle().fill(RedEyeBrand.working)
+            }
+        case .failed:
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.red)
-        } else if card.result != nil || !card.output.isEmpty {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.callout)
-                .foregroundStyle(.green)
-        } else {
-            Image(systemName: "clock")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 7))
+                .foregroundStyle(RedEyeBrand.accent)
         }
     }
+}
 
-    private var status: String {
-        if card.active { return "Running" }
-        if card.failed { return "Failed" }
-        if card.result != nil || !card.output.isEmpty { return "Finished" }
-        return "Requested"
+private struct ToolOutputGuide: ViewModifier {
+    let lineWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, 12)
+            .padding(.bottom, 4)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(RedEyeBrand.hairline)
+                    .frame(width: lineWidth)
+            }
+            .overlay(alignment: .bottomLeading) {
+                Rectangle()
+                    .fill(RedEyeBrand.hairline)
+                    .frame(width: 7, height: lineWidth)
+            }
+            .padding(.leading, 3)
+            .textSelection(.enabled)
     }
 }
 
@@ -433,14 +520,16 @@ private struct TimelineBanner: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: title).font(.headline).foregroundStyle(failed ? Color.red : Color.primary)
+            Text(verbatim: title).font(.callout.weight(.medium))
+                .foregroundStyle(failed ? RedEyeBrand.accent : .secondary)
             if !text.isEmpty {
-                Text(verbatim: text).textSelection(.enabled)
+                Text(verbatim: text)
+                    .font(.system(size: 14))
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -479,54 +568,39 @@ private struct BoundedImagePreview: View {
 
 private struct EmptyConversationView: View {
     let directory: URL?
+    let chooseWorkspace: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             if let directory {
-                VStack(spacing: 4) {
-                    Label(directory.lastPathComponent, systemImage: "folder")
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text(NSString(string: directory.path).abbreviatingWithTildeInPath)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            } else {
-                VStack(spacing: 4) {
-                    Label("New Conversation", systemImage: "bubble.left.and.text.bubble.right")
-                        .font(.title3.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text("Choose a workspace above or start typing below.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                Label(directory.lastPathComponent, systemImage: "folder")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                    .help(directory.path)
+            } else if let chooseWorkspace {
+                Button("Choose Workspace…", systemImage: "folder.badge.plus", action: { chooseWorkspace() })
+                    .buttonStyle(ComposerControlStyle())
             }
-
-            HStack(spacing: 14) {
+            HStack(spacing: 8) {
                 hintBadge("/", label: "Commands")
                 hintBadge("@", label: "Files")
                 hintBadge("!", label: "Shell")
             }
-            .foregroundStyle(.tertiary)
         }
+        .font(.system(size: 14, weight: .medium))
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
     }
 
     private func hintBadge(_ key: String, label: String) -> some View {
-        HStack(spacing: 5) {
-            Text(key)
-                .font(.caption.monospaced().weight(.medium))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
-            Text(label)
-                .font(.caption)
-        }
+        Text(key)
+            .font(.caption.monospaced().weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 22, height: 20)
+            .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityLabel("\(key), \(label)")
+            .help(label)
     }
 }
 

@@ -91,6 +91,17 @@ struct LibraryAndComposerUITests {
         }
     }
 
+    @Test(arguments: [
+        (#"{"path":"auth/retry.swift","offset":4}"#, "auth/retry.swift"),
+        (#"{"command":"swift test"}"#, "swift test"),
+        (#"{"custom":42}"#, #"{"custom":42}"#),
+        ("raw target", "raw target"),
+        ("{}", "")
+    ])
+    func toolLogShowsATargetWithoutLosingUnknownArguments(arguments: String, expected: String) {
+        #expect(ToolLogTarget.label(arguments: nil, fallback: arguments) == expected)
+    }
+
     @Test func sharedContextStartsUnknownAndUsesLiveStats() async throws {
         try await withLibrary { window, _, _, saved in
             #expect(window.session.contextUsage.ringDisplayText == "-")

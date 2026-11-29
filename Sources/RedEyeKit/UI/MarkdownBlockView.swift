@@ -186,13 +186,14 @@ struct MarkdownBlockView: View, Equatable {
         Group {
             if isStreaming {
                 Text(verbatim: text)
-                    .lineSpacing(3)
                     .frame(maxWidth: 720, alignment: .leading)
             } else {
                 FinalMarkdownView(text: text)
                     .id(text)
             }
         }
+        .font(.system(size: 14))
+        .lineSpacing(4)
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
             MarkdownDocument.isSafeLink(url) ? .systemAction : .discarded
@@ -219,7 +220,7 @@ private struct FinalMarkdownView: View {
                 }
             } else {
                 Text(verbatim: text)
-                    .lineSpacing(3)
+                    .frame(maxWidth: 720, alignment: .leading)
             }
         }
         .task {
@@ -240,7 +241,6 @@ private struct FinalMarkdownView: View {
                 .accessibilityAddTraits(.isHeader)
         case let .paragraph(text):
             InlineMarkdownView(text: text)
-                .lineSpacing(3)
                 .frame(maxWidth: 720, alignment: .leading)
         case let .unorderedList(items):
             VStack(alignment: .leading, spacing: 4) {
@@ -249,7 +249,6 @@ private struct FinalMarkdownView: View {
                         Text("•")
                             .foregroundStyle(.secondary)
                         InlineMarkdownView(text: items[index])
-                            .lineSpacing(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.leading, 8)
@@ -262,10 +261,9 @@ private struct FinalMarkdownView: View {
                     let (itemNumber, overflow) = start.addingReportingOverflow(index)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(overflow ? "\(start)+" : "\(itemNumber).")
-                            .font(.body.monospacedDigit())
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
                         InlineMarkdownView(text: items[index])
-                            .lineSpacing(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.leading, 8)
@@ -274,14 +272,13 @@ private struct FinalMarkdownView: View {
             .frame(maxWidth: 720, alignment: .leading)
         case let .blockquote(text):
             InlineMarkdownView(text: text)
-                .lineSpacing(3)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .padding(.vertical, 2)
                 .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Color.secondary.opacity(0.45))
-                        .frame(width: 3)
+                    Capsule()
+                        .fill(RedEyeBrand.accent.opacity(0.45))
+                        .frame(width: 2.5)
                 }
                 .frame(maxWidth: 720, alignment: .leading)
         case .thematicBreak:
@@ -290,7 +287,7 @@ private struct FinalMarkdownView: View {
                 .frame(maxWidth: 720, alignment: .leading)
         case let .code(language, text):
             MarkdownCodeBlockView(language: language, text: text)
-                .frame(maxWidth: 800, alignment: .leading)
+                .frame(maxWidth: 760, alignment: .leading)
         }
     }
 }
@@ -316,25 +313,22 @@ private struct MarkdownCodeBlockView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .foregroundStyle(copied ? Color.accentColor : Color.secondary)
+                .foregroundStyle(copied ? RedEyeBrand.working : .secondary)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-
-            Divider()
+            .padding(.top, 8)
+            .padding(.bottom, 4)
 
             ScrollView(.horizontal) {
                 Text(verbatim: text)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .lineSpacing(2)
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(10)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
             }
         }
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.quaternary, lineWidth: 1)
-        }
+        .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 8))
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(1.5))
