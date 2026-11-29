@@ -63,7 +63,7 @@ struct NativeCompositionTests {
 
         func verifySplitFits(width: CGFloat, paneCount: Int) async throws {
             window.setContentSize(NSSize(width: width, height: 660))
-            try await settleLayout(in: host) {
+            try await settleLayout(in: host, description: "\(width) pt, \(paneCount) panes") {
                 state.windowWidth == width && splitView(in: host)?.arrangedSubviews.count == paneCount
             }
             let split = try #require(splitView(in: host))
@@ -89,22 +89,31 @@ struct NativeCompositionTests {
     }
 
     private func offscreenWindow(_ host: NSView, size: NSSize) -> NSWindow {
+        _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.contentView = host
-        host.layoutSubtreeIfNeeded()
+        render(host)
         return window
     }
 
-    private func settleLayout(in host: NSView, until ready: () -> Bool) async throws {
-        for _ in 0..<50 {
-            host.layoutSubtreeIfNeeded()
+    private func settleLayout(in host: NSView, description: String = "edit detail", until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            render(host)
             if ready() { return }
             try await Task.sleep(for: .milliseconds(10))
-        }
-        try #require(ready())
+        } while ContinuousClock.now < deadline
+        let detail = "\(description): host \(host.bounds), split panes \(splitView(in: host)?.arrangedSubviews.count ?? 0), text \(selectableText(in: host))"
+        try #require(ready(), Comment(rawValue: detail))
+    }
+
+    private func render(_ host: NSView) {
+        host.superview?.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        host.display()
     }
 
     private func descendants(of view: NSView) -> [NSView] {
@@ -116,6 +125,22 @@ struct NativeCompositionTests {
     }
 
     private func selectableText(in host: NSView) -> [String] {
-        descendants(of: host).compactMap { $0.accessibilityValue() as? String }
+        accessibilityElements(in: host).compactMap { $0.accessibilityValue() as? String }
+    }
+
+    private func accessibilityElements(in root: NSAccessibilityProtocol) -> [NSAccessibilityProtocol] {
+        var pending = [root]
+        var seen = Set<ObjectIdentifier>()
+        var elements: [NSAccessibilityProtocol] = []
+        while let element = pending.popLast() {
+            guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
+            elements.append(element)
+            let children = element.accessibilityChildren() ?? []
+            pending += children.compactMap { $0 as? NSAccessibilityProtocol }
+            if let view = element as? NSView {
+                pending += view.subviews
+            }
+        }
+        return elements
     }
 }
