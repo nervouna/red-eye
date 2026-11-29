@@ -78,4 +78,11 @@ struct MarkdownRendererTests {
             .orderedList(start: 4, items: ["Resume at step four", "Finish"])
         ])
     }
+
+    @Test func treatsOversizedOrderedListMarkerAsParagraph() {
+        let blocks = MarkdownDocument.blocks("9223372036854775807. First")
+        #expect(blocks == [
+            .paragraph("9223372036854775807. First")
+        ])
+    }
 }

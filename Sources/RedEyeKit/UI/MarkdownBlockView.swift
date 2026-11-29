@@ -151,7 +151,7 @@ struct MarkdownDocument {
 
     private static func parseOrderedListItem(_ trimmed: String) -> (number: Int, text: String)? {
         let digits = trimmed.prefix { $0.isASCII && $0.isNumber }
-        guard !digits.isEmpty, let number = Int(digits) else { return nil }
+        guard !digits.isEmpty, digits.count <= 9, let number = Int(digits) else { return nil }
         let afterDigits = trimmed.dropFirst(digits.count)
         guard afterDigits.hasPrefix(". ") else { return nil }
         return (number, String(afterDigits.dropFirst(2)))
@@ -259,8 +259,9 @@ private struct FinalMarkdownView: View {
         case let .orderedList(start, items):
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(items.indices, id: \.self) { index in
+                    let (itemNumber, overflow) = start.addingReportingOverflow(index)
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(start + index).")
+                        Text(overflow ? "\(start)+" : "\(itemNumber).")
                             .font(.body.monospacedDigit())
                             .foregroundStyle(.secondary)
                         InlineMarkdownView(text: items[index])
