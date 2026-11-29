@@ -11,6 +11,7 @@ struct RedEyeApp: App {
         WindowGroup(id: RedEyeCommands.mainWindowID) {
             ConversationWindow(application: application)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
         .commands { RedEyeCommands() }
 
