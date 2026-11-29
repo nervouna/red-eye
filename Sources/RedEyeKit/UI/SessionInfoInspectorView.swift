@@ -236,9 +236,9 @@ private struct InspectorContents: View {
                 showsUsageDetails.toggle()
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .modifier(NeutralIconForeground())
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
             .accessibilityLabel("Show Usage Details")
             .help("Show Usage Details")
             .popover(isPresented: $showsUsageDetails, arrowEdge: .trailing) {
@@ -251,8 +251,9 @@ private struct InspectorContents: View {
         Button(action: action) {
             Image(systemName: "arrow.clockwise")
                 .font(.caption)
+                .modifier(NeutralIconForeground())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .controlSize(.small)
         .disabled(disabled)
         .help(help)
@@ -310,7 +311,7 @@ private struct InspectorContents: View {
                 copyWorkspacePath(workspace)
             } label: {
                 Image(systemName: copiedWorkspacePath ? "checkmark" : "doc.on.doc")
-                    .foregroundStyle(copiedWorkspacePath ? RedEyeBrand.working : .secondary)
+                    .modifier(NeutralIconForeground(emphasis: copiedWorkspacePath ? RedEyeBrand.working : nil))
             }
             .focused($workspaceActionFocus, equals: .copy)
             .help(copiedWorkspacePath ? "Copied Path" : "Copy Path")
@@ -320,7 +321,8 @@ private struct InspectorContents: View {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([workspace])
                 } label: {
-                    Image(systemName: "arrow.up.forward.square").foregroundStyle(.secondary)
+                    Image(systemName: "arrow.up.forward.square")
+                        .modifier(NeutralIconForeground())
                 }
                 .focused($workspaceActionFocus, equals: .reveal)
                 .help("Reveal in Finder")
@@ -328,7 +330,7 @@ private struct InspectorContents: View {
             }
         }
         .font(.caption)
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .controlSize(.small)
     }
 
@@ -571,6 +573,7 @@ private struct InspectorContents: View {
             .foregroundStyle(.secondary)
             Toggle("Auto-Compaction", isOn: autoCompaction)
                 .toggleStyle(.switch)
+                .tint(RedEyeBrand.accent)
                 .controlSize(.mini)
                 .font(.caption)
                 .disabled(!windowState.canInspectPi)
@@ -695,7 +698,7 @@ private struct InspectorIconMenu: ViewModifier {
             .menuIndicator(.hidden)
             .labelStyle(.iconOnly)
             .fixedSize()
-            .foregroundStyle(.secondary)
+            .modifier(NeutralIconForeground())
     }
 }
 
@@ -776,7 +779,7 @@ private struct UsageProportionBar: View {
     var body: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
-                Rectangle().fill(RedEyeBrand.accent).frame(width: geometry.size.width * proportions.input)
+                Rectangle().fill(Color.secondary).frame(width: geometry.size.width * proportions.input)
                 Rectangle().fill(RedEyeBrand.working).frame(width: geometry.size.width * proportions.output)
                 Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: geometry.size.width * proportions.cache)
             }

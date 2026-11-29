@@ -274,8 +274,13 @@ struct WindowLayoutTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let sessionFile = root.appendingPathComponent("saved.jsonl")
-        try Data("{\"type\":\"session\",\"version\":3,\"id\":\"shared-session\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"\(workspace.path)\"}\n".utf8)
-            .write(to: sessionFile)
+        let prompt = "Saved message"
+        let header = try JSONEncoder().encode(["type": "session", "id": "shared-session", "cwd": workspace.path])
+        let message = try JSONSerialization.data(withJSONObject: [
+            "type": "message",
+            "message": ["role": "user", "content": prompt]
+        ])
+        try (header + Data("\n".utf8) + message + Data("\n".utf8)).write(to: sessionFile)
         let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
         let symlinkFile = root.appendingPathComponent("alias.jsonl")
         try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: sessionFile)
@@ -287,7 +292,14 @@ struct WindowLayoutTests {
             return worker
         }
 
-        let firstWindow = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        let firstWindow = WindowState(
+            preferencesStore: nil,
+            windowWidth: 1280,
+            sessionRegistry: registry,
+            libraryEnvironment: ["PI_CODING_AGENT_SESSION_DIR": root.resolvingSymlinksInPath().path]
+        )
+        firstWindow.composerDidPresent()
+        await firstWindow.discoverLibrary()
         let firstSession = firstWindow.openSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
         defer { Task { await firstSession.shutdown() } }
 
@@ -296,6 +308,9 @@ struct WindowLayoutTests {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(10))
         }
+
+        try #require(firstSession.controls.sessionName == nil)
+        #expect(firstWindow.selectedConversationTitle == prompt)
 
         firstWindow.draftText = "Keep unsent draft"
         #expect(firstWindow.conversationActivity.isEmpty)

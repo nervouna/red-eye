@@ -155,13 +155,14 @@ public struct LibraryConversationRow: Identifiable, Equatable, Sendable {
             }
         }
         if let firstUserLine {
-            let firstLine = firstUserLine
-                .split(whereSeparator: \.isNewline)
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }
-            if let firstLine, !firstLine.isEmpty {
-                return (firstLine, false)
+            var attachment: AttachmentKind?
+            for line in firstUserLine.split(whereSeparator: \.isNewline) {
+                let text = line.trimmingCharacters(in: .whitespaces)
+                guard !text.isEmpty else { continue }
+                guard let kind = attachmentKind(forLocalPath: text) else { return (text, false) }
+                if attachment == nil || kind == .image { attachment = kind }
             }
+            if let attachment { return (attachment.rawValue, false) }
         }
         if let sessionId {
             let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,6 +174,27 @@ public struct LibraryConversationRow: Identifiable, Equatable, Sendable {
             return ("New Conversation", false)
         }
         return ("Untitled Conversation", false)
+    }
+
+    private enum AttachmentKind: String {
+        case image = "Image attachment"
+        case file = "File attachment"
+    }
+
+    private static func attachmentKind(forLocalPath text: String) -> AttachmentKind? {
+        guard text.hasPrefix("/") || text.hasPrefix("~/") else { return nil }
+        let fileExtension = (text as NSString).pathExtension.lowercased()
+        let isImage = ["png", "jpg", "jpeg", "webp", "gif", "heic"].contains(fileExtension)
+        let isKnownLocation = text.hasPrefix("~/") || text.hasPrefix("/tmp/")
+            || text.hasPrefix("/var/folders/") || text.hasPrefix("/private/tmp/")
+            || text.hasPrefix("/private/var/folders/")
+        if text.contains(where: \.isWhitespace) {
+            let hasFileExtension = !fileExtension.isEmpty && fileExtension.allSatisfy { $0.isLetter || $0.isNumber }
+            guard isKnownLocation, hasFileExtension else { return nil }
+        } else {
+            guard isKnownLocation || isImage else { return nil }
+        }
+        return isImage ? .image : .file
     }
 
     public static func disambiguatedWorkspaceLabels(for directories: [URL]) -> [String: String] {
