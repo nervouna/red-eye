@@ -7,7 +7,7 @@ struct MarkdownDocument {
         case paragraph(String)
         case code(language: String, text: String)
         case unorderedList([String])
-        case orderedList([String])
+        case orderedList(start: Int, items: [String])
         case blockquote(String)
         case thematicBreak
     }
@@ -16,6 +16,7 @@ struct MarkdownDocument {
         var result: [Block] = []
         var paragraph: [String] = []
         var unorderedItems: [String] = []
+        var orderedStart: Int?
         var orderedItems: [String] = []
         var quoteLines: [String] = []
         var code: [String] = []
@@ -35,8 +36,9 @@ struct MarkdownDocument {
 
         func flushOrdered() {
             guard !orderedItems.isEmpty else { return }
-            result.append(.orderedList(orderedItems))
+            result.append(.orderedList(start: orderedStart ?? 1, items: orderedItems))
             orderedItems.removeAll(keepingCapacity: true)
+            orderedStart = nil
         }
 
         func flushQuote() {
@@ -98,10 +100,13 @@ struct MarkdownDocument {
                 unorderedItems.append(item)
                 continue
             }
-            if let item = parseOrderedListItem(trimmed) {
+            if let (number, item) = parseOrderedListItem(trimmed) {
                 flushParagraph()
                 flushUnordered()
                 flushQuote()
+                if orderedStart == nil {
+                    orderedStart = number
+                }
                 orderedItems.append(item)
                 continue
             }
@@ -144,12 +149,12 @@ struct MarkdownDocument {
         return nil
     }
 
-    private static func parseOrderedListItem(_ trimmed: String) -> String? {
+    private static func parseOrderedListItem(_ trimmed: String) -> (number: Int, text: String)? {
         let digits = trimmed.prefix { $0.isASCII && $0.isNumber }
-        guard !digits.isEmpty else { return nil }
+        guard !digits.isEmpty, let number = Int(digits) else { return nil }
         let afterDigits = trimmed.dropFirst(digits.count)
         guard afterDigits.hasPrefix(". ") else { return nil }
-        return String(afterDigits.dropFirst(2))
+        return (number, String(afterDigits.dropFirst(2)))
     }
 
     static func inline(_ source: String) -> AttributedString {
@@ -251,11 +256,11 @@ private struct FinalMarkdownView: View {
                 }
             }
             .frame(maxWidth: 720, alignment: .leading)
-        case let .orderedList(items):
+        case let .orderedList(start, items):
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(items.indices, id: \.self) { index in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index + 1).")
+                        Text("\(start + index).")
                             .font(.body.monospacedDigit())
                             .foregroundStyle(.secondary)
                         InlineMarkdownView(text: items[index])

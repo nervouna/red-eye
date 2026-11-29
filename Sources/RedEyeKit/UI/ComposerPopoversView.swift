@@ -87,6 +87,13 @@ struct ComposerPopoversView: ViewModifier {
                   let token = AtPathSearcher.extractToken(in: text, cursorIndex: index) else { return nil }
             return .path(text: text, cursor: offset, directory: directory, query: token.query)
         }
+
+        func hasSameKind(as other: Self?) -> Bool {
+            switch (self, other) {
+            case (.slash, .slash), (.path, .path): true
+            default: false
+            }
+        }
     }
 
     private var completion: Completion? {
@@ -99,9 +106,15 @@ struct ComposerPopoversView: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: completion) { _, new in
+            .onChange(of: completion) { old, new in
                 if ignoredCompletion != new { ignoredCompletion = nil }
-                controller.highlightedIndex = nil
+                if let new {
+                    if !new.hasSameKind(as: old) {
+                        controller.highlightedIndex = nil
+                    }
+                } else {
+                    controller.reset()
+                }
             }
             .onChange(of: isPopoverPresented, initial: true) { _, presented in
                 if presented {
@@ -206,6 +219,9 @@ private struct AtPathPanel: View {
         .onChange(of: matches.map(\.id), initial: true) {
             controller.updateItems(count: matches.count)
         }
+        .onChange(of: query) {
+            controller.updateItems(count: matches.count)
+        }
         .onChange(of: controller.acceptRequestID) {
             guard let index = CompletionNavigation.clamp(controller.highlightedIndex, count: matches.count) else { return }
             select(matches[index], false)
@@ -286,6 +302,9 @@ private struct SlashPalettePanel: View {
         .padding(12)
         .frame(width: 365)
         .onChange(of: entries.map(\.id), initial: true) {
+            controller.updateItems(count: entries.count)
+        }
+        .onChange(of: query) {
             controller.updateItems(count: entries.count)
         }
         .onChange(of: controller.acceptRequestID) {

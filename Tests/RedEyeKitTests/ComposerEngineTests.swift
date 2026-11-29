@@ -433,6 +433,32 @@ struct ComposerEngineTests {
         #expect(CompletionNavigation.clamp(1, count: 3) == 1)
     }
 
+    @MainActor
+    @Test("CompletionController preserves valid selection when query narrows without changing matched IDs")
+    func completionControllerPreservesSelectionAcrossUnchangedIDs() {
+        let controller = CompletionController()
+        controller.isPresented = true
+        controller.updateItems(count: 1)
+        #expect(controller.highlightedIndex == 0)
+
+        let queryA = ComposerPopoversView.Completion.slash(query: "/sett")
+        let queryB = ComposerPopoversView.Completion.slash(query: "/setti")
+        #expect(queryB.hasSameKind(as: queryA))
+
+        controller.updateItems(count: 1)
+        #expect(controller.highlightedIndex == 0)
+        #expect(controller.handle(.accept) == true)
+        #expect(controller.acceptRequestID == 1)
+
+        controller.updateItems(count: 3)
+        #expect(controller.handle(.moveDown) == true)
+        #expect(controller.highlightedIndex == 1)
+        controller.updateItems(count: 1)
+        #expect(controller.highlightedIndex == 0)
+        #expect(controller.handle(.accept) == true)
+        #expect(controller.acceptRequestID == 2)
+    }
+
     @Test("ComposerEditorLayout clamps height between min, soft-wrap growth, and max")
     func composerEditorLayoutClampsHeight() {
         #expect(ComposerEditorLayout.clampedHeight(measuredTextHeight: 17, verticalInset: 12) == 44)

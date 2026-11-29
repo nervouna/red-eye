@@ -60,12 +60,22 @@ struct MarkdownRendererTests {
             .heading(level: 1, text: "Title"),
             .paragraph("Intro paragraph."),
             .unorderedList(["First bullet", "Second bullet", "Third bullet"]),
-            .orderedList(["Step one", "Step two"]),
+            .orderedList(start: 1, items: ["Step one", "Step two"]),
             .blockquote("Quoted line one\nQuoted line two"),
             .thematicBreak,
             .thematicBreak,
             .thematicBreak,
             .code(language: "ts", text: "const x = 1")
+        ])
+    }
+
+    @Test func parsesOrderedListStartingAboveOne() {
+        let blocks = MarkdownDocument.blocks("""
+            4. Resume at step four
+            5. Finish
+            """)
+        #expect(blocks == [
+            .orderedList(start: 4, items: ["Resume at step four", "Finish"])
         ])
     }
 }
