@@ -77,6 +77,10 @@ extension WindowState {
 
     private func sendComposer(steering: Bool, prompt: String? = nil) {
         guard canSendComposer, concurrentSubmission == nil, ensureWorkspace(), let directory = session.librarySummary.directory else { return }
+        if session.controls.sessionFile != nil, !workspaceExists {
+            composerError = "The recorded workspace folder is missing. Choose a folder to continue before sending."
+            return
+        }
         let conflicts = sessionRegistry.sameWorkingTreeConflicts(for: activeDraftHandle, workingDirectory: directory)
         if !session.isRunActive, !conflicts.isEmpty {
             concurrentSubmission = ConcurrentSubmission(handle: activeDraftHandle, directory: directory, draft: draftText,
@@ -124,17 +128,36 @@ extension WindowState {
             else { composerError = "Start or resume an idle conversation before forking." }
         case .name:
             if let arguments {
-                Task { await runComposerAction(on: target) { try await target.renameSession(arguments) } }
+                Task {
+                    await runComposerAction(on: target) {
+                        if target.controls.workerPhase == .dormant {
+                            await target.ensureResumedForLiveAction()
+                        }
+                        try await target.renameSession(arguments)
+                    }
+                }
             } else {
                 composerRenamePresented = true
             }
         case .copy:
             Task { await copyLastReply() }
         case .compact:
-            if let arguments { runSessionAction { _ = try await $0.compact(instructions: arguments) } }
-            else if canModifyBinding { presentation = .compact }
+            if let arguments {
+                runSessionAction { _ = try await $0.compact(instructions: arguments) }
+            } else if canModifyBinding {
+                presentation = .compact
+            }
         case .clone:
-            Task { await runComposerAction(on: target) { try await target.cloneCurrentBranch() } }
+            Task {
+                await runComposerAction(on: target) {
+                    if target.controls.workerPhase == .dormant
+                        || target.controls.workerPhase == .starting
+                        || target.controls.isReconcilingHistory {
+                        await target.ensureResumedForLiveAction(waitForReconciliation: true)
+                    }
+                    try await target.cloneCurrentBranch()
+                }
+            }
         case .export:
             if canInspectPi { Task { await exportHTML() } }
         case .tree:

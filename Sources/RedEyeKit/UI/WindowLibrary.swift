@@ -79,6 +79,15 @@ extension WindowState {
         libraryDiscoveryComplete = false
         unavailableLibraryRoots = []
         libraryScanRevision += 1
+        for coordinator in sessionRegistry.sessions.values where !coordinator.ownsWorker {
+            coordinator.invalidatePreviewCache()
+        }
+        let current = session
+        if !current.ownsWorker,
+           current.controls.workerPhase == .dormant,
+           let file = current.controls.sessionFile {
+            current.previewSavedSession(sessionFile: file, workingDirectory: current.controls.workingDirectory)
+        }
     }
 
     var libraryRows: [LibraryConversationRow] {
@@ -148,56 +157,34 @@ extension WindowState {
     }
 
     func activateLibraryRow(_ row: LibraryConversationRow) async {
-        guard !row.isMissingFile, pendingOpen == nil else { return }
+        guard !row.isMissingFile else { return }
         if let coordinator = libraryCoordinator(row), row.sessionFile == nil || coordinator.isOpenForSelection {
             selectDraft(coordinator.librarySummary.handle)
             return
         }
         guard let file = row.sessionFile else { return }
-        pendingOpen = row.identity
-        defer {
-            pendingOpen = nil
-            sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
-        }
-        let selection = librarySelectionRevision
-        let directory: URL?
-        if let known = row.workingDirectory ?? libraryCoordinator(row)?.librarySummary.directory {
-            directory = known
-        } else {
-            directory = await Task.detached(priority: .userInitiated) { Self.recordedWorkspace(for: file) }.value
-        }
-        guard !Task.isCancelled, selection == librarySelectionRevision else { return }
-        let label = Self.compactErrorTitle(row.title)
-        guard let directory else {
-            libraryError = "The recorded workspace for \(label) could not be read."
-            return
-        }
-        guard workspaceDirectoryExists(directory) else {
-            missingWorkspaceFile = file
-            libraryError = "The recorded workspace for \(label) is missing: \(directory.path)"
-            return
-        }
-        missingWorkspaceFile = nil
-        let coordinator = sessionRegistry.coordinator(forSessionFile: file) ?? sessionRegistry.coordinator(
-            for: SessionHandle(), workingDirectory: directory,
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(file)
+        let directory = row.workingDirectory ?? libraryCoordinator(row)?.librarySummary.directory
+        let coordinator = sessionRegistry.coordinator(forSessionFile: canonicalFile) ?? sessionRegistry.coordinator(
+            for: SessionHandle(),
+            workingDirectory: directory,
             executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
         )
+        libraryError = nil
+        missingWorkspaceFile = nil
+        selectDraft(coordinator.librarySummary.handle)
+        setDefaultDraftTitleIfNeeded(row.title)
+        let selection = librarySelectionRevision
         await coordinator.waitForParking()
         guard !Task.isCancelled, selection == librarySelectionRevision else { return }
-        coordinator.resumeSavedSession(sessionFile: file, workingDirectory: directory)
-        await coordinator.waitForLaunch()
-        if coordinator.controls.workerPhase == .ready {
-            rememberRecent(file.path)
-            if selection == librarySelectionRevision { selectDraft(coordinator.librarySummary.handle) }
+        coordinator.previewSavedSession(sessionFile: canonicalFile, workingDirectory: directory)
+        await coordinator.waitForPreviewLoad()
+        guard !Task.isCancelled, selection == librarySelectionRevision else { return }
+        if let error = coordinator.controls.lastError, coordinator.transcript.rows.isEmpty {
+            libraryError = error
         } else {
-            libraryError = coordinator.controls.lastError ?? "Pi did not open \(label)."
+            rememberRecent(canonicalFile.path)
         }
-    }
-
-    private static func compactErrorTitle(_ title: String, limit: Int = 48) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > limit else { return trimmed }
-        return String(trimmed.prefix(limit - 1)) + "…"
     }
 
     func togglePin(_ row: LibraryConversationRow) {

@@ -2,6 +2,7 @@ import Foundation
 
 public struct LocalSessionHistoryResult: Equatable, Sendable {
     public let sessionId: String?
+    public let sessionName: String?
     public let workingDirectory: URL?
     public let entriesById: [String: JSONValue]
     public let lastEntryId: String?
@@ -10,6 +11,7 @@ public struct LocalSessionHistoryResult: Equatable, Sendable {
 
     public init(
         sessionId: String? = nil,
+        sessionName: String? = nil,
         workingDirectory: URL? = nil,
         entriesById: [String: JSONValue] = [:],
         lastEntryId: String? = nil,
@@ -17,6 +19,7 @@ public struct LocalSessionHistoryResult: Equatable, Sendable {
         truncated: Bool = false
     ) {
         self.sessionId = sessionId
+        self.sessionName = sessionName
         self.workingDirectory = workingDirectory
         self.entriesById = entriesById
         self.lastEntryId = lastEntryId
@@ -80,6 +83,7 @@ public enum LocalSessionHistoryReader {
         var entriesById: [String: JSONValue] = [:]
         var lastEntryId: String?
         var sessionId: String?
+        var sessionName: String?
         var workingDirectory: URL?
         var truncated = false
         var lineIndex = 0
@@ -115,6 +119,11 @@ public enum LocalSessionHistoryReader {
                     guard let id = object["id"]?.stringValue, !id.isEmpty, type != nil else {
                         truncated = true
                         continue
+                    }
+
+                    if type == "session_info", let name = object["name"]?.stringValue {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        sessionName = trimmed.isEmpty ? nil : trimmed
                     }
 
                     if entriesById.count >= normalizedMaxEntries && entriesById[id] == nil {
@@ -167,6 +176,7 @@ public enum LocalSessionHistoryReader {
 
         return LocalSessionHistoryResult(
             sessionId: sessionId,
+            sessionName: sessionName,
             workingDirectory: workingDirectory,
             entriesById: entriesById,
             lastEntryId: lastEntryId,

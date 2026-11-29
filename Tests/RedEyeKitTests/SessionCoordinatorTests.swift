@@ -663,6 +663,225 @@ struct SessionCoordinatorTests {
         await ephemeralSession.shutdown()
     }
 
+    @Test func previewSavedSessionLoadsLocalHistoryWithoutStartingWorker() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "preview.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-preview", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "session_info", "id": "info-1", "parentId": NSNull(), "name": "Preview Title"],
+            ["type": "message", "id": "e1", "parentId": "info-1", "message": ["role": "user", "content": "Hello local preview"]],
+            ["type": "message", "id": "e2", "parentId": "e1", "message": ["role": "assistant", "content": [["type": "text", "text": "Instant reply"]]]]
+        ]
+        var body = Data()
+        for record in records {
+            body.append(try JSONSerialization.data(withJSONObject: record))
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        var launches = 0
+        let session = SessionCoordinator { _, _ in
+            launches += 1
+            return ConversationWorker(generation: UInt64(launches), sessionFile: sessionFile)
+        }
+
+        session.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+
+        #expect(launches == 0)
+        #expect(!session.ownsWorker)
+        #expect(session.state.workerPhase == .dormant)
+        #expect(session.state.sessionId == "sess-preview")
+        #expect(session.state.sessionName == "Preview Title")
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
+        #expect(session.state.isReconcilingHistory == false)
+    }
+
+    @Test func submittingPromptInPreviewedSessionResumesAndReconcilesWithoutDuplicates() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "seamless.jsonl")
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let records: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "sess-seamless", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": "Prior question"]],
+            ["type": "message", "id": "e2", "parentId": "e1", "message": ["role": "assistant", "content": [["type": "text", "text": "Prior answer"]]]]
+        ]
+        var body = Data()
+        for record in records {
+            body.append(try JSONSerialization.data(withJSONObject: record))
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        var launchedModes: [PiWorkerLaunchOptions.SessionMode] = []
+        let worker = ConversationWorker(
+            generation: 1,
+            sessionFile: canonicalFile,
+            entries: [
+                .object(["id": .string("e3"), "parentId": .string("e2"), "type": .string("message"), "message": .object(["role": .string("user"), "content": .string("Follow up")])]),
+                .object(["id": .string("e4"), "parentId": .string("e3"), "type": .string("message"), "message": .object(["role": .string("assistant"), "content": .array([.object(["type": .string("text"), "text": .string("New reply")])])])])
+            ],
+            leafId: "e4"
+        )
+        let session = SessionCoordinator { _, mode in
+            launchedModes.append(mode)
+            return worker
+        }
+
+        session.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+        #expect(launchedModes.isEmpty)
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
+
+        session.draftText = "Follow up"
+        session.submitDraft()
+        try await eventually { await worker.promptCount == 1 }
+        #expect(launchedModes == [.resume(sessionFile: canonicalFile)])
+        await worker.acceptPrompt()
+        await worker.emit(.agentStart)
+        await worker.emit(.messageStart(message: .object(["role": .string("user"), "content": .string("Follow up")])))
+        await worker.emit(.messageStart(message: .object(["role": .string("assistant")])))
+        await worker.emit(try update("New reply"))
+        await worker.emit(.messageEnd(message: .object(["role": .string("assistant"), "content": .array([.object(["type": .string("text"), "text": .string("New reply")])])])))
+        await worker.emit(.agentSettled(aborted: false))
+
+        try await eventually {
+            session.state.activeLeafId == "e4"
+                && !session.state.isReconcilingHistory
+                && session.state.streamingOverlay.rows.isEmpty
+        }
+
+        #expect(session.state.timelineRows.map(\.id) == [.entry("e1"), .entry("e2"), .entry("e3"), .entry("e4")])
+        #expect(Set(session.state.timelineRows.map(\.id)).count == 4)
+        #expect(session.draftText.isEmpty)
+
+        await session.shutdown()
+    }
+
+    @Test func cancelPreviewLoadDiscardsLateSnapshot() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = root.appending(path: "a.jsonl")
+        let fileB = root.appending(path: "b.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        for (file, id, text) in [(fileA, "a1", "Session A"), (fileB, "b1", "Session B")] {
+            let lines: [[String: Any]] = [
+                ["type": "session", "version": 3, "id": id, "timestamp": timestamp, "cwd": workspace.path],
+                ["type": "message", "id": id, "parentId": NSNull(), "message": ["role": "user", "content": text]]
+            ]
+            var data = Data()
+            for line in lines {
+                data.append(try JSONSerialization.data(withJSONObject: line))
+                data.append(10)
+            }
+            try data.write(to: file)
+        }
+
+        actor Gate {
+            private var started = false
+            private var onStart: CheckedContinuation<Void, Never>?
+            private var onRelease: CheckedContinuation<Void, Never>?
+
+            func waitForA() async {
+                started = true
+                onStart?.resume()
+                onStart = nil
+                await withCheckedContinuation { onRelease = $0 }
+            }
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { onStart = $0 }
+            }
+
+            func release() {
+                onRelease?.resume()
+                onRelease = nil
+            }
+        }
+
+        let gate = Gate()
+        let session = SessionCoordinator { _, _ in
+            ConversationWorker(generation: 1, sessionFile: fileA)
+        }
+        session.localHistoryReader = { url in
+            if url.lastPathComponent == "a.jsonl" {
+                await gate.waitForA()
+            }
+            return try await LocalSessionHistoryReader.read(from: url)
+        }
+
+        session.previewSavedSession(sessionFile: fileA, workingDirectory: workspace)
+        await gate.waitUntilStarted()
+        #expect(session.state.isReconcilingHistory == true)
+
+        session.previewSavedSession(sessionFile: fileB, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("b1")])
+        #expect(session.state.isReconcilingHistory == false)
+
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("b1")])
+        #expect(session.state.sessionFile == SessionRegistry.canonicalSessionFileURL(fileB))
+    }
+
+    @Test func previewSavedSessionReloadsWhenBackingFileChangesExternallyWithoutStartingWorker() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "external-update.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        func encodeLine(_ object: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: object) + Data("\n".utf8)
+        }
+
+        var body = Data()
+        body.append(try encodeLine(["type": "session", "version": 3, "id": "sess-ext", "timestamp": timestamp, "cwd": workspace.path]))
+        body.append(try encodeLine(["type": "session_info", "id": "info-1", "parentId": NSNull(), "name": "Initial Name"]))
+        body.append(try encodeLine(["type": "message", "id": "e1", "parentId": "info-1", "message": ["role": "user", "content": "First turn"]]))
+        try body.write(to: sessionFile)
+
+        var launches = 0
+        let session = SessionCoordinator { _, _ in
+            launches += 1
+            return ConversationWorker(generation: UInt64(launches), sessionFile: sessionFile)
+        }
+
+        session.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+        #expect(launches == 0)
+        #expect(session.state.sessionName == "Initial Name")
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1")])
+
+        body.append(try encodeLine(["type": "session_info", "id": "info-2", "parentId": "e1", "name": "Renamed Externally"]))
+        body.append(try encodeLine(["type": "message", "id": "e2", "parentId": "info-2", "message": ["role": "assistant", "content": [["type": "text", "text": "External reply"]]]]))
+        try body.write(to: sessionFile)
+
+        session.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await session.waitForPreviewLoad()
+        #expect(launches == 0)
+        #expect(!session.ownsWorker)
+        #expect(session.state.workerPhase == .dormant)
+        #expect(session.state.sessionName == "Renamed Externally")
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("e1"), .entry("e2")])
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [

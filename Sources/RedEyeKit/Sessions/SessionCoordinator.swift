@@ -47,8 +47,33 @@ public final class SessionCoordinator {
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var oversizeCommandID: String?
     @ObservationIgnored private var localHistoryTask: Task<Void, Never>?
+    @ObservationIgnored private var previewRevision: UInt64 = 0
+    @ObservationIgnored private var previewedSessionFile: URL?
+    @ObservationIgnored private var previewFileStamp: PreviewFileStamp?
+    @ObservationIgnored private var inFlightPreviewStamp: PreviewFileStamp?
+    @ObservationIgnored private var reconciliationWaiters: [UUID: (generation: WorkerGeneration, continuation: CheckedContinuation<Void, Never>)] = [:]
     @ObservationIgnored var localHistoryReader: @Sendable (URL) async throws -> LocalSessionHistoryResult = {
         try await LocalSessionHistoryReader.read(from: $0)
+    }
+
+    private struct PreviewFileStamp: Equatable {
+        let canonicalPath: String
+        let modificationDate: Date
+        let fileSize: Int
+
+        static func current(for canonicalFile: URL) -> PreviewFileStamp? {
+            let freshURL = URL(fileURLWithPath: canonicalFile.path)
+            guard let values = try? freshURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                  let modificationDate = values.contentModificationDate,
+                  let fileSize = values.fileSize else {
+                return nil
+            }
+            return PreviewFileStamp(
+                canonicalPath: canonicalFile.path,
+                modificationDate: modificationDate,
+                fileSize: fileSize
+            )
+        }
     }
 
     public init(state: SessionState = SessionState(), executableURL: URL? = nil, workerFactory: WorkerFactory? = nil) {
@@ -88,6 +113,13 @@ public final class SessionCoordinator {
 
     var ownsWorker: Bool { launch != nil || worker != nil || closingTask != nil }
     var isOpenForSelection: Bool { !closing && (launch != nil || worker != nil) }
+    var isUntouchedEmptyDraft: Bool {
+        live.sessionFile == nil && live.sessionId == nil && !ownsWorker && !draftPinned &&
+            live.workingDirectory == nil &&
+            live.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            attachments.isEmpty && live.authoritativeRows.isEmpty &&
+            live.streamingOverlay.rows.isEmpty && live.lastError == nil
+    }
 
     var canRefreshContext: Bool {
         guard controls.workerPhase == .ready else { return false }
@@ -123,9 +155,10 @@ public final class SessionCoordinator {
     }
 
     fileprivate static func canSubmit(_ state: SessionState) -> Bool {
-        state.workerPhase != .starting && state.workerPhase != .stopping &&
+        let reconcilingLiveWorker = state.isReconcilingHistory && state.workerPhase != .dormant
+        return state.workerPhase != .starting && state.workerPhase != .stopping &&
             state.stopRunState == .idle && state.pendingSubmissionCommandIds.isEmpty &&
-            !state.isReconcilingHistory && state.directShellCommandId == nil
+            !reconcilingLiveWorker && state.directShellCommandId == nil
     }
 
     func chooseExecutable(_ url: URL) {
@@ -263,6 +296,220 @@ public final class SessionCoordinator {
         publish()
     }
 
+    public func invalidatePreviewCache() {
+        previewedSessionFile = nil
+        previewFileStamp = nil
+        inFlightPreviewStamp = nil
+        guard !ownsWorker else { return }
+        if localHistoryTask != nil {
+            previewRevision &+= 1
+            localHistoryTask?.cancel()
+            localHistoryTask = nil
+            if live.isReconcilingHistory {
+                live.isReconcilingHistory = false
+                publish()
+            }
+        }
+    }
+
+    public func previewSavedSession(sessionFile: URL, workingDirectory: URL? = nil) {
+        guard !ownsWorker, !closing else { return }
+        let canonicalSessionFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let canonicalWorkspace = workingDirectory?.standardizedFileURL.resolvingSymlinksInPath()
+        let currentStamp = PreviewFileStamp.current(for: canonicalSessionFile)
+        if localHistoryTask != nil,
+           live.sessionFile == canonicalSessionFile,
+           let currentStamp,
+           inFlightPreviewStamp == currentStamp {
+            if let canonicalWorkspace, live.workingDirectory == nil {
+                live.workingDirectory = canonicalWorkspace
+                publish()
+            }
+            return
+        }
+        if let currentStamp,
+           previewedSessionFile == canonicalSessionFile,
+           previewFileStamp == currentStamp,
+           live.sessionFile == canonicalSessionFile,
+           !live.isReconcilingHistory {
+            if let canonicalWorkspace, live.workingDirectory == nil {
+                live.workingDirectory = canonicalWorkspace
+                publish()
+            }
+            return
+        }
+        if live.sessionFile != canonicalSessionFile {
+            resetHistory()
+            resetContext()
+            live.sessionId = nil
+            live.sessionName = nil
+            lastLibraryActivity = nil
+        } else {
+            localHistoryTask?.cancel()
+            localHistoryTask = nil
+        }
+        previewedSessionFile = nil
+        previewFileStamp = nil
+        inFlightPreviewStamp = currentStamp
+        live.sessionFile = canonicalSessionFile
+        if let canonicalWorkspace {
+            live.workingDirectory = canonicalWorkspace
+        }
+        live.isEphemeral = false
+        live.lastError = nil
+        previewRevision &+= 1
+        let expectedRevision = previewRevision
+        let generation = live.generation
+        let reader = localHistoryReader
+        live.isReconcilingHistory = true
+        publish()
+
+        localHistoryTask = Task { [weak self] in
+            do {
+                let loadStamp = PreviewFileStamp.current(for: canonicalSessionFile)
+                let result = try await reader(canonicalSessionFile)
+                guard let self else { return }
+                guard !Task.isCancelled,
+                      !closing,
+                      !ownsWorker,
+                      previewRevision == expectedRevision,
+                      live.generation == generation,
+                      live.sessionFile == canonicalSessionFile else {
+                    return
+                }
+                localHistoryTask = nil
+                inFlightPreviewStamp = nil
+                if live.workingDirectory == nil, let cwd = result.workingDirectory {
+                    live.workingDirectory = cwd
+                }
+                if let sessionId = result.sessionId {
+                    live.sessionId = sessionId
+                }
+                live.sessionName = result.sessionName
+                live.entriesById = result.entriesById
+                live.activeLeafId = result.leafId
+                live.lastAppendedEntryId = result.lastEntryId
+                live.authoritativeRows = SessionReconciler.projectActiveBranch(
+                    entriesById: result.entriesById,
+                    leafId: result.leafId
+                )
+                live.streamingOverlay.clear()
+                live.isReconcilingHistory = false
+                live.historyTruncated = result.truncated
+                previewedSessionFile = canonicalSessionFile
+                previewFileStamp = loadStamp
+                publish()
+            } catch is CancellationError {
+                guard let self else { return }
+                if previewRevision == expectedRevision, !ownsWorker {
+                    localHistoryTask = nil
+                    inFlightPreviewStamp = nil
+                    if live.isReconcilingHistory {
+                        live.isReconcilingHistory = false
+                        publish()
+                    }
+                }
+            } catch {
+                guard let self else { return }
+                guard !Task.isCancelled,
+                      !closing,
+                      !ownsWorker,
+                      previewRevision == expectedRevision,
+                      live.generation == generation,
+                      live.sessionFile == canonicalSessionFile else {
+                    return
+                }
+                localHistoryTask = nil
+                inFlightPreviewStamp = nil
+                live.isReconcilingHistory = false
+                live.lastError = "Could not read local conversation history."
+                publish()
+            }
+        }
+    }
+
+    public func waitForPreviewLoad() async {
+        if !ownsWorker {
+            await localHistoryTask?.value
+        }
+    }
+
+    func cancelPreviewLoad() {
+        guard !ownsWorker else { return }
+        previewRevision &+= 1
+        localHistoryTask?.cancel()
+        localHistoryTask = nil
+        inFlightPreviewStamp = nil
+        if live.isReconcilingHistory {
+            live.isReconcilingHistory = false
+            publish()
+        }
+    }
+
+    func ensureResumedForLiveAction(waitForReconciliation shouldWaitForReconciliation: Bool = false) async {
+        if worker == nil, launch == nil, !closing, acceptsWork,
+           live.workerPhase == .dormant, !hasUnresolvedOutcome,
+           let file = live.sessionFile, let directory = live.workingDirectory {
+            resumeSavedSession(sessionFile: file, workingDirectory: directory)
+        }
+        await waitForLaunch()
+        if shouldWaitForReconciliation {
+            await waitForReconciliation()
+        }
+    }
+
+    func waitForReconciliation() async {
+        guard live.workerPhase == .ready, !closing, !Task.isCancelled else { return }
+        let startGeneration = live.generation
+        while isReconciliationInFlight(generation: startGeneration) {
+            let waiterID = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if Task.isCancelled || !isReconciliationInFlight(generation: startGeneration) {
+                        continuation.resume()
+                    } else {
+                        reconciliationWaiters[waiterID] = (generation: startGeneration, continuation: continuation)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    self?.resumeReconciliationWaiter(waiterID)
+                }
+            }
+            if Task.isCancelled { break }
+        }
+    }
+
+    private func isReconciliationInFlight(generation: WorkerGeneration) -> Bool {
+        guard live.workerPhase == .ready, !closing, live.generation == generation else {
+            return false
+        }
+        if live.isReconcilingHistory || live.pendingReconciliationCommandId != nil || localHistoryTask != nil {
+            return true
+        }
+        if let oversizeCommandID, requests[oversizeCommandID] != nil {
+            return true
+        }
+        return false
+    }
+
+    private func resumeReconciliationWaiter(_ waiterID: UUID) {
+        reconciliationWaiters.removeValue(forKey: waiterID)?.continuation.resume()
+    }
+
+    private func notifyReconciliationWaiters() {
+        guard !reconciliationWaiters.isEmpty else { return }
+        let keys = Array(reconciliationWaiters.keys)
+        for key in keys {
+            guard let waiter = reconciliationWaiters[key],
+                  !isReconciliationInFlight(generation: waiter.generation) else {
+                continue
+            }
+            reconciliationWaiters.removeValue(forKey: key)
+            waiter.continuation.resume()
+        }
+    }
+
     public func resumeSavedSession(sessionFile: URL, workingDirectory: URL) {
         guard worker == nil, launch == nil, !closing, acceptsWork else { return }
         let canonicalSessionFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
@@ -355,12 +602,22 @@ public final class SessionCoordinator {
             publish()
             return
         }
-        if live.sessionFile != nil {
-            live.lastError = "Resume the saved conversation before sending. Your draft has not been sent."
-            publish()
+        if let sessionFile = live.sessionFile {
+            if live.workerPhase == .dormant, !hasUnresolvedOutcome {
+                start(in: workspace, mode: .resume(sessionFile: sessionFile), initialAction: action)
+            } else {
+                live.lastError = "Resume the saved conversation before sending. Your draft has not been sent."
+                publish()
+            }
             return
         }
         start(in: workspace, mode: .newPersistent, initialAction: action)
+    }
+
+    private var hasUnresolvedOutcome: Bool {
+        if case .unknownOutcome = live.submission { return true }
+        if case .interrupted = live.runPhase { return true }
+        return false
     }
 
     private func start(in directory: URL, mode: PiWorkerLaunchOptions.SessionMode, initialAction: SessionAction? = nil) {
@@ -369,8 +626,13 @@ public final class SessionCoordinator {
         let draftAtLaunch = draftRevision
         let pendingGeneration = live.generation.next()
         launchingToSend = initialAction != nil
+        previewRevision &+= 1
         localHistoryTask?.cancel()
         localHistoryTask = nil
+        previewedSessionFile = nil
+        previewFileStamp = nil
+        inFlightPreviewStamp = nil
+        live.isReconcilingHistory = false
         resetContext()
         live.lastError = nil
         apply(.workerStarting(generation: pendingGeneration))
@@ -406,16 +668,21 @@ public final class SessionCoordinator {
                         throw BindingError.unexpectedSession
                     }
                 }
-                receiveHandshake(response, mode: mode, rpcState: rpcState)
+                receiveHandshake(response, mode: mode, rpcState: rpcState, deferInitialReconciliation: initialAction != nil)
+                var dispatchedInitialAction = false
                 if let initialAction, draftAtLaunch == draftRevision, Self.canSubmit(live) {
                     let policy = attachments.contains(where: \.isImage) ? imagePolicy : .default
                     do {
                         try ComposerAttachmentValidator.validateForSubmission(attachments: attachments, policy: policy)
                         apply(initialAction)
+                        dispatchedInitialAction = true
                     } catch {
                         live.lastError = error.localizedDescription
                         publish()
                     }
+                }
+                if case .resume = mode, initialAction != nil, !dispatchedInitialAction, !live.isReconcilingHistory {
+                    reconcile(since: nil)
                 }
             } catch {
                 guard !closing, !Task.isCancelled else { return }
@@ -458,9 +725,20 @@ public final class SessionCoordinator {
         }
     }
 
-    private func receiveHandshake(_ response: PiRPCResponse, mode: PiWorkerLaunchOptions.SessionMode, rpcState: RPCSessionState) {
+    private func receiveHandshake(
+        _ response: PiRPCResponse,
+        mode: PiWorkerLaunchOptions.SessionMode,
+        rpcState: RPCSessionState,
+        deferInitialReconciliation: Bool = false
+    ) {
         if case .resume = mode {
-            resetHistory()
+            if deferInitialReconciliation {
+                live.streamingOverlay.clear()
+                live.tools.removeAll()
+                live.historyOversizeBlocked = false
+            } else {
+                resetHistory()
+            }
             live.sessionId = nil
             live.sessionFile = nil
         }
@@ -472,12 +750,24 @@ public final class SessionCoordinator {
             live.runPhase = .idle
         }
         apply(.commandResponse(generation: live.generation, command: .getState, commandId: Self.commandID(), response: response))
-        if case .resume = mode { reconcile(since: nil) }
+        if case .resume = mode {
+            if deferInitialReconciliation {
+                if live.entriesById.isEmpty {
+                    live.needsDeferredReconciliation = true
+                }
+            } else {
+                reconcile(since: nil)
+            }
+        }
     }
 
     private func resetHistory() {
+        previewRevision &+= 1
         localHistoryTask?.cancel()
         localHistoryTask = nil
+        previewedSessionFile = nil
+        previewFileStamp = nil
+        inFlightPreviewStamp = nil
         live.entriesById.removeAll()
         live.authoritativeRows.removeAll()
         live.streamingOverlay.clear()
@@ -829,7 +1119,10 @@ public final class SessionCoordinator {
             }
             guard let self else { return }
             requests[id] = nil
-            defer { parkingStateChanged() }
+            defer {
+                parkingStateChanged()
+                notifyReconciliationWaiters()
+            }
             guard live.generation == generation, !closing, self.worker?.generation == worker.generation else { return }
             receiveReceipt(result, command: command, id: id, draftRevision: revision, runRevision: runRevision, shellDraft: shellDraft)
         }
@@ -896,6 +1189,15 @@ public final class SessionCoordinator {
         }
         if case .getEntries = command, case .success = result, live.needsDeferredReconciliation, live.runPhase == .idle {
             reconcile(since: live.lastAppendedEntryId)
+        } else if refreshID == nil,
+                  live.needsDeferredReconciliation,
+                  !awaitingRunStart,
+                  live.submission != .accepted(.started),
+                  live.runPhase == .idle,
+                  !live.isReconcilingHistory,
+                  live.pendingReconciliationCommandId == nil,
+                  !live.historyOversizeBlocked {
+            reconcile(since: live.lastAppendedEntryId)
         }
         publish()
     }
@@ -954,6 +1256,7 @@ public final class SessionCoordinator {
         if transcript != updatedTranscript { transcript = updatedTranscript }
         publishLibrarySummary()
         parkingStateChanged()
+        notifyReconciliationWaiters()
     }
 
     private func publishLibrarySummary() {

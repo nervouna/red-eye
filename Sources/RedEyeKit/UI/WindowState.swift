@@ -74,7 +74,11 @@ public final class WindowState {
     public private(set) var drafts: [DraftConversation]
     public var activeDraftHandle: SessionHandle {
         didSet {
+            sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
             if oldValue != activeDraftHandle {
+                if !sessionRegistry.displayedHandles.contains(oldValue) {
+                    sessionRegistry.sessions[oldValue]?.cancelPreviewLoad()
+                }
                 librarySelectionRevision += 1
                 composerPicker = nil
                 composerError = nil
@@ -88,7 +92,6 @@ public final class WindowState {
                 composerRenamePresented = false
                 explicitPiSlash = nil
             }
-            sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
         }
     }
 
@@ -311,7 +314,7 @@ public final class WindowState {
 
     var hasMissingWorkspace: Bool {
         let state = session.controls
-        return state.needsExplicitResume && state.sessionFile != nil && state.workingDirectory != nil && !canResume
+        return state.needsExplicitResume && state.sessionFile != nil && !canResume
     }
 
     var shouldShowWorkspaceBanner: Bool {
@@ -324,12 +327,13 @@ public final class WindowState {
     }
 
     nonisolated static func shouldShowWorkspaceBanner(
-        canResume: Bool,
+        canResume: Bool = false,
         hasMissingWorkspace: Bool,
         isTemporary: Bool,
         workerPhase: WorkerPhase
     ) -> Bool {
-        canResume || hasMissingWorkspace || isTemporary || workerPhase == .starting
+        _ = canResume
+        return hasMissingWorkspace || isTemporary || workerPhase == .starting
     }
 
     public var selectedWorkspacePath: String? {
@@ -457,7 +461,23 @@ public final class WindowState {
         }
         guard drafts.contains(where: { $0.handle == handle }) else { return }
         activeDraftHandle = handle
+        if let existing = sessionRegistry.sessions[handle],
+           let file = existing.controls.sessionFile,
+           !existing.ownsWorker,
+           existing.controls.workerPhase == .dormant,
+           !existing.controls.isReconcilingHistory {
+            existing.previewSavedSession(sessionFile: file, workingDirectory: existing.controls.workingDirectory)
+        }
         focusComposer()
+    }
+
+    func setDefaultDraftTitleIfNeeded(_ title: String) {
+        guard !title.isEmpty, activeDraft?.title == "New Conversation" else { return }
+        updateActiveDraft { draft in
+            if draft.title == "New Conversation" {
+                draft.title = title
+            }
+        }
     }
 
     func choosePiExecutable() {
