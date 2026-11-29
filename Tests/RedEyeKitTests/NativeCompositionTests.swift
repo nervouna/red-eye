@@ -228,13 +228,17 @@ struct NativeCompositionTests {
         }
         let tailScrollbar = try #require(transcript()?.verticalScroller)
         tailScrollbar.setAccessibilityValue(NSNumber(value: 1))
-        try await settleLayout(in: host, description: "return to tail") { visibleRows().contains("Trail entry 46") }
-        window.setContentSize(NSSize(width: 1280, height: 800))
-        try await settleLayout(in: host, description: "wide split returns at tail") {
-            state.windowWidth == 1280 && visibleRows().contains("Trail entry 46")
+        try await settleViewport("return to tail") { rows in
+            rows.contains("Trail entry 46") && tailScrollbar.doubleValue > 0.99
         }
+        let beforeGrow = anchorContext()
+        window.setContentSize(NSSize(width: 1280, height: 800))
+        try await settleViewport("wide split returns at tail, \(beforeGrow)") { rows in
+            state.windowWidth == 1280 && rows.contains("Trail entry 46")
+        }
+        let beforeAppend = anchorContext()
         try await reload(through: 47)
-        try await settleLayout(in: host, description: "tail follows new row") { visibleRows().contains("Trail entry 47") }
+        try await settleViewport("tail follows new row, \(beforeAppend)") { $0.contains("Trail entry 47") }
         #expect(state.isSelected(row))
         #expect(!window.isVisible)
     }

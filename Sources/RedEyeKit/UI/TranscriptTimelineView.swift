@@ -156,11 +156,12 @@ struct TranscriptTimelineView: View {
                 if old.size.width != new.size.width, !followsTail, !userScrolling,
                    query.isEmpty, let anchor = reading.anchor {
                     if position.viewID(type: Target.self) != anchor { restore(anchor) }
+                } else if old.size == new.size, viewport.restoringTarget == nil, old.top != new.top,
+                          userScrolling || (!followsTail && new.isNearBottom && new.top > old.top)
+                            || (old.height == new.height && (old.isNearBottom || !followsTail)) {
+                    remember(new)
                 } else if old.height != new.height || old.size != new.size {
                     if followsTail, !userScrolling { proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom) }
-                } else if viewport.restoringTarget == nil, old.top != new.top,
-                          userScrolling || (old.isNearBottom && new.top < old.top) || !followsTail {
-                    remember(new)
                 }
             }
             .overlay(alignment: .bottom) {
