@@ -219,6 +219,9 @@ private struct ConversationInputView: View {
 
     private func composer(_ state: SessionControls) -> some View {
         let outline = editorFocused || isDropTarget ? RedEyeBrand.accent.opacity(0.45) : RedEyeBrand.hairline
+        let popovers = ComposerPopoversView(window: windowState, session: session, starterRequest: starterRequest,
+                                            cursorOffset: $cursorOffset, ignoredCompletion: $ignoredCompletion,
+                                            palette: $palette, controller: $completionController, replaceDraft: replaceDraft)
         return VStack(alignment: .leading, spacing: 8) {
             ComposerEditor(
                 text: $windowState.draftText,
@@ -235,14 +238,12 @@ private struct ConversationInputView: View {
                 editorPresented: editorPresented,
                 submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
                 pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
-                completionKey: { completionController?.handle($0) ?? false },
-                dismissCompletion: dismissCompletion
+                completionKey: popovers.handle,
+                dismissCompletion: popovers.dismissCompletion
             )
             .focusSection()
             .frame(height: editorHeight)
-            .modifier(ComposerPopoversView(window: windowState, session: session, cursorOffset: cursorOffset,
-                                           ignoredCompletion: $ignoredCompletion, palette: $palette,
-                                           controller: $completionController, replaceDraft: replaceDraft))
+            .modifier(popovers)
             attachmentChips
             composerFooter(state)
         }
@@ -255,12 +256,6 @@ private struct ConversationInputView: View {
                 .allowsHitTesting(false)
         }
         .onChange(of: windowState.insertPathRequest) { insertPaths() }
-        .onChange(of: starterRequest) {
-            guard let starterRequest else { return }
-            ignoredCompletion = nil
-            let edit = starterRequest.starter.inserting(into: session.draftText, cursorOffset: cursorOffset)
-            replaceDraft(edit.text, cursor: edit.cursor)
-        }
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
             Task { await windowState.attachComposerFiles(urls, to: session) }
@@ -439,16 +434,6 @@ private struct ConversationInputView: View {
         selectionRequest = EditorSelection(offset: cursor)
         cursorOffset = cursor
         windowState.focusComposer()
-    }
-
-    private func dismissCompletion() -> Bool {
-        guard let completion = ComposerPopoversView.Completion.active(in: session.draftText, cursorOffset: cursorOffset,
-                                                                       directory: session.librarySummary.directory),
-              completion != ignoredCompletion else { return false }
-        ignoredCompletion = completion
-        completionController?.reset()
-        completionController = nil
-        return true
     }
 
     private func primaryTitle(shell: Bool) -> String {

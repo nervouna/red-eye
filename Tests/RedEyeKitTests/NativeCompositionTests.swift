@@ -254,6 +254,66 @@ struct NativeCompositionTests {
         await registry.shutdownAllWorkers()
     }
 
+    @Test(arguments: [ComposerStarter.commands, .shell])
+    func sameStarterReopensAndAcceptsTheHighlightedOption(_ starter: ComposerStarter) async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Completion started Pi")
+            throw CancellationError()
+        }
+        let suffix = "🧭 trail"
+        let state = WindowState(draftText: suffix, preferences: .init(showSessionInfo: false), preferencesStore: nil,
+                                sessionRegistry: registry, libraryEnvironment: [:])
+        state.selectProjectFolder(FileManager.default.temporaryDirectory)
+        let session = state.session
+        let interaction = OffscreenCompletion(state: state)
+        let host = NSHostingView(rootView: OffscreenCompletionHost(interaction: interaction))
+        let window = offscreenWindow(host, size: NSSize(width: 720, height: 400))
+        defer { window.contentView = nil }
+
+        let draft = "\(starter.rawValue) \(suffix)"
+        interaction.starterRequest = ComposerStarterRequest(starter: starter)
+        try await settleLayout(in: host, description: "initial starter choices can be navigated") {
+            interaction.popovers.handle(.moveDown)
+        }
+        #expect(state.draftText == draft)
+        #expect(interaction.cursorOffset == 1)
+
+        let firstPresentation = try #require(interaction.popovers.presentedPanel).$isPresented
+        if starter == .commands {
+            firstPresentation.wrappedValue = false
+        } else {
+            try #require(interaction.popovers.dismissCompletion())
+        }
+        render(host)
+        #expect(!interaction.popovers.handle(.accept))
+        #expect(state.draftText == draft)
+        #expect(interaction.cursorOffset == 1)
+
+        interaction.starterRequest = ComposerStarterRequest(starter: starter)
+        try await settleLayout(in: host, description: "same-token choices can be navigated again") {
+            interaction.popovers.handle(.moveDown)
+        }
+        #expect(state.draftText == draft)
+        #expect(interaction.cursorOffset == 1)
+        firstPresentation.wrappedValue = false
+        if starter == .commands {
+            try #require(interaction.popovers.handle(.moveDown))
+            try #require(interaction.popovers.handle(.moveDown))
+            try #require(interaction.popovers.handle(.accept))
+            try await settleLayout(in: host, description: "/session opens Session Info") { state.contextFocusRequest == 1 }
+            #expect(state.draftText == suffix)
+        } else {
+            try #require(interaction.popovers.handle(.accept))
+            try await settleLayout(in: host, description: "shell option inserts the second prefix") {
+                state.draftText == "!! \(suffix)"
+            }
+            #expect(interaction.cursorOffset == 3)
+        }
+        #expect(state.session === session)
+        #expect(session.controls.workerPhase == .dormant)
+        #expect(!window.isVisible)
+    }
+
     @Test func nativeScrollReadingPositionSurvivesSplitChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -436,5 +496,39 @@ struct NativeCompositionTests {
             }
         }
         return elements
+    }
+}
+
+@MainActor
+@Observable
+private final class OffscreenCompletion {
+    let state: WindowState
+    var starterRequest: ComposerStarterRequest?
+    var cursorOffset: Int?
+    var ignoredCompletion: ComposerPopoversView.Completion?
+    var palette: SlashCommandPalette?
+    var controller: CompletionController?
+
+    init(state: WindowState) {
+        self.state = state
+    }
+
+    var popovers: ComposerPopoversView {
+        @Bindable var fixture = self
+        return ComposerPopoversView(window: state, session: state.session, starterRequest: starterRequest,
+                                    cursorOffset: $fixture.cursorOffset, ignoredCompletion: $fixture.ignoredCompletion,
+                                    palette: $fixture.palette, controller: $fixture.controller) { text, cursor in
+            self.state.draftText = text
+            self.cursorOffset = cursor
+        }
+    }
+}
+
+private struct OffscreenCompletionHost: View {
+    let interaction: OffscreenCompletion
+
+    var body: some View {
+        let popovers = interaction.popovers
+        popovers.updating(popovers.presentedPanel)
     }
 }
