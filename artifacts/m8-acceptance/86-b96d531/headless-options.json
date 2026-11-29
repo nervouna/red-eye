@@ -1,0 +1,56 @@
+{
+  "base": {
+    "choices": [
+      {
+        "option": "Summary.swift",
+        "verified": false,
+        "status": "ACTION_FAILED"
+      },
+      {
+        "option": "/session,",
+        "verified": false,
+        "status": "ACTION_FAILED"
+      },
+      {
+        "option": "!!,",
+        "verified": false,
+        "status": "ACTION_FAILED"
+      }
+    ],
+    "scoped_escape": {
+      "code": "STALE_REF",
+      "message": "The named window's exact focus could not be confirmed, so no key was sent",
+      "disposition": {
+        "delivery": "not_delivered",
+        "retry": "safe"
+      }
+    }
+  },
+  "repair": {
+    "choices": [
+      {
+        "option": "Summary.swift",
+        "verified": false,
+        "status": "ACTION_FAILED"
+      },
+      {
+        "option": "/session,",
+        "verified": false,
+        "status": "ACTION_FAILED"
+      },
+      {
+        "option": "!!,",
+        "verified": false,
+        "status": "ACTION_FAILED"
+      }
+    ],
+    "scoped_escape": {
+      "code": "STALE_REF",
+      "message": "The named window's exact focus could not be confirmed, so no key was sent",
+      "disposition": {
+        "delivery": "not_delivered",
+        "retry": "safe"
+      }
+    }
+  }
+}
