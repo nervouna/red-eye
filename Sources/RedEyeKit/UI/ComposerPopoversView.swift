@@ -1,4 +1,69 @@
+import Observation
 import SwiftUI
+
+enum CompletionNavigation {
+    static func move(current: Int?, count: Int, delta: Int) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current else {
+            return delta >= 0 ? 0 : count - 1
+        }
+        let next = (current + delta) % count
+        return next >= 0 ? next : next + count
+    }
+
+    static func clamp(_ current: Int?, count: Int) -> Int? {
+        guard count > 0, let current else { return nil }
+        return min(max(current, 0), count - 1)
+    }
+}
+
+enum CompletionKeyAction {
+    case moveUp
+    case moveDown
+    case accept
+}
+
+@MainActor
+@Observable
+final class CompletionController {
+    var isPresented = false
+    var highlightedIndex: Int?
+    var itemCount = 0
+    var acceptRequestID = 0
+
+    func updateItems(count: Int) {
+        itemCount = count
+        if count == 0 {
+            highlightedIndex = nil
+        } else if let current = highlightedIndex {
+            highlightedIndex = CompletionNavigation.clamp(current, count: count)
+        } else {
+            highlightedIndex = 0
+        }
+    }
+
+    func reset() {
+        isPresented = false
+        itemCount = 0
+        highlightedIndex = nil
+    }
+
+    func handle(_ action: CompletionKeyAction) -> Bool {
+        guard isPresented, itemCount > 0 else { return false }
+        switch action {
+        case .moveUp:
+            highlightedIndex = CompletionNavigation.move(current: highlightedIndex, count: itemCount, delta: -1)
+            return true
+        case .moveDown:
+            highlightedIndex = CompletionNavigation.move(current: highlightedIndex, count: itemCount, delta: 1)
+            return true
+        case .accept:
+            guard highlightedIndex != nil else { return false }
+            acceptRequestID += 1
+            return true
+        }
+    }
+}
 
 struct ComposerPopoversView: ViewModifier {
     @Bindable var window: WindowState
@@ -6,6 +71,7 @@ struct ComposerPopoversView: ViewModifier {
     let cursorOffset: Int?
     @Binding var ignoredCompletion: Completion?
     @Binding var palette: SlashCommandPalette?
+    let controller: CompletionController
     let replaceDraft: (String, Int) -> Void
 
     enum Completion: Equatable {
@@ -27,13 +93,28 @@ struct ComposerPopoversView: ViewModifier {
         Completion.active(in: session.draftText, cursorOffset: cursorOffset, directory: session.librarySummary.directory)
     }
 
+    private var isPopoverPresented: Bool {
+        completion != nil && completion != ignoredCompletion
+    }
+
     func body(content: Content) -> some View {
         content
             .onChange(of: completion) { _, new in
                 if ignoredCompletion != new { ignoredCompletion = nil }
+                controller.highlightedIndex = nil
             }
-            .popover(isPresented: Binding(get: { completion != nil && completion != ignoredCompletion }, set: { presented in
-                if !presented { ignoredCompletion = completion }
+            .onChange(of: isPopoverPresented, initial: true) { _, presented in
+                if presented {
+                    controller.isPresented = true
+                } else {
+                    controller.reset()
+                }
+            }
+            .popover(isPresented: Binding(get: { isPopoverPresented }, set: { presented in
+                if !presented {
+                    ignoredCompletion = completion
+                    controller.reset()
+                }
             }), arrowEdge: .bottom) {
                 completionPanel
             }
@@ -42,12 +123,13 @@ struct ComposerPopoversView: ViewModifier {
     @ViewBuilder private var completionPanel: some View {
         switch completion {
         case let .slash(query):
-            SlashPalettePanel(session: session, query: query, palette: $palette) { entry in
+            SlashPalettePanel(session: session, query: query, palette: $palette, controller: controller) { entry in
                 ignoredCompletion = completion
+                controller.reset()
                 window.selectSlashEntry(entry)
             }
         case let .path(text, cursor, directory, query):
-            AtPathPanel(directory: directory, query: query) { match, attach in
+            AtPathPanel(directory: directory, query: query, controller: controller) { match, attach in
                 selectPath(match, attach: attach, text: text, cursor: cursor)
             }
         case nil:
@@ -59,6 +141,7 @@ struct ComposerPopoversView: ViewModifier {
         guard let index = Range(NSRange(location: cursor, length: 0), in: text)?.lowerBound,
               let token = AtPathSearcher.extractToken(in: text, cursorIndex: index) else { return }
         ignoredCompletion = completion
+        controller.reset()
         if attach {
             Task {
                 let accepted = await window.attachComposerFiles([match.url], to: session)
@@ -76,6 +159,7 @@ struct ComposerPopoversView: ViewModifier {
 private struct AtPathPanel: View {
     let directory: URL
     let query: String
+    let controller: CompletionController
     let select: (AtPathMatch, Bool) -> Void
     @State private var matches: [AtPathMatch] = []
     @State private var status: String? = "Searching workspace…"
@@ -83,28 +167,49 @@ private struct AtPathPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Paths in \(directory.lastPathComponent)").font(.headline)
-            if let status { Text(status).foregroundStyle(.secondary) }
-            ScrollView {
-                LazyVStack(alignment: .leading) {
-                    ForEach(matches) { match in
-                        HStack {
-                            Button { select(match, false) } label: {
-                                Text(match.relativePath).lineLimit(1).truncationMode(.middle)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+            if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(matches.enumerated()), id: \.element.id) { index, match in
+                            let selected = controller.highlightedIndex == index
+                            HStack(spacing: 6) {
+                                Button { select(match, false) } label: {
+                                    Text(match.relativePath)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .help("Insert \(match.relativePath)")
+                                Button("Attach \(match.relativePath)", systemImage: "paperclip") { select(match, true) }
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
                             }
-                            .buttonStyle(.plain)
-                            .help("Insert \(match.relativePath)")
-                            Button("Attach \(match.relativePath)", systemImage: "paperclip") { select(match, true) }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(selected ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .id(match.id)
                         }
                     }
                 }
+                .frame(maxHeight: 215)
+                .onChange(of: controller.highlightedIndex) { _, index in
+                    guard let index, matches.indices.contains(index) else { return }
+                    proxy.scrollTo(matches[index].id, anchor: .center)
+                }
             }
-            .frame(maxHeight: 215)
         }
         .padding(12)
         .frame(width: 350)
+        .onChange(of: matches.map(\.id), initial: true) {
+            controller.updateItems(count: matches.count)
+        }
+        .onChange(of: controller.acceptRequestID) {
+            guard let index = CompletionNavigation.clamp(controller.highlightedIndex, count: matches.count) else { return }
+            select(matches[index], false)
+        }
         .task(id: Search(directory: directory, query: query)) {
             status = "Searching workspace…"
             matches = []
@@ -130,43 +235,63 @@ private struct SlashPalettePanel: View {
     let session: SessionCoordinator
     let query: String
     @Binding var palette: SlashCommandPalette?
+    let controller: CompletionController
     let select: (SlashCommandEntry) -> Void
     @State private var status: String?
     private static let builtInPalette = SlashCommandPalette()
 
     var body: some View {
+        let entries = (palette ?? Self.builtInPalette).filter(query: query)
         VStack(alignment: .leading, spacing: 8) {
             Text("Commands").font(.headline)
             if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
-            let entries = (palette ?? Self.builtInPalette).filter(query: query)
             if entries.isEmpty { Text("No matching commands").foregroundStyle(.secondary) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(entries) { entry in
-                        Button { select(entry) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack {
-                                    Text(entry.slashName).font(.body.monospaced())
-                                    Spacer()
-                                    Text(entry.originBadgeText)
-                                        .font(.caption)
-                                        .padding(.horizontal, 5).background(.quaternary, in: Capsule())
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            let selected = controller.highlightedIndex == index
+                            Button { select(entry) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(entry.slashName).font(.body.monospaced())
+                                        Spacer()
+                                        Text(entry.originBadgeText)
+                                            .font(.caption)
+                                            .padding(.horizontal, 5)
+                                            .background(.quaternary, in: Capsule())
+                                    }
+                                    if let description = entry.description {
+                                        Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                                    }
                                 }
-                                if let description = entry.description {
-                                    Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(selected ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .id(entry.id)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
+                .frame(maxHeight: 240)
+                .onChange(of: controller.highlightedIndex) { _, index in
+                    guard let index, entries.indices.contains(index) else { return }
+                    proxy.scrollTo(entries[index].id, anchor: .center)
+                }
             }
-            .frame(maxHeight: 240)
         }
         .padding(12)
         .frame(width: 365)
+        .onChange(of: entries.map(\.id), initial: true) {
+            controller.updateItems(count: entries.count)
+        }
+        .onChange(of: controller.acceptRequestID) {
+            guard let index = CompletionNavigation.clamp(controller.highlightedIndex, count: entries.count) else { return }
+            select(entries[index])
+        }
         .task(id: session.controls.workerPhase) {
             guard session.controls.workerPhase == .ready else {
                 status = "Pi commands are available after Send or Resume."

@@ -42,6 +42,10 @@ struct TranscriptNavigation: Equatable {
 }
 
 extension WindowState {
+    func navigateTranscript(_ destination: TranscriptDestination) {
+        transcriptNavigation = TranscriptNavigation(destination: destination)
+    }
+
     var bindingIdentity: DisplayedBinding {
         let session = session
         return DisplayedBinding(handle: activeDraftHandle, generation: session.state.generation,

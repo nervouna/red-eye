@@ -12,6 +12,7 @@ struct TranscriptTimelineView: View {
     @Binding var selection: TimelineRowIdentity?
     let inspect: () -> Void
     let saveOffset: (CGFloat?) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didRestoreOffset = false
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var followsTail = true
@@ -21,7 +22,7 @@ struct TranscriptTimelineView: View {
         let state = session.transcript
         let rows = state.rows
         if rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
-            Color.clear
+            EmptyConversationView(directory: session.librarySummary.directory ?? session.controls.workingDirectory)
         } else {
             timeline(state, rows: rows)
         }
@@ -30,7 +31,7 @@ struct TranscriptTimelineView: View {
     private func timeline(_ state: SessionTranscript, rows: [TimelineRow]) -> some View {
         let projection = ToolProjection(rows: rows, tools: state.tools)
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 if state.historyTruncated {
                     TimelineBanner(title: "Older History Unavailable", text: "This history exceeds the RPC record limit. Open the session in Pi to see the complete history.")
                 }
@@ -40,7 +41,7 @@ struct TranscriptTimelineView: View {
                         TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
                             .equatable()
                             .id(row.id)
-                            .background(selection == row.id ? Color.accentColor.opacity(0.07) : .clear)
+                            .background(selection == row.id ? Color.accentColor.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
                             .simultaneousGesture(TapGesture().onEnded { selection = row.id })
                             .contextMenu {
                                 Button("Copy Message") { copyToPasteboard(row.copyableText) }
@@ -60,7 +61,7 @@ struct TranscriptTimelineView: View {
                 }
             }
             .scrollTargetLayout()
-            .frame(maxWidth: 840)
+            .frame(maxWidth: 800)
             .frame(maxWidth: .infinity)
             .padding(16)
         }
@@ -94,21 +95,39 @@ struct TranscriptTimelineView: View {
                 followsTail = new.height - new.bottom <= 36
             }
         }
-        .overlay(alignment: .bottomTrailing) {
+        .overlay(alignment: .bottom) {
             if !followsTail {
-                Button("Jump to Latest", systemImage: "arrow.down") {
+                Button {
                     jumpToLatest()
+                } label: {
+                    Label("Jump to Latest", systemImage: "arrow.down")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(.quaternary, lineWidth: 1)
+                        }
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                 }
-                .buttonStyle(.borderedProminent)
-                .padding()
+                .buttonStyle(.plain)
+                .padding(.bottom, 12)
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: followsTail)
     }
 
     private func jumpToLatest() {
         followsTail = true
         if query.isEmpty { saveOffset(nil) }
-        position.scrollTo(edge: .bottom)
+        if reduceMotion {
+            position.scrollTo(edge: .bottom)
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                position.scrollTo(edge: .bottom)
+            }
+        }
     }
 
     private func navigate(_ destination: TranscriptDestination, rows: [TimelineRow], projection: ToolProjection) {
@@ -238,43 +257,58 @@ private struct TranscriptRowView: View, Equatable {
         switch row.content {
         case let .user(blocks):
             turn("You", blocks: blocks, streaming: false)
-                .padding(12)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                .padding(.leading, 20)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: 720, alignment: .leading)
         case let .assistant(blocks, streaming, stopReason, error):
             turn("Assistant", blocks: blocks, streaming: streaming)
             if let error {
                 TimelineBanner(title: "Assistant Error", text: error, failed: true)
+                    .frame(maxWidth: 720, alignment: .leading)
             } else if stopReason == "aborted" {
                 TimelineBanner(title: "Run Aborted", text: "")
+                    .frame(maxWidth: 720, alignment: .leading)
             }
         case let .toolResult(id, name, content, failed, _):
             ToolDisclosureView(card: ToolCard(id: id, name: name, arguments: "", output: "", result: content, active: false, failed: failed),
                                expansion: toolExpansion)
+                .frame(maxWidth: 720, alignment: .leading)
         case let .bashExecution(command, output, exitCode, cancelled, truncated, excluded):
             TimelineBanner(title: shellTitle(exitCode, cancelled, truncated, excluded), text: "\(command)\n\(output)", failed: (exitCode ?? 0) != 0)
+                .frame(maxWidth: 720, alignment: .leading)
         case let .system(text):
             TimelineBanner(title: "System", text: text)
+                .frame(maxWidth: 720, alignment: .leading)
         case let .custom(type, text, _):
             TimelineBanner(title: type, text: text)
+                .frame(maxWidth: 720, alignment: .leading)
         case let .branchSummary(text, _):
             TimelineBanner(title: "Branch Summary", text: text)
+                .frame(maxWidth: 720, alignment: .leading)
         case let .compactionSummary(text, _):
             TimelineBanner(title: "Compaction Summary", text: text)
+                .frame(maxWidth: 720, alignment: .leading)
         case let .errorBanner(message, aborted):
             TimelineBanner(title: aborted ? "Run Aborted" : "Error", text: message, failed: !aborted)
+                .frame(maxWidth: 720, alignment: .leading)
         }
     }
 
     private func turn(_ title: String, blocks: [ContentBlock], streaming: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
             ForEach(blocks.filter { block in
                 if case .thinking = block { return showThinking }
                 return true
             }) { block in
                 if let card = tools[block.id] {
-                    ToolDisclosureView(card: card, expansion: toolExpansion).equatable()
+                    ToolDisclosureView(card: card, expansion: toolExpansion)
+                        .equatable()
+                        .frame(maxWidth: 720, alignment: .leading)
                 } else {
                     TranscriptBlockView(block: block, streaming: streaming).equatable()
                 }
@@ -329,27 +363,59 @@ private struct ToolDisclosureView: View, Equatable {
                 Text(verbatim: card.output).font(.callout.monospaced())
             }
         } label: {
-            VStack(alignment: .leading) {
-                HStack {
-                    Text(verbatim: card.name).font(.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    statusIcon
+                    Text(verbatim: card.name)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
                     if !card.arguments.isEmpty {
-                        Text(verbatim: card.arguments).foregroundStyle(.secondary).lineLimit(1)
+                        Text(verbatim: card.arguments)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    Spacer()
-                    Text(status).foregroundStyle(card.failed ? Color.red : Color.secondary)
+                    Spacer(minLength: 8)
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(card.failed ? Color.red : Color.secondary)
                 }
                 if card.failed {
                     let error = card.result.map(blockText) ?? card.output
                     if !error.isEmpty {
-                        Text(verbatim: error).foregroundStyle(.red).lineLimit(3)
+                        Text(verbatim: error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(3)
                     }
                 }
             }
         }
         .padding(8)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
         .textSelection(.enabled)
         .onChange(of: expansion, initial: true) { expanded = expansion.expanded }
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        if card.active {
+            ProgressView()
+                .controlSize(.mini)
+        } else if card.failed {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.callout)
+                .foregroundStyle(.red)
+        } else if card.result != nil || !card.output.isEmpty {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.callout)
+                .foregroundStyle(.green)
+        } else {
+            Image(systemName: "clock")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var status: String {
@@ -407,6 +473,74 @@ private struct BoundedImagePreview: View {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 960
             ] as CFDictionary)
+        }
+    }
+}
+
+private struct EmptyConversationView: View {
+    let directory: URL?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if let directory {
+                VStack(spacing: 4) {
+                    Label(directory.lastPathComponent, systemImage: "folder")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text(NSString(string: directory.path).abbreviatingWithTildeInPath)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            } else {
+                VStack(spacing: 4) {
+                    Label("New Conversation", systemImage: "bubble.left.and.text.bubble.right")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("Choose a workspace above or start typing below.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 14) {
+                hintBadge("/", label: "Commands")
+                hintBadge("@", label: "Files")
+                hintBadge("!", label: "Shell")
+            }
+            .foregroundStyle(.tertiary)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func hintBadge(_ key: String, label: String) -> some View {
+        HStack(spacing: 5) {
+            Text(key)
+                .font(.caption.monospaced().weight(.medium))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
+            Text(label)
+                .font(.caption)
+        }
+    }
+}
+
+extension SessionTranscript {
+    func matchCount(for query: String) -> Int {
+        guard !query.isEmpty else { return 0 }
+        let projection = ToolProjection(rows: rows, tools: tools)
+        return rows.reduce(0) { count, row in
+            guard !projection.isJoinedResult(row) else { return count }
+            let cards = projection.cards(for: row)
+            let rowMatches = row.copyableText.localizedStandardContains(query) || cards.values.contains {
+                "\($0.name) \($0.arguments) \($0.output)".localizedStandardContains(query)
+            }
+            return count + (rowMatches ? 1 : 0)
         }
     }
 }
