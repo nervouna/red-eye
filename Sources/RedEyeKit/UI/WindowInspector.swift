@@ -4,10 +4,11 @@ import SwiftUI
 
 enum InspectorSection: String, CaseIterable, Identifiable {
     case workspace = "Workspace"
+    case context = "Context & Usage"
     case git = "Git Commits"
     case pullRequests = "Pull Requests"
-    case context = "Context"
-    case usage = "Session & Usage"
+
+    static let usage: InspectorSection = .context
 
     var id: Self { self }
 }
@@ -254,6 +255,20 @@ extension WindowState {
     }
 
     var canChooseWorkspace: Bool { session.controls.sessionFile == nil && !session.ownsWorker }
+
+    var showsInspectorEmptyState: Bool {
+        let usage = session.contextUsage
+        return session.controls.workingDirectory == nil
+            && !canInspectPi
+            && session.controls.sessionFile == nil
+            && usage.usedTokens == nil
+            && usage.contextWindow == nil
+            && usage.lifetimeUsage == nil
+    }
+
+    var showsAutoSummarizeToggle: Bool {
+        canInspectPi
+    }
 
     func revealInspector(_ section: InspectorSection) {
         showSessionInfo(atContext: section == .context)

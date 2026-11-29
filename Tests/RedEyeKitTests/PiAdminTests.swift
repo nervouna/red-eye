@@ -1,5 +1,5 @@
 import Foundation
-import RedEyeKit
+@testable import RedEyeKit
 import Testing
 
 @Suite("PiAdmin Tests")
@@ -490,5 +490,32 @@ struct PiAdminTests {
 
         let afterData = try Data(contentsOf: keybindingsURL)
         #expect(afterData == originalData)
+    }
+
+    @Test("Settings tabs, trust options, and delivery labels use human language")
+    func settingsTabsAndHumanLabels() {
+        #expect(SettingsTab.allCases == [.general, .defaults, .shortcuts, .trust])
+        #expect(SettingsTab.allCases.map(\.title) == [
+            "General",
+            "Models & Behavior",
+            "Shortcuts",
+            "Advanced"
+        ])
+        #expect(LaunchTrust.allCases.map(\.rawValue) == [
+            "Use Pi Default",
+            "Approve for Next Session",
+            "Decline for Next Session"
+        ])
+        #expect(QueueDeliveryOption.displayLabel(for: "one-at-a-time") == "One message at a time")
+        #expect(QueueDeliveryOption.displayLabel(for: "all") == "All queued messages at once")
+    }
+
+    @Test("Shortcut catalog groups all 90 Pi actions plus Red Eye app shortcuts")
+    func shortcutCatalogGroupsAllActions() {
+        let groups = KeyboardShortcutsCatalog.groupedSections(query: "", report: nil)
+        let piRows = groups.filter { !$0.isAppSection }.flatMap(\.items)
+        #expect(piRows.count == 90)
+        #expect(groups.first?.isAppSection == true)
+        #expect(groups.first?.items.contains { $0.title == "Show/Hide Inspector" } == true)
     }
 }

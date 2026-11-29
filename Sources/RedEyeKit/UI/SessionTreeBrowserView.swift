@@ -25,6 +25,12 @@ struct SessionTreeProjection {
         let isLeaf: Bool
         let isOnActiveBranch: Bool
         let isSilentAssistant: Bool
+
+        var branchStatusLabel: String? {
+            if isLeaf { return "Current" }
+            if !isOnActiveBranch { return "Other branch" }
+            return nil
+        }
     }
 
     private let entries: [Row]
@@ -109,40 +115,58 @@ struct SessionTreeBrowserView: View {
 
     var body: some View {
         let rows = projection?.rows(filter: filter, query: query, folded: folded) ?? []
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Session Tree").font(.headline)
-            Text("Browse abandoned branches here. To move the live leaf or edit labels, open Pi in Terminal.")
-                .foregroundStyle(.secondary)
-            HStack {
-                TextField("Search nodes", text: $query)
-                Picker("Filter", selection: $filter) {
-                    ForEach(SessionTreeFilter.allCases) { Text($0.rawValue).tag($0) }
+        RedEyeSheetScaffold(
+            symbol: "arrow.triangle.branch",
+            title: "Conversation Branches",
+            subtitle: "Browse all branches in this conversation. To switch the active branch or edit labels, open in Terminal."
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    TextField("Search entries", text: $query)
+                        .textFieldStyle(.roundedBorder)
+                    Picker("Filter", selection: $filter) {
+                        ForEach(SessionTreeFilter.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .fixedSize()
+                    Toggle("Labels", isOn: $showLabels)
+                    Toggle("Timestamps", isOn: $showTimestamps)
+                        .disabled(!showLabels)
                 }
-                .fixedSize()
-                Toggle("Labels", isOn: $showLabels)
-                Toggle("Label Timestamps", isOn: $showTimestamps).disabled(!showLabels)
-            }
-            if rows.isEmpty { Text(projection == nil ? status : "No matching entries").foregroundStyle(.secondary) }
-            List(selection: $selection) {
-                ForEach(rows) { row in
-                    treeRow(row)
-                        .tag(row.id)
-                        .contextMenu { Button("Copy Node Text") { copyToPasteboard(row.text) } }
+
+                RedEyeSheetInsetBox {
+                    if rows.isEmpty {
+                        Text(projection == nil ? status : "No matching entries")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(20)
+                    } else {
+                        List(selection: $selection) {
+                            ForEach(rows) { row in
+                                treeRow(row)
+                                    .tag(row.id)
+                                    .contextMenu { Button("Copy Entry Text") { copyToPasteboard(row.text) } }
+                            }
+                        }
+                        .scrollContentBackground(.hidden)
+                    }
                 }
             }
-            HStack {
-                Button("Copy Node Text") {
-                    if let row = rows.first(where: { $0.id == selection }) { copyToPasteboard(row.text) }
-                }
-                .disabled(!rows.contains { $0.id == selection })
-                Button("Unfold All") { folded.removeAll() }.disabled(folded.isEmpty)
-                Spacer()
-                Button("Open in Pi Terminal…") { window.presentHandoff(.tree) }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+        } footer: {
+            Button("Copy Entry Text") {
+                if let row = rows.first(where: { $0.id == selection }) { copyToPasteboard(row.text) }
             }
+            .disabled(!rows.contains { $0.id == selection })
+            Button("Unfold All") { folded.removeAll() }
+                .disabled(folded.isEmpty)
+            Spacer()
+            Button("Open in Terminal…") { window.presentHandoff(.tree) }
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(16)
-        .frame(minWidth: 680, minHeight: 440)
+        .frame(minWidth: 700, minHeight: 460)
         .task {
             do {
                 let result = try await session.loadSessionTree()
@@ -150,7 +174,7 @@ struct SessionTreeBrowserView: View {
                 projection = SessionTreeProjection(result)
                 selection = result.leafId
             } catch {
-                if !Task.isCancelled { status = "Session tree unavailable. Open Pi in Terminal for the complete history." }
+                if !Task.isCancelled { status = "Conversation branches unavailable. Open Pi in Terminal for the complete history." }
             }
         }
     }
@@ -169,18 +193,33 @@ struct SessionTreeBrowserView: View {
                 Color.clear.frame(width: 13, height: 12)
             }
             VStack(alignment: .leading, spacing: 3) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(row.role ?? row.type).font(.caption.bold())
-                    if row.isLeaf { Label("Active Leaf", systemImage: "location.fill").font(.caption) }
-                    else if !row.isOnActiveBranch { Text("Abandoned Branch").font(.caption).foregroundStyle(.secondary) }
+                    if let statusLabel = row.branchStatusLabel {
+                        if row.isLeaf {
+                            Label(statusLabel, systemImage: "location.fill")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(RedEyeBrand.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RedEyeBrand.accent.opacity(0.12), in: Capsule())
+                        } else {
+                            Text(statusLabel)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(RedEyeBrand.subtleSurface, in: Capsule())
+                        }
+                    }
                     if showLabels, let label = row.label { Label(label, systemImage: "tag").font(.caption) }
-                    if showLabels, showTimestamps, let date = row.labelTimestamp { Text(date).font(.caption) }
+                    if showLabels, showTimestamps, let date = row.labelTimestamp { Text(date).font(.caption).foregroundStyle(.secondary) }
                 }
                 Text(verbatim: row.text).lineLimit(3)
             }
         }
         .padding(.leading, CGFloat(min(row.depth, 20)) * 12)
-        .listRowBackground(row.isLeaf ? Color.accentColor.opacity(0.16) : Color.clear)
+        .listRowBackground(row.isLeaf ? RedEyeBrand.accent.opacity(0.10) : Color.clear)
     }
 }
 
@@ -190,27 +229,43 @@ struct ForkPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var messages: [ForkMessage] = []
     @State private var selection: String?
-    @State private var status = "Loading user messages…"
+    @State private var status = "Loading messages…"
     @State private var busy = false
     @State private var binding: DisplayedBinding?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Fork from Message").font(.headline)
-            Text("Pi creates a separate session and restores the chosen message to the editor.").foregroundStyle(.secondary)
-            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
-            List(messages, id: \.entryId, selection: $selection) { message in
-                Text(verbatim: message.text).lineLimit(3).tag(message.entryId)
+        RedEyeSheetScaffold(
+            symbol: "tuningfork",
+            title: "Branch from Message",
+            subtitle: "Choose a message to start a new conversation branch from that point."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                RedEyeSheetInsetBox {
+                    List(messages, id: \.entryId, selection: $selection) { message in
+                        Text(verbatim: message.text)
+                            .lineLimit(3)
+                            .tag(message.entryId)
+                    }
+                    .scrollContentBackground(.hidden)
+                    .disabled(busy)
+                }
             }
-            .disabled(busy)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.disabled(busy)
-                Button("Fork") { Task { await fork() } }
-                    .disabled(selection == nil || busy || !window.canModifyBinding)
-            }
+        } footer: {
+            Spacer()
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .disabled(busy)
+            Button("Create Branch") { Task { await fork() } }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(selection == nil || busy || !window.canModifyBinding)
         }
-        .padding(16)
         .frame(width: 560, height: 420)
         .interactiveDismissDisabled(busy)
         .task {
@@ -219,9 +274,9 @@ struct ForkPickerSheet: View {
                 let result = try await session.loadForkMessages()
                 guard !Task.isCancelled, binding == window.bindingIdentity else { return }
                 messages = result
-                status = result.isEmpty ? "No messages available to fork." : ""
+                status = result.isEmpty ? "No messages available to branch from." : ""
             } catch {
-                if !Task.isCancelled { status = "Could not load messages for forking." }
+                if !Task.isCancelled { status = "Could not load messages for branching." }
             }
         }
     }

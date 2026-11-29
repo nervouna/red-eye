@@ -29,6 +29,10 @@ final class TerminalHandoff {
         }
         readyCommand = plan.commandDisplay
     }
+
+    static func pauseNotice(for plan: TerminalHandoffPlan) -> String {
+        "Red Eye will pause this session before handing it off to Terminal."
+    }
 }
 
 struct TerminalHandoffView: View {
@@ -37,39 +41,87 @@ struct TerminalHandoffView: View {
 
     var body: some View {
         let plan = handoff.plan
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Terminal Handoff").font(.headline)
-            LabeledContent("Working Directory", value: plan.workingDirectory.path)
-            LabeledContent("Session File", value: plan.sessionFile?.path ?? "None")
-            ForEach(plan.warnings, id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-            if let slash = plan.operation.slashCommand {
-                Text("After Pi opens, enter \(slash) in Pi. Red Eye does not send it for you.")
-            }
-            if plan.requiresClosingGUIWriter {
-                Text("Red Eye will stop the active work and close its writer before copying the command. Resume in Red Eye only after exiting Pi in Terminal.")
-                    .foregroundStyle(.secondary)
-            }
-            Group {
-                if handoff.readyCommand == nil { Text(verbatim: plan.commandDisplay) }
-                else { Text(verbatim: plan.commandDisplay).textSelection(.enabled) }
-            }
-                .font(.body.monospaced())
-                .padding(8)
+        RedEyeSheetScaffold(
+            symbol: "terminal",
+            title: "Open in Terminal",
+            subtitle: "Run this command in Terminal to continue with Pi."
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                RedEyeSheetInsetBox {
+                    VStack(alignment: .leading, spacing: 8) {
+                        LabeledContent("Folder") {
+                            Text(verbatim: NSString(string: plan.workingDirectory.path).abbreviatingWithTildeInPath)
+                                .font(.callout.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        LabeledContent("Session File") {
+                            Text(verbatim: plan.sessionFile.map { NSString(string: $0.path).abbreviatingWithTildeInPath } ?? "Temporary (unsaved)")
+                                .font(.callout.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(12)
+                }
+
+                ForEach(plan.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(RedEyeBrand.needsInput)
+                }
+
+                if let slash = plan.operation.slashCommand {
+                    Text("After Pi opens, type \(slash) to continue. Red Eye does not send it automatically.")
+                        .font(.callout)
+                }
+
+                if plan.requiresClosingGUIWriter {
+                    Text("\(TerminalHandoff.pauseNotice(for: plan)) Resume here only after exiting Pi in Terminal.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+
+                Group {
+                    if handoff.readyCommand == nil {
+                        Text(verbatim: plan.commandDisplay)
+                    } else {
+                        Text(verbatim: plan.commandDisplay).textSelection(.enabled)
+                    }
+                }
+                .font(.system(size: 12.5).monospaced())
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-            if handoff.failed { Text("The conversation changed. Close this sheet and try again.").foregroundStyle(.red) }
-            HStack {
-                Button("Close") { dismiss() }.disabled(handoff.preparing)
-                Spacer()
-                if handoff.preparing { ProgressView().controlSize(.small) }
-                Button("Copy Command") { Task { await copyCommand(openTerminal: false) } }
-                Button("Copy and Open Terminal") { Task { await copyCommand(openTerminal: true) } }
+                .background(RedEyeBrand.codeSurface, in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+                        .strokeBorder(RedEyeBrand.subtleBorder, lineWidth: 1)
+                }
+
+                if handoff.failed {
+                    Text("The conversation changed before preparation finished. Close this sheet and try again.")
+                        .font(.callout)
+                        .foregroundStyle(RedEyeBrand.accent)
+                }
             }
-            .disabled(handoff.preparing)
+        } footer: {
+            Button("Close") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .disabled(handoff.preparing)
+            Spacer()
+            if handoff.preparing {
+                ProgressView().controlSize(.small)
+            }
+            Button("Copy Command") { Task { await copyCommand(openTerminal: false) } }
+                .disabled(handoff.preparing)
+            Button("Copy & Open Terminal") { Task { await copyCommand(openTerminal: true) } }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(handoff.preparing)
         }
-        .padding(20)
         .frame(width: 560)
         .interactiveDismissDisabled(handoff.preparing)
     }
@@ -90,33 +142,54 @@ struct DiagnosticsView: View {
     @State private var entries: [DiagnosticEntry] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Diagnostics").font(.headline)
-            Text("Recent RPC metadata only. Prompts, credentials, stderr and tool output are not included.")
-                .foregroundStyle(.secondary)
-            if entries.isEmpty { Text("No diagnostic records available for this worker.") }
-            else {
-                List(Array(entries.enumerated()), id: \.offset) { _, entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(entry.category.rawValue): \(entry.recordType)").font(.headline)
-                        HStack {
-                            Text(entry.timestamp.formatted(date: .omitted, time: .standard))
-                            if let duration = entry.durationMs { Text("\(duration.formatted()) ms") }
-                            if let status = entry.exitStatus { Text("Exit \(status)") }
+        RedEyeSheetScaffold(
+            symbol: "waveform.path.ecg",
+            title: "Diagnostics",
+            subtitle: "Recent RPC metadata only. Prompts, credentials, stderr, and tool output are excluded."
+        ) {
+            RedEyeSheetInsetBox {
+                if entries.isEmpty {
+                    Text("No diagnostic records available for this session.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(20)
+                } else {
+                    List(Array(entries.enumerated()), id: \.offset) { _, entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(entry.category.rawValue): \(entry.recordType)")
+                                .font(.subheadline.weight(.semibold))
+                            HStack(spacing: 10) {
+                                Text(entry.timestamp.formatted(date: .omitted, time: .standard))
+                                if let duration = entry.durationMs {
+                                    Text("\(duration.formatted()) ms")
+                                }
+                                if let status = entry.exitStatus {
+                                    Text("Exit \(status)")
+                                }
+                            }
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            if !entry.summary.isEmpty {
+                                Text(verbatim: entry.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        .font(.caption)
-                        if !entry.summary.isEmpty { Text(verbatim: entry.summary).font(.caption) }
+                        .padding(.vertical, 2)
                     }
+                    .scrollContentBackground(.hidden)
                 }
             }
-            HStack {
-                Button("Refresh") { Task { await refresh() } }
-                Spacer()
-                Button("Done") { dismiss() }
-            }
+        } footer: {
+            Button("Refresh") { Task { await refresh() } }
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(16)
-        .frame(width: 580, height: 400)
+        .frame(width: 580, height: 420)
         .task { await refresh() }
     }
 
