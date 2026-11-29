@@ -124,6 +124,84 @@ struct NativeCompositionTests {
         #expect(!window.isVisible)
     }
 
+    @Test func nativeComposerSizesTheFocusedEditorWithoutLosingModernLayout() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Offscreen draft started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let host = NSHostingView(rootView: ConversationWorkspaceView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 1000, height: 660))
+        defer { window.contentView = nil }
+
+        func composer() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
+        }
+
+        try await settleLayout(in: host, description: "empty composer") { composer() != nil }
+        let editor = try #require(composer())
+        let scroll = try #require(editor.enclosingScrollView)
+        let emptyHeight = scroll.frame.height
+        #expect(emptyHeight == 44)
+        try #require(window.makeFirstResponder(editor))
+
+        func replaceDraft(with text: String) {
+            let entireDraft = NSRange(location: 0, length: editor.string.utf16.count)
+            editor.insertText(text, replacementRange: entireDraft)
+        }
+
+        let fourLines = "North\nEast\nSouth\nWest"
+        replaceDraft(with: fourLines + "\nHome")
+        try await settleLayout(in: host, description: "five filled lines") { scroll.frame.height > emptyHeight }
+        let fiveLineHeight = scroll.frame.height
+        #expect(fiveLineHeight < 180)
+
+        replaceDraft(with: fourLines)
+        try await settleLayout(in: host, description: "four filled lines") { scroll.frame.height < fiveLineHeight }
+        #expect(scroll.frame.height > emptyHeight)
+        editor.insertText("\n", replacementRange: editor.selectedRange())
+        try await settleLayout(in: host, description: "final blank insertion line fits like a filled line") {
+            scroll.frame.height == fiveLineHeight
+        }
+        #expect(state.draftText == fourLines + "\n")
+
+        replaceDraft(with: String(repeating: "North trail ", count: 32))
+        try await settleLayout(in: host, description: "soft wraps at wide width") {
+            scroll.frame.height < fiveLineHeight
+        }
+        let wideHeight = scroll.frame.height
+        let wideWidth = scroll.frame.width
+        #expect(wideHeight > emptyHeight)
+        window.setContentSize(NSSize(width: 480, height: 660))
+        try await settleLayout(in: host, description: "soft wraps reflow at narrow width") {
+            scroll.frame.width < wideWidth && scroll.frame.height > wideHeight
+        }
+        #expect(scroll.frame.height < 180)
+        window.setContentSize(NSSize(width: 1000, height: 660))
+        try await settleLayout(in: host, description: "soft wraps return to the wide height") {
+            scroll.frame.width == wideWidth && scroll.frame.height == wideHeight
+        }
+
+        replaceDraft(with: String(repeating: "North trail\n", count: 20))
+        try await settleLayout(in: host, description: "long draft scrolls within the capped viewport") {
+            scroll.frame.height == 180 && editor.bounds.height > scroll.documentVisibleRect.height
+        }
+        editor.scrollRangeToVisible(editor.selectedRange())
+        try await settleLayout(in: host, description: "scroll to the last insertion line") {
+            scroll.documentVisibleRect.minY > 0
+        }
+
+        replaceDraft(with: "N")
+        try await settleLayout(in: host, description: "short draft restores the minimum height") {
+            scroll.frame.height == emptyHeight && scroll.documentVisibleRect.minY == 0
+        }
+        #expect(state.draftText == "N")
+        #expect(composer() === editor)
+        #expect(window.firstResponder === editor)
+        #expect(editor.textLayoutManager != nil)
+        #expect(!window.isVisible)
+    }
+
     @Test func nativeComposerKeepsEditingPositionThroughSplitResize() async throws {
         let draft = "A🧭 north trail"
         let registry = SessionRegistry { _, _ in

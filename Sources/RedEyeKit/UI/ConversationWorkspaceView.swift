@@ -503,7 +503,7 @@ private struct ComposerEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        let editor = ComposerTextView(frame: scroll.contentView.bounds)
+        let editor = ComposerTextView(usingTextLayoutManager: true)
         editor.delegate = context.coordinator
         editor.pasteImage = { [weak coordinator = context.coordinator] in coordinator?.parent.pasteImage() ?? false }
         editor.focusChanged = { [weak coordinator = context.coordinator] focused in
@@ -574,17 +574,33 @@ private struct ComposerEditor: NSViewRepresentable {
         @MainActor
         func scheduleHeightUpdate(for editor: NSTextView) {
             Task { @MainActor [weak self, weak editor] in
-                guard let self, let editor,
-                      let layoutManager = editor.layoutManager,
-                      let textContainer = editor.textContainer else { return }
-                layoutManager.ensureLayout(for: textContainer)
-                let usedRect = layoutManager.usedRect(for: textContainer)
-                let height = ComposerEditorLayout.clampedHeight(
-                    measuredTextHeight: usedRect.height,
-                    verticalInset: editor.textContainerInset.height * 2
-                )
-                parent.heightChanged(height)
+                guard let self, let editor else { return }
+                let verticalInset = editor.textContainerInset.height * 2
+                let limit = ComposerEditorLayout.maxHeight - verticalInset
+                guard let textHeight = measuredTextHeight(for: editor, limit: limit) else { return }
+                parent.heightChanged(ComposerEditorLayout.clampedHeight(
+                    measuredTextHeight: textHeight,
+                    verticalInset: verticalInset
+                ))
             }
+        }
+
+        @MainActor
+        private func measuredTextHeight(for editor: NSTextView, limit: CGFloat) -> CGFloat? {
+            guard let container = editor.textContainer, container.size.width > 0 else { return nil }
+            if let manager = editor.textLayoutManager {
+                var height: CGFloat = 0
+                manager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout, .ensuresExtraLineFragment]) {
+                    height = max(height, $0.layoutFragmentFrame.maxY)
+                    return height < limit
+                }
+                return height
+            }
+
+            guard let manager = editor.layoutManager else { return nil }
+            let bounds = CGRect(x: 0, y: 0, width: container.size.width, height: limit)
+            manager.ensureLayout(forBoundingRect: bounds, in: container)
+            return manager.usedRect(for: container).height
         }
 
         func textDidChange(_ notification: Notification) {
