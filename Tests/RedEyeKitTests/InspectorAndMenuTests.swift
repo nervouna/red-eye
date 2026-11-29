@@ -206,6 +206,74 @@ struct InspectorAndMenuTests {
         let live = transcriptOutputText(for: liveAssistantRow, rows: liveState.timelineRows, tools: liveState.tools)
         #expect(live == "live output")
     }
+
+    @Test func contextMeterClassifiesThresholdsAndClampsRatios() {
+        let unknown = ContextMeterMetrics(percent: nil)
+        #expect(unknown.level == .unknown)
+        #expect(unknown.clampedFraction == nil)
+
+        let nanValue = ContextMeterMetrics(percent: .nan)
+        #expect(nanValue.level == .unknown)
+        #expect(nanValue.clampedFraction == nil)
+
+        let negative = ContextMeterMetrics(percent: -12)
+        #expect(negative.level == .normal)
+        #expect(negative.clampedFraction == 0)
+
+        let zero = ContextMeterMetrics(percent: 0)
+        #expect(zero.level == .normal)
+        #expect(zero.clampedFraction == 0)
+
+        let justBelowElevated = ContextMeterMetrics(percent: 69.9)
+        #expect(justBelowElevated.level == .normal)
+        #expect(abs((justBelowElevated.clampedFraction ?? -1) - 0.699) < 0.0001)
+
+        let elevatedStart = ContextMeterMetrics(percent: 70)
+        #expect(elevatedStart.level == .elevated)
+        #expect(elevatedStart.clampedFraction == 0.70)
+
+        let elevatedEnd = ContextMeterMetrics(percent: 85)
+        #expect(elevatedEnd.level == .elevated)
+        #expect(elevatedEnd.clampedFraction == 0.85)
+
+        let criticalStart = ContextMeterMetrics(percent: 85.1)
+        #expect(criticalStart.level == .critical)
+        #expect(criticalStart.clampedFraction == 0.851)
+
+        let overFull = ContextMeterMetrics(percent: 140)
+        #expect(overFull.level == .critical)
+        #expect(overFull.clampedFraction == 1)
+
+        let snapshotEmpty = ContextMeterMetrics(snapshot: .empty)
+        #expect(snapshotEmpty.level == .unknown)
+        #expect(snapshotEmpty.clampedFraction == nil)
+
+        let snapshotElevated = ContextMeterMetrics(snapshot: ContextUsageSnapshot(usedTokens: 80, contextWindow: 100))
+        #expect(snapshotElevated.level == .elevated)
+        #expect(snapshotElevated.clampedFraction == 0.8)
+    }
+
+    @Test func pullRequestBadgeMapsStatesToLabelsAndTones() {
+        let open = PullRequestBadgeAppearance(state: .open)
+        #expect(open.label == "Open")
+        #expect(open.tone == .green)
+
+        let draft = PullRequestBadgeAppearance(state: .draft)
+        #expect(draft.label == "Draft")
+        #expect(draft.tone == .gray)
+
+        let openDraft = PullRequestBadgeAppearance(state: .open, isDraft: true)
+        #expect(openDraft.label == "Draft")
+        #expect(openDraft.tone == .gray)
+
+        let merged = PullRequestBadgeAppearance(state: .merged)
+        #expect(merged.label == "Merged")
+        #expect(merged.tone == .purple)
+
+        let closed = PullRequestBadgeAppearance(state: .closed)
+        #expect(closed.label == "Closed")
+        #expect(closed.tone == .red)
+    }
 }
 
 @MainActor

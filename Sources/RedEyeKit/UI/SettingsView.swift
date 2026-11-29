@@ -187,9 +187,9 @@ public struct SettingsView: View {
         TabView(selection: $application.settingsTab) {
             general.tabItem { Label("General", systemImage: "gear") }.tag(SettingsTab.general)
             PiDefaultsView(session: application.keyWindow?.session)
-                .tabItem { Label("Pi Settings & Defaults", systemImage: "slider.horizontal.3") }.tag(SettingsTab.defaults)
+                .tabItem { Label("Pi", systemImage: "slider.horizontal.3") }.tag(SettingsTab.defaults)
             KeyboardShortcutsView().tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag(SettingsTab.shortcuts)
-            administration.tabItem { Label("Trust & Administration", systemImage: "lock.shield") }.tag(SettingsTab.trust)
+            administration.tabItem { Label("Trust", systemImage: "lock.shield") }.tag(SettingsTab.trust)
         }
         .frame(width: 650, height: 470)
         .modifier(RedEyeAppearanceModifier())
