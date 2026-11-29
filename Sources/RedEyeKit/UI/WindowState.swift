@@ -74,8 +74,11 @@ public final class WindowState {
     public private(set) var drafts: [DraftConversation]
     public var activeDraftHandle: SessionHandle {
         didSet {
+            sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
             if oldValue != activeDraftHandle {
-                sessionRegistry.sessions[oldValue]?.cancelPreviewLoad()
+                if !sessionRegistry.displayedHandles.contains(oldValue) {
+                    sessionRegistry.sessions[oldValue]?.cancelPreviewLoad()
+                }
                 librarySelectionRevision += 1
                 composerPicker = nil
                 composerError = nil
@@ -89,7 +92,6 @@ public final class WindowState {
                 composerRenamePresented = false
                 explicitPiSlash = nil
             }
-            sessionRegistry.setDisplayedSession(activeDraftHandle, forWindow: windowID)
         }
     }
 

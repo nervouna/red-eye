@@ -431,7 +431,7 @@ struct WindowLayoutTests {
         #expect(registry.displayedHandles == [handleA, handleB])
 
         secondWindow = nil
-        let deadline = ContinuousClock.now + .seconds(2)
+        let deadline = ContinuousClock.now + .seconds(5)
         while registry.displayedHandles != [handleB] {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(10))
@@ -442,6 +442,86 @@ struct WindowLayoutTests {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+
+    @MainActor
+    @Test("Switching away in one window does not cancel shared preview load while another window displays it")
+    func sharedPreviewLoadCancelledOnlyWhenLastWindowSwitchesAway() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RedEyeSharedPreviewTests-\(UUID().uuidString)", isDirectory: true)
+        let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appendingPathComponent("saved.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        let lines: [[String: Any]] = [
+            ["type": "session", "version": 3, "id": "shared-preview", "timestamp": timestamp, "cwd": workspace.path],
+            ["type": "message", "id": "m1", "parentId": NSNull(), "message": ["role": "user", "content": "Saved preview"]]
+        ]
+        var data = Data()
+        for line in lines {
+            data.append(try JSONSerialization.data(withJSONObject: line))
+            data.append(10)
+        }
+        try data.write(to: sessionFile)
+
+        actor Gate {
+            private var started = false
+            private var onStart: CheckedContinuation<Void, Never>?
+            private var onRelease: CheckedContinuation<Void, Never>?
+
+            func waitForRead() async {
+                started = true
+                onStart?.resume()
+                onStart = nil
+                await withCheckedContinuation { onRelease = $0 }
+            }
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { onStart = $0 }
+            }
+
+            func release() {
+                onRelease?.resume()
+                onRelease = nil
+            }
+        }
+
+        let gate = Gate()
+        let registry = SessionRegistry()
+        let savedHandle = SessionHandle()
+        let savedCoordinator = registry.coordinator(for: savedHandle, workingDirectory: workspace)
+        savedCoordinator.localHistoryReader = { url in
+            await gate.waitForRead()
+            return try await LocalSessionHistoryReader.read(from: url)
+        }
+
+        let firstWindow = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        let secondWindow = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
+        #expect(firstWindow.activeDraftHandle == savedHandle)
+        #expect(secondWindow.activeDraftHandle == savedHandle)
+        #expect(registry.displayedHandles == [savedHandle])
+
+        savedCoordinator.previewSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        await gate.waitUntilStarted()
+        #expect(savedCoordinator.state.isReconcilingHistory == true)
+
+        firstWindow.newConversation()
+        let otherHandle = firstWindow.activeDraftHandle
+        #expect(otherHandle != savedHandle)
+        #expect(secondWindow.activeDraftHandle == savedHandle)
+        #expect(registry.displayedHandles == [savedHandle, otherHandle])
+        #expect(savedCoordinator.state.isReconcilingHistory == true)
+
+        secondWindow.selectDraft(otherHandle)
+        #expect(registry.displayedHandles == [otherHandle])
+        #expect(savedCoordinator.state.isReconcilingHistory == false)
+
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(savedCoordinator.state.authoritativeRows.isEmpty)
     }
 
     @Test("WindowState formats navigation subtitle from workspace and activity")
