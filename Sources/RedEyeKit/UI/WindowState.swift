@@ -264,6 +264,79 @@ public final class WindowState {
         }
     }
 
+    var navigationSubtitle: String {
+        Self.formatNavigationSubtitle(
+            workspacePath: selectedWorkspacePath,
+            activity: conversationActivity,
+            isStarting: session.controls.workerPhase == .starting
+        )
+    }
+
+    nonisolated static func formatNavigationSubtitle(
+        workspacePath: String?,
+        activity: String,
+        isStarting: Bool = false
+    ) -> String {
+        let workspaceLabel: String
+        if let workspacePath, !workspacePath.isEmpty {
+            workspaceLabel = NSString(string: workspacePath).abbreviatingWithTildeInPath
+        } else {
+            workspaceLabel = ""
+        }
+
+        let activityLabel: String
+        if !activity.isEmpty {
+            activityLabel = activity
+        } else if isStarting {
+            activityLabel = "Starting…"
+        } else {
+            activityLabel = ""
+        }
+
+        switch (workspaceLabel.isEmpty, activityLabel.isEmpty) {
+        case (true, true):
+            return ""
+        case (false, true):
+            return workspaceLabel
+        case (true, false):
+            return activityLabel
+        case (false, false):
+            return "\(workspaceLabel) · \(activityLabel)"
+        }
+    }
+
+    var hasMissingWorkspace: Bool {
+        let state = session.controls
+        return state.needsExplicitResume && state.sessionFile != nil && state.workingDirectory != nil && !canResume
+    }
+
+    var shouldShowWorkspaceBanner: Bool {
+        Self.shouldShowWorkspaceBanner(
+            canChooseWorkspace: canChooseWorkspace,
+            hasWorkspace: selectedWorkspacePath != nil,
+            canResume: canResume,
+            hasMissingWorkspace: hasMissingWorkspace,
+            isTemporary: temporaryDrafts.contains(activeDraftHandle),
+            workerPhase: session.controls.workerPhase
+        )
+    }
+
+    nonisolated static func shouldShowWorkspaceBanner(
+        canChooseWorkspace: Bool,
+        hasWorkspace: Bool,
+        canResume: Bool,
+        hasMissingWorkspace: Bool,
+        isTemporary: Bool,
+        workerPhase: WorkerPhase
+    ) -> Bool {
+        if canChooseWorkspace && !hasWorkspace { return true }
+        if canResume { return true }
+        if hasMissingWorkspace { return true }
+        if isTemporary { return true }
+        if workerPhase == .starting { return true }
+        return false
+    }
+
     public var selectedWorkspacePath: String? {
         get {
             session.controls.workingDirectory?.path

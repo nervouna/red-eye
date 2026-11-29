@@ -17,8 +17,10 @@ public struct ConversationWorkspaceView: View {
                 findBar
                 Divider()
             }
-            workspaceHeader(session)
-            Divider()
+            if windowState.shouldShowWorkspaceBanner {
+                workspaceHeader(session)
+                Divider()
+            }
             TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
                                    restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle],
                                    showThinking: windowState.showThinking, toolExpansion: windowState.toolExpansion,
@@ -60,36 +62,57 @@ public struct ConversationWorkspaceView: View {
 
     private func workspaceHeader(_ session: SessionCoordinator) -> some View {
         let state = session.controls
-        return HStack {
-            if windowState.canChooseWorkspace {
+        return HStack(spacing: 8) {
+            if windowState.canChooseWorkspace && windowState.selectedWorkspacePath == nil {
                 Button {
                     windowState.chooseWorkspace()
                 } label: {
-                    Label(windowState.selectedWorkspacePath ?? "Choose Workspace…", systemImage: "folder")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Label("Choose Workspace…", systemImage: "folder.badge.plus")
                 }
                 .buttonStyle(.link)
                 .accessibilityLabel("Choose Workspace")
                 .disabled(state.workerPhase == .starting || state.workerPhase == .stopping)
             } else if let path = windowState.selectedWorkspacePath {
-                Label(path, systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                Label(NSString(string: path).abbreviatingWithTildeInPath, systemImage: "folder")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
                     .help(path)
             }
-            Spacer()
+
+            Spacer(minLength: 8)
+
             if windowState.temporaryDrafts.contains(windowState.activeDraftHandle) {
-                Text("Temporary").font(.caption).foregroundStyle(.secondary)
+                Text("Temporary")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
+
             if windowState.canResume {
-                Button("Resume Conversation") { windowState.resumeDisplayedConversation() }
-            } else if state.needsExplicitResume, let file = state.sessionFile, state.workingDirectory != nil {
-                Button("Locate Missing Workspace…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
+                Button("Resume Conversation") {
+                    windowState.resumeDisplayedConversation()
+                }
+                .controlSize(.small)
+            } else if windowState.hasMissingWorkspace, let file = state.sessionFile {
+                Button("Locate Missing Workspace…") {
+                    windowState.forkInAnotherDirectory(file: file, locating: true)
+                }
+                .controlSize(.small)
             } else if state.workerPhase == .starting {
-                ProgressView().controlSize(.small).accessibilityLabel("Starting Pi")
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Starting…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityLabel("Starting Pi")
             }
         }
+        .font(.callout)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
+        .background(.bar)
     }
 
     private func reportLaunchReadyIfNeeded() {

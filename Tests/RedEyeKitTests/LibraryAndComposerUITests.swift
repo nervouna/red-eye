@@ -167,6 +167,38 @@ struct LibraryAndComposerUITests {
         }
     }
 
+    @Test func adaptiveSidebarTimestampFormatting() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let locale = Locale(identifier: "en_US_POSIX")
+        let now = calendar.date(from: DateComponents(year: 2026, month: 4, day: 15, hour: 16, minute: 0))!
+        let today = calendar.date(from: DateComponents(year: 2026, month: 4, day: 15, hour: 14, minute: 32))!
+        let yesterday = calendar.date(from: DateComponents(year: 2026, month: 4, day: 14, hour: 9, minute: 15))!
+        let threeDaysAgo = calendar.date(from: DateComponents(year: 2026, month: 4, day: 12, hour: 11, minute: 0))!
+        let older = calendar.date(from: DateComponents(year: 2026, month: 3, day: 20, hour: 10, minute: 0))!
+
+        #expect(
+            SidebarTimestampFormatter.format(.distantPast, now: now, calendar: calendar, locale: locale) == ""
+        )
+
+        let todayText = SidebarTimestampFormatter.format(today, now: now, calendar: calendar, locale: locale, isGroupedByDay: true)
+        #expect(todayText.contains("14:32") || todayText.contains("2:32"))
+        #expect(!todayText.contains("2026"))
+
+        let yesterdayGroupedText = SidebarTimestampFormatter.format(yesterday, now: now, calendar: calendar, locale: locale, isGroupedByDay: true)
+        #expect(yesterdayGroupedText.contains("9:15"))
+        #expect(!yesterdayGroupedText.contains("2026"))
+
+        let yesterdayUngroupedText = SidebarTimestampFormatter.format(yesterday, now: now, calendar: calendar, locale: locale, isGroupedByDay: false)
+        #expect(yesterdayUngroupedText == "Yesterday")
+
+        let weekdayText = SidebarTimestampFormatter.format(threeDaysAgo, now: now, calendar: calendar, locale: locale, isGroupedByDay: false)
+        #expect(weekdayText == "Sunday")
+
+        let olderText = SidebarTimestampFormatter.format(older, now: now, calendar: calendar, locale: locale, isGroupedByDay: false)
+        #expect(olderText.contains("Mar") && olderText.contains("20"))
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {

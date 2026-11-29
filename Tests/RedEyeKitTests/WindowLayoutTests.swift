@@ -356,6 +356,111 @@ struct WindowLayoutTests {
             try await Task.sleep(for: .milliseconds(10))
         }
     }
+
+    @Test("WindowState formats navigation subtitle from workspace and activity")
+    func navigationSubtitleFormatting() {
+        let home = NSHomeDirectory()
+        let projectPath = "\(home)/Projects/web"
+
+        #expect(
+            WindowState.formatNavigationSubtitle(workspacePath: projectPath, activity: "", isStarting: false)
+                == "~/Projects/web"
+        )
+        #expect(
+            WindowState.formatNavigationSubtitle(workspacePath: projectPath, activity: "Retrying", isStarting: false)
+                == "~/Projects/web · Retrying"
+        )
+        #expect(
+            WindowState.formatNavigationSubtitle(workspacePath: projectPath, activity: "", isStarting: true)
+                == "~/Projects/web · Starting…"
+        )
+        #expect(
+            WindowState.formatNavigationSubtitle(workspacePath: nil, activity: "Needs Input", isStarting: false)
+                == "Needs Input"
+        )
+        #expect(
+            WindowState.formatNavigationSubtitle(workspacePath: nil, activity: "", isStarting: true)
+                == "Starting…"
+        )
+        #expect(
+            WindowState.formatNavigationSubtitle(workspacePath: nil, activity: "", isStarting: false)
+                == ""
+        )
+    }
+
+    @Test("On-demand workspace banner is hidden for ready session with valid workspace and shown when attention needed")
+    func workspaceBannerVisibilityPredicate() {
+        #expect(
+            !WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: false,
+                hasWorkspace: true,
+                canResume: false,
+                hasMissingWorkspace: false,
+                isTemporary: false,
+                workerPhase: .ready
+            )
+        )
+        #expect(
+            !WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: true,
+                hasWorkspace: true,
+                canResume: false,
+                hasMissingWorkspace: false,
+                isTemporary: false,
+                workerPhase: .dormant
+            )
+        )
+        #expect(
+            WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: true,
+                hasWorkspace: false,
+                canResume: false,
+                hasMissingWorkspace: false,
+                isTemporary: false,
+                workerPhase: .dormant
+            )
+        )
+        #expect(
+            WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: false,
+                hasWorkspace: true,
+                canResume: true,
+                hasMissingWorkspace: false,
+                isTemporary: false,
+                workerPhase: .dormant
+            )
+        )
+        #expect(
+            WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: false,
+                hasWorkspace: true,
+                canResume: false,
+                hasMissingWorkspace: true,
+                isTemporary: false,
+                workerPhase: .dormant
+            )
+        )
+        #expect(
+            WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: false,
+                hasWorkspace: true,
+                canResume: false,
+                hasMissingWorkspace: false,
+                isTemporary: true,
+                workerPhase: .ready
+            )
+        )
+        #expect(
+            WindowState.shouldShowWorkspaceBanner(
+                canChooseWorkspace: false,
+                hasWorkspace: true,
+                canResume: false,
+                hasMissingWorkspace: false,
+                isTemporary: false,
+                workerPhase: .starting
+            )
+        )
+    }
 }
 
 private actor RegistryTestWorker: PiRPCWorkerClient {
