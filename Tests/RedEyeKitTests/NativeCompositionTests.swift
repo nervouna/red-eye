@@ -21,13 +21,18 @@ struct NativeCompositionTests {
         let window = offscreenWindow(host, size: NSSize(width: 720, height: 300))
         defer { window.contentView = nil }
 
+        let collapsedHeight = host.fittingSize.height
+        #expect(collapsedHeight > 0)
+        #expect(!descendants(of: host).contains { ($0 as? NSScrollView)?.hasHorizontalScroller == true })
         let collapsedText = selectableText(in: host)
         #expect(!collapsedText.contains(oldText))
         #expect(!collapsedText.contains(newText))
-        reading.setToolsExpanded(true)
+        #expect(!collapsedText.contains("Updated Sources/Summary.swift."))
+        reading.toggleTool(card.id)
         try await settleLayout(in: host) { selectableText(in: host).contains("Updated Sources/Summary.swift.") }
 
         let expandedText = selectableText(in: host)
+        #expect(host.fittingSize.height > collapsedHeight)
         #expect(expandedText.contains(oldText))
         #expect(expandedText.contains(newText))
         #expect(!window.isVisible)
@@ -44,7 +49,8 @@ struct NativeCompositionTests {
 
         {"type":"session_info","id":"title","name":"Make the summary view readable when the title is long and the window is narrow"}
         {"type":"message","id":"u","parentId":"title","message":{"role":"user","content":"How should the summary read?"}}
-        {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"Start with the location.\\n\\n| Field | Example |\\n| --- | --- |\\n| Location | North trail |\\n\\n```swift\\nlet title = \\"North trail\\"\\n```"}}
+        {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Keep the location and observation together."},{"type":"text","text":"Start with the location.\\n\\n| Field | Example |\\n| --- | --- |\\n| Location | North trail |\\n\\n```swift\\nlet title = \\"North trail\\"\\n```"},{"type":"toolCall","id":"edit1","name":"edit","arguments":{"path":"Sources/Summary.swift","edits":[{"oldText":"let title = \\"Note\\"","newText":"let title = \\"North trail\\""}]}}]}}
+        {"type":"message","id":"e","parentId":"a","message":{"role":"toolResult","toolCallId":"edit1","toolName":"edit","content":"Updated Sources/Summary.swift."}}
 
         """
         try (header + Data(history.utf8)).write(to: file)
@@ -76,18 +82,38 @@ struct NativeCompositionTests {
             #expect(editor.string == "Draft to keep")
         }
 
+        func verifyDisclosures() async throws {
+            try await settleLayout(in: host, description: "expanded Thought and edit") {
+                let text = selectableText(in: host)
+                return text.contains("Keep the location and observation together.") && text.contains(#"let title = "Note""#)
+            }
+        }
+
         try await verifySplitFits(width: 1280, paneCount: 3)
         try await settleLayout(in: host, description: "rich transcript") {
             let transcript = selectableText(in: host)
             return transcript.contains("Example") && transcript.contains(#"let title = "North trail""#)
         }
+        let assistant = try #require(state.session.transcript.rows.first { $0.id == .entry("a") })
+        guard case let .assistant(blocks, _, _, _) = assistant.content else {
+            Issue.record("Missing assistant blocks in the saved preview")
+            return
+        }
+        let thought = try #require(blocks.first)
+        let tool = try #require(blocks.last)
+        state.transcriptReading.toggleThought(thought.id)
+        state.transcriptReading.toggleTool(tool.id)
+        try await verifyDisclosures()
+
         state.preferences.conversationsWidth = 250
         try await verifySplitFits(width: 720, paneCount: 1)
+        try await verifyDisclosures()
         state.toggleSessionInfo()
         #expect(state.effectiveLayout.sessionInfo == .overlay)
         try await verifySplitFits(width: 720, paneCount: 1)
         try await verifySplitFits(width: 480, paneCount: 1)
         try await verifySplitFits(width: 1280, paneCount: 3)
+        try await verifyDisclosures()
         #expect(state.isSelected(row))
         #expect(!window.isVisible)
     }
@@ -99,12 +125,16 @@ struct NativeCompositionTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appending(path: "trail.jsonl")
         let header = try JSONEncoder().encode(["type": "session", "id": "trail", "cwd": directory.path])
-        let messages = (1...45).map { index in
-            """
-            {"type":"message","id":"m\(index)","parentId":\(index == 1 ? "null" : "\"m\(index - 1)\""),"message":{"role":"user","content":"Trail entry \(index)"}}
-            """
+        func writeMessages(through end: Int) throws {
+            let messages = (1...end).map { index in
+                let parent = index == 1 ? "null" : "\"m\(index - 1)\""
+                return """
+                {"type":"message","id":"m\(index)","parentId":\(parent),"message":{"role":"user","content":"Trail entry \(index)"}}
+                """
+            }
+            try (header + Data(("\n" + messages.joined(separator: "\n") + "\n").utf8)).write(to: file)
         }
-        try (header + Data(("\n" + messages.joined(separator: "\n") + "\n").utf8)).write(to: file)
+        try writeMessages(through: 45)
         let registry = SessionRegistry { _, _ in
             Issue.record("Offscreen preview started Pi")
             throw CancellationError()
@@ -119,9 +149,11 @@ struct NativeCompositionTests {
         defer { window.contentView = nil }
 
         func transcript() -> NSScrollView? {
-            descendants(of: host).compactMap { $0 as? NSScrollView }.first {
-                $0.hasVerticalScroller && $0.documentView != nil && $0.frame.width >= 480
+            for view in descendants(of: host) {
+                guard let text = view.accessibilityValue() as? String, text.hasPrefix("Trail entry ") else { continue }
+                if let scroll = view.enclosingScrollView { return scroll }
             }
+            return nil
         }
         func visibleRows() -> [String] {
             guard let scroll = transcript() else { return [] }
@@ -157,8 +189,34 @@ struct NativeCompositionTests {
         state.preferences.conversationsWidth = 250
         window.setContentSize(NSSize(width: 720, height: 800))
         try await settleLayout(in: host, description: "narrow split, top row \(first)") {
-            state.windowWidth == 720 && visibleRows().first == first
+            state.windowWidth == 720 && splitView(in: host)?.arrangedSubviews.count == 1 && visibleRows().first == first
         }
+        state.toggleSessionInfo()
+        #expect(state.effectiveLayout.sessionInfo == .overlay)
+        try await settleLayout(in: host, description: "inspector overlay, top row \(first)") {
+            visibleRows().first == first
+        }
+        state.dismissOverlay(.sessionInfo)
+
+        func reload(through end: Int) async throws {
+            try writeMessages(through: end)
+            state.session.previewSavedSession(sessionFile: file)
+            await state.session.waitForPreviewLoad()
+            #expect(state.session.transcript.rows.last?.id == .entry("m\(end)"))
+        }
+        try await reload(through: 46)
+        try await settleLayout(in: host, description: "new row arrives while reading") {
+            visibleRows().first == first && !visibleRows().contains("Trail entry 46")
+        }
+        let tailScrollbar = try #require(transcript()?.verticalScroller)
+        tailScrollbar.setAccessibilityValue(NSNumber(value: 1))
+        try await settleLayout(in: host, description: "return to tail") { visibleRows().contains("Trail entry 46") }
+        window.setContentSize(NSSize(width: 1280, height: 800))
+        try await settleLayout(in: host, description: "wide split returns at tail") {
+            state.windowWidth == 1280 && visibleRows().contains("Trail entry 46")
+        }
+        try await reload(through: 47)
+        try await settleLayout(in: host, description: "tail follows new row") { visibleRows().contains("Trail entry 47") }
         #expect(state.isSelected(row))
         #expect(!window.isVisible)
     }
@@ -181,7 +239,10 @@ struct NativeCompositionTests {
             if ready() { return }
             try await Task.sleep(for: .milliseconds(10))
         } while ContinuousClock.now < deadline
-        let detail = "\(description): host \(host.bounds), split panes \(splitView(in: host)?.arrangedSubviews.count ?? 0), text \(selectableText(in: host))"
+        let scrollViews = descendants(of: host).compactMap { $0 as? NSScrollView }.map {
+            "\($0.bounds.size)/\($0.documentVisibleRect), vertical scroller: \($0.verticalScroller != nil)"
+        }
+        let detail = "\(description): host \(host.bounds), split panes \(splitView(in: host)?.arrangedSubviews.count ?? 0), scroll views \(scrollViews), text \(selectableText(in: host))"
         try #require(ready(), Comment(rawValue: detail))
     }
 
