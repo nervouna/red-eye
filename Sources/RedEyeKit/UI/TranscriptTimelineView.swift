@@ -49,7 +49,11 @@ struct TranscriptTimelineView: View {
                 insertStarter: insertStarter
             )
         case .timeline:
-            timeline(state, rows: rows)
+            GeometryReader { geometry in
+                if geometry.size.height > 0 {
+                    timeline(state, rows: rows)
+                }
+            }
         }
     }
 
@@ -109,7 +113,7 @@ struct TranscriptTimelineView: View {
                 .frame(maxWidth: .infinity)
                 .padding(16)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(query.isEmpty && reading.anchor != nil ? nil : .bottom, for: .initialOffset)
             .scrollPosition($position, anchor: .top)
             .onChange(of: navigation) {
                 guard let navigation else { return }
