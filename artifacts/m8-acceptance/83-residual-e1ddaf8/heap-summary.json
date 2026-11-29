@@ -1,0 +1,346 @@
+{
+  "totals": {
+    "core": {
+      "count": 52268,
+      "allocated_bytes": 6829470
+    },
+    "product": {
+      "count": 113384,
+      "allocated_bytes": 15769993
+    },
+    "bare": {
+      "count": 100387,
+      "allocated_bytes": 14186016
+    },
+    "no-scene": {
+      "count": 98367,
+      "allocated_bytes": 13517913
+    }
+  },
+  "top_positive_differences_vs_minimal": {
+    "non-object": {
+      "core": {
+        "count": 16312,
+        "allocated_bytes": 1871758
+      },
+      "product": {
+        "count": 37619,
+        "allocated_bytes": 3966151
+      },
+      "bare": {
+        "count": 33087,
+        "allocated_bytes": 3576072
+      },
+      "no-scene": {
+        "count": 32880,
+        "allocated_bytes": 3586017
+      }
+    },
+    "Swift Metadata": {
+      "core": {
+        "count": 47,
+        "allocated_bytes": 715392
+      },
+      "product": {
+        "count": 141,
+        "allocated_bytes": 2200832
+      },
+      "bare": {
+        "count": 126,
+        "allocated_bytes": 1955072
+      },
+      "no-scene": {
+        "count": 135,
+        "allocated_bytes": 2102528
+      }
+    },
+    "PropertyList.Element": {
+      "core": {
+        "count": 153,
+        "allocated_bytes": 24704
+      },
+      "product": {
+        "count": 5362,
+        "allocated_bytes": 843136
+      },
+      "bare": {
+        "count": 3359,
+        "allocated_bytes": 530464
+      },
+      "no-scene": {
+        "count": 3915,
+        "allocated_bytes": 611584
+      }
+    },
+    "Swift._ContiguousArrayStorage<SwiftUI.PlatformItemList.Item>": {
+      "core": {
+        "count": 46,
+        "allocated_bytes": 140288
+      },
+      "product": {
+        "count": 484,
+        "allocated_bytes": 799744
+      },
+      "bare": {
+        "count": 478,
+        "allocated_bytes": 792576
+      },
+      "no-scene": {
+        "count": 76,
+        "allocated_bytes": 184320
+      }
+    },
+    "Class.methodCache._buckets (bucket_t)": {
+      "core": {
+        "count": 1351,
+        "allocated_bytes": 484192
+      },
+      "product": {
+        "count": 1678,
+        "allocated_bytes": 789440
+      },
+      "bare": {
+        "count": 1664,
+        "allocated_bytes": 770592
+      },
+      "no-scene": {
+        "count": 1665,
+        "allocated_bytes": 788736
+      }
+    },
+    "Swift._DictionaryStorage<Swift.ObjectIdentifier, SwiftUI.(AnyTrackedValue in $23a699644)>": {
+      "core": {
+        "count": 82,
+        "allocated_bytes": 35520
+      },
+      "product": {
+        "count": 363,
+        "allocated_bytes": 332608
+      },
+      "bare": {
+        "count": 296,
+        "allocated_bytes": 287808
+      },
+      "no-scene": {
+        "count": 222,
+        "allocated_bytes": 145920
+      }
+    },
+    "Closure context": {
+      "core": {
+        "count": 411,
+        "allocated_bytes": 34448
+      },
+      "product": {
+        "count": 3125,
+        "allocated_bytes": 310896
+      },
+      "bare": {
+        "count": 2633,
+        "allocated_bytes": 252672
+      },
+      "no-scene": {
+        "count": 1631,
+        "allocated_bytes": 156624
+      }
+    },
+    "Swift._DictionaryStorage<Swift.String, Swift.String>": {
+      "core": {
+        "count": 1,
+        "allocated_bytes": 5120
+      },
+      "product": {
+        "count": 3,
+        "allocated_bytes": 162816
+      },
+      "bare": {
+        "count": 3,
+        "allocated_bytes": 162816
+      },
+      "no-scene": {
+        "count": 3,
+        "allocated_bytes": 162816
+      }
+    },
+    "Closure context (unknown layout)": {
+      "core": {
+        "count": 202,
+        "allocated_bytes": 11552
+      },
+      "product": {
+        "count": 1493,
+        "allocated_bytes": 140464
+      },
+      "bare": {
+        "count": 1326,
+        "allocated_bytes": 120048
+      },
+      "no-scene": {
+        "count": 893,
+        "allocated_bytes": 79712
+      }
+    },
+    "CFData (Bytes Storage)": {
+      "core": {
+        "count": 17,
+        "allocated_bytes": 37120
+      },
+      "product": {
+        "count": 28,
+        "allocated_bytes": 126336
+      },
+      "bare": {
+        "count": 28,
+        "allocated_bytes": 126336
+      },
+      "no-scene": {
+        "count": 28,
+        "allocated_bytes": 123264
+      }
+    },
+    "Swift HeapGenericLocalVariable": {
+      "core": {
+        "count": 47,
+        "allocated_bytes": 3488
+      },
+      "product": {
+        "count": 983,
+        "allocated_bytes": 60992
+      },
+      "bare": {
+        "count": 858,
+        "allocated_bytes": 51680
+      },
+      "no-scene": {
+        "count": 357,
+        "allocated_bytes": 28528
+      }
+    },
+    "PropertyList.Element Storage": {
+      "core": {
+        "count": 26,
+        "allocated_bytes": 19712
+      },
+      "product": {
+        "count": 394,
+        "allocated_bytes": 75392
+      },
+      "bare": {
+        "count": 249,
+        "allocated_bytes": 56448
+      },
+      "no-scene": {
+        "count": 332,
+        "allocated_bytes": 66304
+      }
+    },
+    "SVGPathCommand": {
+      "core": {
+        "count": 1024,
+        "allocated_bytes": 32768
+      },
+      "product": {
+        "count": 2576,
+        "allocated_bytes": 82432
+      },
+      "bare": {
+        "count": 2082,
+        "allocated_bytes": 66624
+      },
+      "no-scene": {
+        "count": 2613,
+        "allocated_bytes": 83616
+      }
+    },
+    "__NSFontExtraData._glyphAdvancementCache (double[])": {
+      "core": {
+        "count": 1,
+        "allocated_bytes": 24576
+      },
+      "product": {
+        "count": 3,
+        "allocated_bytes": 73728
+      },
+      "bare": {
+        "count": 3,
+        "allocated_bytes": 73728
+      },
+      "no-scene": {
+        "count": 3,
+        "allocated_bytes": 73728
+      }
+    },
+    "ModifiedViewList.ListModifier": {
+      "core": {
+        "count": 36,
+        "allocated_bytes": 3456
+      },
+      "product": {
+        "count": 507,
+        "allocated_bytes": 48672
+      },
+      "bare": {
+        "count": 424,
+        "allocated_bytes": 40704
+      },
+      "no-scene": {
+        "count": 157,
+        "allocated_bytes": 15072
+      }
+    },
+    "SVGAttribute": {
+      "core": {
+        "count": 918,
+        "allocated_bytes": 29376
+      },
+      "product": {
+        "count": 2241,
+        "allocated_bytes": 71712
+      },
+      "bare": {
+        "count": 1854,
+        "allocated_bytes": 59328
+      },
+      "no-scene": {
+        "count": 2334,
+        "allocated_bytes": 74688
+      }
+    },
+    "ResolvedStyledText.StringDrawing": {
+      "core": {
+        "count": 1,
+        "allocated_bytes": 640
+      },
+      "product": {
+        "count": 62,
+        "allocated_bytes": 39680
+      },
+      "bare": {
+        "count": 59,
+        "allocated_bytes": 37760
+      },
+      "no-scene": {
+        "count": 12,
+        "allocated_bytes": 7680
+      }
+    },
+    "_NSViewLayoutAux": {
+      "core": {
+        "count": 26,
+        "allocated_bytes": 11648
+      },
+      "product": {
+        "count": 98,
+        "allocated_bytes": 43904
+      },
+      "bare": {
+        "count": 80,
+        "allocated_bytes": 35840
+      },
+      "no-scene": {
+        "count": 98,
+        "allocated_bytes": 43904
+      }
+    }
+  }
+}
