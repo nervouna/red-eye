@@ -6,9 +6,22 @@ public struct SessionInfoInspectorView: View {
 
     public init(windowState: WindowState) { self.windowState = windowState }
 
-    private var inspector: WindowInspector { windowState.inspector }
-
     public var body: some View {
+        Group {
+            if let inspector = windowState.presentedInspector {
+                InspectorContents(windowState: windowState, inspector: inspector)
+            } else {
+                Color.clear.onAppear { windowState.presentInspector() }
+            }
+        }
+    }
+}
+
+private struct InspectorContents: View {
+    let windowState: WindowState
+    let inspector: WindowInspector
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Session Info")
                 .font(.headline)
@@ -19,11 +32,12 @@ public struct SessionInfoInspectorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(InspectorSection.allCases) { section in
+                            let isExpanded = inspector.sections.contains(section)
                             DisclosureGroup(isExpanded: Binding(get: { inspector.sections.contains(section) }, set: {
                                 if $0 { inspector.sections.insert(section) }
                                 else { inspector.sections.remove(section) }
                             })) {
-                                content(section).padding(.top, 6)
+                                if isExpanded { content(section).padding(.top, 6) }
                             } label: {
                                 Text(section.rawValue).font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                             }

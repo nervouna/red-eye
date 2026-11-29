@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct RedEyeRootView: View {
     @State private var windowState: WindowState
+    @State private var libraryWasActivated = false
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
@@ -16,12 +17,14 @@ public struct RedEyeRootView: View {
 
     public var body: some View {
         let layout = windowState.effectiveLayout
+        let needsInputCount = windowState.backgroundNeedsInput.count
+        let discoverLibrary = libraryWasActivated && windowState.canDiscoverLibrary
 
         GeometryReader { geometry in
             ZStack {
                 HSplitView {
                     if layout.conversations == .inline {
-                        ConversationsSidebarView(windowState: windowState)
+                        conversationsSidebar
                             .frame(
                                 minWidth: AppPreferences.conversationsWidthRange.lowerBound,
                                 idealWidth: layout.conversationsWidth,
@@ -38,7 +41,7 @@ public struct RedEyeRootView: View {
                     ConversationWorkspaceView(windowState: windowState)
 
                     if layout.sessionInfo == .inline {
-                        SessionInfoInspectorView(windowState: windowState)
+                        sessionInfoInspector
                             .frame(
                                 minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
                                 idealWidth: layout.sessionInfoWidth,
@@ -55,7 +58,7 @@ public struct RedEyeRootView: View {
 
                 if layout.conversations == .overlay {
                     overlayContainer(alignment: .leading) {
-                        ConversationsSidebarView(windowState: windowState)
+                        conversationsSidebar
                             .frame(width: layout.conversationsWidth)
                             .background(.regularMaterial)
                     } onDismiss: {
@@ -65,7 +68,7 @@ public struct RedEyeRootView: View {
 
                 if layout.sessionInfo == .overlay {
                     overlayContainer(alignment: .trailing) {
-                        SessionInfoInspectorView(windowState: windowState)
+                        sessionInfoInspector
                             .frame(width: layout.sessionInfoWidth)
                             .background(.regularMaterial)
                     } onDismiss: {
@@ -82,10 +85,14 @@ public struct RedEyeRootView: View {
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
         .navigationTitle(windowState.selectedConversationTitle)
+        .navigationSubtitle(windowState.conversationActivity)
         .onChange(of: appearsActive, initial: true) {
             if appearsActive { windowState.application?.keyWindow = windowState }
         }
-        .onDisappear { windowState.inspector.cancel() }
+        .onChange(of: appearsActive && windowState.hasPresentedComposer, initial: true) { _, composerIsActive in
+            if composerIsActive { libraryWasActivated = true }
+        }
+        .onDisappear { windowState.presentedInspector?.cancel() }
         .onChange(of: windowState.application?.historyRoots) { _, roots in
             guard let roots else { return }
             windowState.preferences.extraSessionRoots = roots
@@ -97,7 +104,8 @@ public struct RedEyeRootView: View {
             WindowSheet(window: windowState, presentation: presentation, session: windowState.session)
                 .id(presentation)
         }
-        .task(id: LibraryDiscoveryTask(visible: windowState.canDiscoverLibrary, revision: windowState.libraryScanRevision)) {
+        .task(id: LibraryDiscoveryTask(visible: discoverLibrary, revision: windowState.libraryScanRevision)) {
+            guard discoverLibrary else { return }
             await windowState.discoverLibrary()
         }
         .onChange(of: windowState.boundLibraryPaths) { old, new in
@@ -109,20 +117,20 @@ public struct RedEyeRootView: View {
                     windowState.toggleConversations()
                 } label: {
                     Label(
-                        windowState.backgroundNeedsInput.count > 0 ? "Conversations: Needs Input" : "Conversations",
-                        systemImage: windowState.backgroundNeedsInput.count > 0 ? "sidebar.left.badge.exclamationmark" : "sidebar.left"
+                        needsInputCount > 0 ? "Conversations: Needs Input" : "Conversations",
+                        systemImage: needsInputCount > 0 ? "sidebar.left.badge.exclamationmark" : "sidebar.left"
                     )
                 }
-                .accessibilityLabel(windowState.backgroundNeedsInput.count > 0 ? "Show or Hide Conversations, Needs Input" : "Show or Hide Conversations")
+                .accessibilityLabel(needsInputCount > 0 ? "Show or Hide Conversations, Needs Input" : "Show or Hide Conversations")
                 .accessibilityAddTraits(layout.conversations != .collapsed ? .isSelected : [])
             }
 
             ToolbarItem(placement: .navigation) {
-                if windowState.backgroundNeedsInput.count > 0 {
+                if needsInputCount > 0 {
                     Button {
                         windowState.jumpToNeedsInput()
                     } label: {
-                        Label("Needs Input (\(windowState.backgroundNeedsInput.count))", systemImage: "exclamationmark.bubble")
+                        Label("Needs Input (\(needsInputCount))", systemImage: "exclamationmark.bubble")
                     }
                     .help("Jump to the next conversation needing input")
                 }
@@ -135,15 +143,6 @@ public struct RedEyeRootView: View {
                     Label("New", systemImage: "square.and.pencil")
                 }
                 .accessibilityLabel("New Conversation")
-            }
-
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(windowState.selectedConversationTitle).font(.headline).lineLimit(1)
-                    if let activity {
-                        Text(activity).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
             }
 
             ToolbarItem(placement: .primaryAction) {
@@ -179,16 +178,19 @@ public struct RedEyeRootView: View {
         let revision: Int
     }
 
-    private var activity: String? {
-        let state = windowState.session.controls
-        if !state.blockingDialogs.isEmpty { return "Needs Input" }
-        switch state.runPhase {
-        case .working: return "Working"
-        case .retrying: return "Retrying"
-        case .compacting: return "Compacting"
-        case .stopping: return "Stopping"
-        case .interrupted: return "Interrupted"
-        case .idle: return nil
+    @ViewBuilder private var conversationsSidebar: some View {
+        if windowState.hasPresentedComposer {
+            ConversationsSidebarView(windowState: windowState)
+        } else {
+            Color.clear
+        }
+    }
+
+    @ViewBuilder private var sessionInfoInspector: some View {
+        if windowState.hasPresentedComposer {
+            SessionInfoInspectorView(windowState: windowState)
+        } else {
+            Color.clear
         }
     }
 

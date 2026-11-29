@@ -33,8 +33,9 @@ final class WindowInspector {
     private var context: WorkspaceLookupContext?
     @ObservationIgnored private let currentContext: (() -> WorkspaceLookupContext?)?
     @ObservationIgnored private let loadGit: GitLoader
-    @ObservationIgnored private let loadPR: PRLoader
+    @ObservationIgnored private let loadPR: PRLoader?
     @ObservationIgnored private let loadRevision: @MainActor (WorkspaceLookupContext) async throws -> GitCommitsLookupResult
+    @ObservationIgnored private lazy var pullRequestService = PullRequestService()
     @ObservationIgnored private var gitTask: Task<Void, Never>?
     @ObservationIgnored private var prTask: Task<Void, Never>?
     private var snapshot: GitWorkspaceSnapshot?
@@ -43,20 +44,13 @@ final class WindowInspector {
          loadRevision: (@MainActor (WorkspaceLookupContext) async throws -> GitCommitsLookupResult)? = nil,
          loadPR: PRLoader? = nil) {
         self.currentContext = currentContext
-        let gitService = GitCommitsService()
-        let pullRequestService = PullRequestService()
         self.loadGit = loadGit ?? { context, skip in
-            try await gitService.loadCommits(context: context, skip: skip)
+            try await GitCommitsService().loadCommits(context: context, skip: skip)
         }
         self.loadRevision = loadRevision ?? { context in
-            try await gitService.loadRevision(context: context)
+            try await GitCommitsService().loadRevision(context: context)
         }
-        self.loadPR = loadPR ?? { snapshot in
-            try await pullRequestService.lookupPullRequests(
-                context: snapshot.context, canonicalRepoPath: snapshot.repositoryRootPath,
-                remoteURL: snapshot.remoteURL, branch: snapshot.branch, forceRefresh: true
-            )
-        }
+        self.loadPR = loadPR
     }
 
     var repository: SafeRemoteURL? { snapshot?.remoteURL }
@@ -169,7 +163,7 @@ final class WindowInspector {
                     return
                 }
                 setPRRevision(baseline)
-                let result = try await loadPR(baseline)
+                let result = try await loadPullRequests(for: baseline)
                 guard accepts(context), context.matches(result.context) else { return }
                 let current = try await loadRevision(context)
                 guard accepts(context), context.matches(current.context) else { return }
@@ -191,6 +185,14 @@ final class WindowInspector {
         }
         prTask = task
         return task
+    }
+
+    private func loadPullRequests(for snapshot: GitWorkspaceSnapshot) async throws -> PullRequestLookupResponse {
+        if let loadPR { return try await loadPR(snapshot) }
+        return try await pullRequestService.lookupPullRequests(
+            context: snapshot.context, canonicalRepoPath: snapshot.repositoryRootPath,
+            remoteURL: snapshot.remoteURL, branch: snapshot.branch, forceRefresh: true
+        )
     }
 
     private func accepts(_ key: WorkspaceLookupContext) -> Bool {
@@ -255,23 +257,23 @@ extension WindowState {
 
     func revealInspector(_ section: InspectorSection) {
         showSessionInfo(atContext: section == .context)
-        inspector.sections.insert(section)
+        presentInspector().sections.insert(section)
         inspectorScrollTarget = section
         inspectorScrollRevision += 1
     }
 
     func refreshGitFromMenu(more: Bool = false) {
         revealInspector(.git)
-        inspector.refreshGit(for: inspectorContext, more: more)
+        presentedInspector?.refreshGit(for: inspectorContext, more: more)
     }
 
     func lookupPullRequestsFromMenu() {
         revealInspector(.pullRequests)
-        inspector.lookupPullRequests(for: inspectorContext)
+        presentedInspector?.lookupPullRequests(for: inspectorContext)
     }
 
     func openRepository() {
-        guard let url = inspector.repository?.repositoryURL else { return }
+        guard let url = presentedInspector?.repository?.repositoryURL else { return }
         openSafeHTTPS(url)
     }
 }

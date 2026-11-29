@@ -157,13 +157,18 @@ public struct ConversationsSidebarView: View {
 
     private var rowsList: some View {
         let matches = Set(contentResult?.matches.map(\.identity) ?? [])
-        let sections = windowState.librarySections(contentMatches: matches, now: currentDay)
-        let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: windowState.libraryRows.compactMap(\.workingDirectory))
+        let rows = windowState.libraryRows
+        let sections = windowState.librarySections(for: rows, contentMatches: matches, now: currentDay)
+        let directories = Set(rows.compactMap(\.workingDirectory))
+        let labels = LibraryConversationRow.disambiguatedWorkspaceLabels(for: Array(directories))
+        let labelsByDirectory = directories.reduce(into: [URL: String]()) { result, directory in
+            result[directory] = labels[LibrarySessionIdentity.canonicalPath(for: directory)]
+        }
         return List(selection: $focusedRow) {
             ForEach(sections) { section in
                 Section(isExpanded: expansion(for: section)) {
                     ForEach(section.rows) { row in
-                        rowView(row, workspaceLabel: row.workingDirectory.flatMap { labels[LibrarySessionIdentity.canonicalPath(for: $0)] })
+                        rowView(row, workspaceLabel: row.workingDirectory.flatMap { labelsByDirectory[$0] })
                             .tag(row.identity)
                     }
                 } header: {
@@ -171,10 +176,10 @@ public struct ConversationsSidebarView: View {
                 }
             }
             if sections.isEmpty && windowState.libraryDiscoveryComplete && (contentRequest == nil || contentResult != nil) {
-                Text(windowState.libraryRows.allSatisfy { $0.status == .draft } && windowState.conversationsSearchQuery.isEmpty
+                Text(rows.allSatisfy { $0.status == .draft } && windowState.conversationsSearchQuery.isEmpty
                      && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly ? "No conversations yet" : "No matches")
                     .foregroundStyle(.secondary)
-            } else if windowState.libraryDiscoveryComplete && sections.flatMap(\.rows).allSatisfy({ $0.status == .draft })
+            } else if windowState.libraryDiscoveryComplete && sections.lazy.flatMap(\.rows).allSatisfy({ $0.status == .draft })
                         && windowState.conversationsSearchQuery.isEmpty && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly {
                 Text("No conversations yet").foregroundStyle(.secondary)
             }

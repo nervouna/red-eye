@@ -1,6 +1,6 @@
 import Foundation
-import RedEyeKit
 import Testing
+@testable import RedEyeKit
 
 @Suite("WindowLayout Tests")
 struct WindowLayoutTests {
@@ -145,6 +145,30 @@ struct WindowLayoutTests {
     }
 
     @MainActor
+    @Test("Window actions leave the hidden inspector uninitialized until explicitly revealed")
+    func hiddenInspectorIsNotInitializedByWindowActions() throws {
+        let state = WindowState(
+            preferences: AppPreferences(showSessionInfo: false),
+            preferencesStore: nil,
+            sessionRegistry: SessionRegistry()
+        )
+        #expect(state.presentedInspector == nil)
+
+        state.draftText = "Unsent prompt"
+        state.newConversation()
+        state.selectedWorkspacePath = FileManager.default.temporaryDirectory.path
+        state.openRepository()
+        #expect(state.presentedInspector == nil)
+        #expect(state.session.controls.workerPhase == .dormant)
+
+        state.revealInspector(.git)
+        let inspector = try #require(state.presentedInspector)
+        #expect(state.effectiveLayout.sessionInfo != .collapsed)
+        #expect(inspector.sections.contains(.git))
+        #expect(!inspector.isLoadingGit)
+    }
+
+    @MainActor
     @Test("WindowState narrowing does not mutate saved user visibility preferences")
     func narrowingDoesNotMutateSavedPreferences() {
         let state = WindowState(
@@ -274,6 +298,8 @@ struct WindowLayoutTests {
         }
 
         firstWindow.draftText = "Keep unsent draft"
+        #expect(firstWindow.conversationActivity.isEmpty)
+        await worker.emit(.extensionUIRequest(.setTitle(id: "title", title: "Review the changes")))
         await worker.emit(.extensionUIRequest(.confirm(id: "dlg-1", title: "Confirm", message: "Proceed?", timeout: nil)))
         while firstSession.state.blockingDialogs.count != 1 {
             try #require(ContinuousClock.now < deadline)
@@ -284,6 +310,8 @@ struct WindowLayoutTests {
         let secondWindow = WindowState(preferencesStore: nil, windowWidth: 1280, sessionRegistry: registry)
         #expect(secondWindow.session === firstSession)
         #expect(secondWindow.draftText == "Keep unsent draft")
+        #expect(secondWindow.selectedConversationTitle == "Review the changes")
+        #expect(secondWindow.conversationActivity == "Needs Input")
         #expect(secondWindow.session.state.blockingDialogs.count == 1)
         #expect(secondWindow.session.state.timelineRows == firstSession.state.timelineRows)
 

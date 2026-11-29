@@ -25,7 +25,7 @@ extension WindowState {
 
     func submitDraft() { routeComposerSubmission(steering: false) }
 
-    func routeComposerSubmission(steering: Bool, palette: SlashCommandPalette = SlashCommandPalette()) {
+    func routeComposerSubmission(steering: Bool, palette: SlashCommandPalette? = nil) {
         composerError = nil
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = trimmed.split(maxSplits: 1, whereSeparator: \.isWhitespace).first
@@ -34,7 +34,11 @@ extension WindowState {
             return
         }
         explicitPiSlash = nil
-        switch palette.resolveSubmission(input: draftText) {
+        guard trimmed.hasPrefix("/") else {
+            sendComposer(steering: steering)
+            return
+        }
+        switch (palette ?? SlashCommandPalette()).resolveSubmission(input: draftText) {
         case let .nativeAction(action, arguments):
             runNativeSlash(action, arguments: arguments, consumeDraft: true)
         case let .terminalHandoff(action, _):
