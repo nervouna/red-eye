@@ -84,4 +84,26 @@ struct ScaffoldTests {
         _ = (view, prefilled)
         #expect(PiRPCModule.minimumPiVersion == PiVersion.baseline)
     }
+
+    @Test("Bundle resources declare AppIcon and valid icns file")
+    func bundleResourcesDeclareAppIcon() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let infoPlistURL = repoRoot.appendingPathComponent("Resources/Info.plist")
+        let plistData = try Data(contentsOf: infoPlistURL)
+        let plist = try #require(
+            PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]
+        )
+        #expect(plist["CFBundleIconFile"] as? String == "AppIcon")
+
+        let icnsURL = repoRoot.appendingPathComponent("Resources/AppIcon.icns")
+        #expect(FileManager.default.fileExists(atPath: icnsURL.path))
+        let icnsData = try Data(contentsOf: icnsURL)
+        #expect(icnsData.count > 8)
+        let magic = String(data: icnsData.prefix(4), encoding: .ascii)
+        #expect(magic == "icns")
+    }
 }
