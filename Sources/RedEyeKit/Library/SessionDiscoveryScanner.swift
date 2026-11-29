@@ -116,6 +116,7 @@ public actor SessionDiscoveryScanner {
         private var candidateIndex = 0
         private var missingPinnedURLs: [URL]?
         private var missingPinIndex = 0
+        private var directoryExistsCache: [String: Bool] = [:]
         private var isFinished = false
 
         init(
@@ -173,7 +174,9 @@ public actor SessionDiscoveryScanner {
             var batch: [LibraryConversationRow] = []
             batch.reserveCapacity(effectiveBatchSize)
 
-            while candidateIndex < candidates.count, batch.count < effectiveBatchSize {
+            var batchCandidates: [(candidate: CandidateFile, isPinned: Bool)] = []
+            batchCandidates.reserveCapacity(effectiveBatchSize)
+            while candidateIndex < candidates.count, batchCandidates.count < effectiveBatchSize {
                 if Task.isCancelled {
                     return nil
                 }
@@ -182,18 +185,33 @@ public actor SessionDiscoveryScanner {
                 if alreadyDiscovered.contains(candidate.identity) || alreadySeenPaths.contains(candidate.canonicalFilePath) {
                     continue
                 }
+                batchCandidates.append((candidate, pinnedPathSet.contains(candidate.canonicalFilePath)))
+            }
 
+            if !batchCandidates.isEmpty {
                 let maxBytes = effectiveMaxBytes
-                let isPinned = pinnedPathSet.contains(candidate.canonicalFilePath)
+                let initialCache = directoryExistsCache
                 let parseTask = Task.detached(priority: .utility) {
-                    SessionDiscoveryScanner.parseSessionRow(
-                        fileURL: candidate.fileURL,
-                        identity: candidate.identity,
-                        isPinned: isPinned,
-                        maxHeaderBytes: maxBytes
-                    )
+                    var cache = initialCache
+                    var parsed: [LibraryConversationRow] = []
+                    parsed.reserveCapacity(batchCandidates.count)
+                    for entry in batchCandidates {
+                        if Task.isCancelled {
+                            break
+                        }
+                        parsed.append(
+                            SessionDiscoveryScanner.parseSessionRow(
+                                fileURL: entry.candidate.fileURL,
+                                identity: entry.candidate.identity,
+                                isPinned: entry.isPinned,
+                                maxHeaderBytes: maxBytes,
+                                directoryExistsCache: &cache
+                            )
+                        )
+                    }
+                    return (parsed, cache)
                 }
-                let row = await withTaskCancellationHandler {
+                let (parsedRows, updatedCache) = await withTaskCancellationHandler {
                     await parseTask.value
                 } onCancel: {
                     parseTask.cancel()
@@ -201,7 +219,8 @@ public actor SessionDiscoveryScanner {
                 if Task.isCancelled {
                     return nil
                 }
-                batch.append(row)
+                directoryExistsCache = updatedCache
+                batch.append(contentsOf: parsedRows)
             }
 
             if batch.count >= effectiveBatchSize {
@@ -440,7 +459,8 @@ public actor SessionDiscoveryScanner {
         fileURL: URL,
         identity: LibrarySessionIdentity,
         isPinned: Bool,
-        maxHeaderBytes: Int
+        maxHeaderBytes: Int,
+        directoryExistsCache: inout [String: Bool]
     ) -> LibraryConversationRow {
         let resourceValues = try? fileURL.resourceValues(
             forKeys: [.contentModificationDateKey, .creationDateKey, .fileSizeKey]
@@ -459,7 +479,8 @@ public actor SessionDiscoveryScanner {
                 status: .saved,
                 lastUpdated: fallbackDate,
                 createdAt: fileCreationDate ?? fallbackDate,
-                hasUnreadableMetadata: true
+                hasUnreadableMetadata: true,
+                hasMissingWorkspace: true
             )
         }
         defer { try? handle.close() }
@@ -477,7 +498,8 @@ public actor SessionDiscoveryScanner {
                 status: .saved,
                 lastUpdated: fallbackDate,
                 createdAt: fileCreationDate ?? fallbackDate,
-                hasUnreadableMetadata: true
+                hasUnreadableMetadata: true,
+                hasMissingWorkspace: true
             )
         }
 
@@ -539,6 +561,10 @@ public actor SessionDiscoveryScanner {
             isDraft: false
         )
 
+        let hasMissingWorkspace = workingDirectory.map {
+            !directoryExists(at: $0, cache: &directoryExistsCache)
+        } ?? true
+
         return LibraryConversationRow(
             identity: identity,
             sessionId: sessionId,
@@ -553,8 +579,20 @@ public actor SessionDiscoveryScanner {
             lastUpdated: lastUpdated,
             createdAt: createdAt,
             hasActiveWorker: false,
-            hasUnreadableMetadata: !sawSessionHeader || workingDirectory == nil
+            hasUnreadableMetadata: !sawSessionHeader || workingDirectory == nil,
+            hasMissingWorkspace: hasMissingWorkspace
         )
+    }
+
+    private static func directoryExists(at url: URL, cache: inout [String: Bool]) -> Bool {
+        let key = url.standardizedFileURL.path
+        if let cached = cache[key] {
+            return cached
+        }
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: key, isDirectory: &isDirectory) && isDirectory.boolValue
+        cache[key] = exists
+        return exists
     }
 
     private static func extractUserText(from content: Any?) -> String? {

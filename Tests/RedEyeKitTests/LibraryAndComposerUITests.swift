@@ -261,6 +261,44 @@ struct LibraryAndComposerUITests {
         }
     }
 
+    @Test func showMissingWorkspacesTogglesVisibilityAndTruncatesLongErrorTitles() async throws {
+        try await withLibrary { window, _, _, saved in
+            let root = saved.deletingLastPathComponent()
+            let missingFile = root.appending(path: "missing-workspace.jsonl")
+            let missingWorkspace = root.appending(path: "absent-worktree", directoryHint: .isDirectory)
+            let longPrompt = String(repeating: "a", count: 160)
+            let missingHeader = try JSONEncoder().encode(["type": "session", "id": "missing", "cwd": missingWorkspace.path])
+            let missingPrompt = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "message": ["role": "user", "content": longPrompt]
+            ])
+            try (missingHeader + Data("\n".utf8) + missingPrompt + Data("\n".utf8)).write(to: missingFile)
+
+            window.composerDidPresent()
+            await window.discoverLibrary()
+            #expect(window.libraryDiscoveryComplete)
+
+            let defaultFiles = window.librarySections.flatMap(\.rows).compactMap { $0.sessionFile?.lastPathComponent }
+            #expect(defaultFiles == ["fixture.jsonl"])
+
+            window.libraryShowMissingWorkspaces = true
+            let revealedRows = window.librarySections.flatMap(\.rows)
+            let revealedFiles = revealedRows.compactMap { $0.sessionFile?.lastPathComponent }
+            #expect(revealedFiles.contains("fixture.jsonl"))
+            #expect(revealedFiles.contains("missing-workspace.jsonl"))
+
+            let missingRow = try #require(revealedRows.first { $0.sessionFile?.lastPathComponent == "missing-workspace.jsonl" })
+            await window.activateLibraryRow(missingRow)
+            let error = try #require(window.libraryError)
+            #expect(error.contains(missingWorkspace.path))
+            #expect(!error.contains(longPrompt))
+
+            window.libraryShowMissingWorkspaces = false
+            let rehiddenFiles = window.librarySections.flatMap(\.rows).compactMap { $0.sessionFile?.lastPathComponent }
+            #expect(rehiddenFiles == ["fixture.jsonl"])
+        }
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {

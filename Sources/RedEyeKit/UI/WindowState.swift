@@ -103,6 +103,7 @@ public final class WindowState {
     var removedLibraryPaths: Set<String> = []
     var libraryNamedOnly = false
     var libraryCurrentDirectoryOnly = false
+    var libraryShowMissingWorkspaces = false
     var librarySortOrder: LibrarySortOrder = .recent
     var collapsedLibrarySections: Set<String> = []
     var pendingOpen: LibrarySessionIdentity?

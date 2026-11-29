@@ -93,6 +93,7 @@ public struct ConversationsSidebarView: View {
                 .accessibilityLabel("Group conversations by")
                 Toggle("Named Only", isOn: $windowState.libraryNamedOnly)
                 Toggle("Current Directory", isOn: $windowState.libraryCurrentDirectoryOnly)
+                Toggle("Show Missing Workspaces", isOn: $windowState.libraryShowMissingWorkspaces)
                 Picker("Sort Order", selection: $windowState.librarySortOrder) {
                     Text("Last Updated").tag(LibrarySortOrder.recent)
                     Text("Thread").tag(LibrarySortOrder.thread)
@@ -163,14 +164,23 @@ public struct ConversationsSidebarView: View {
                 ProgressView().controlSize(.mini).accessibilityLabel("Loading history…")
             }
             if let error = windowState.libraryError {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(RedEyeBrand.needsInput)
-                if let file = windowState.missingWorkspaceFile {
-                    Button("Locate Missing Workspace…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
-                }
-                Button("Dismiss") {
-                    windowState.libraryError = nil
-                    windowState.missingWorkspaceFile = nil
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(RedEyeBrand.needsInput)
+                        .lineLimit(3)
+                        .truncationMode(.tail)
+                        .help(error)
+                    HStack(spacing: 6) {
+                        if let file = windowState.missingWorkspaceFile {
+                            Button("Locate…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
+                                .accessibilityLabel("Locate Missing Workspace…")
+                        }
+                        Button("Dismiss") {
+                            windowState.libraryError = nil
+                            windowState.missingWorkspaceFile = nil
+                        }
+                    }
+                    .controlSize(.small)
                 }
             }
             if let request = contentRequest {

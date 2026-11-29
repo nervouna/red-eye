@@ -12,19 +12,22 @@ public struct LibrarySearchOptions: Equatable, Sendable {
     public var currentDirectoryOnly: URL?
     public var sortOrder: LibrarySortOrder
     public var useRegex: Bool
+    public var includeMissingWorkspaces: Bool
 
     public init(
         query: String = "",
         namedOnly: Bool = false,
         currentDirectoryOnly: URL? = nil,
         sortOrder: LibrarySortOrder = .recent,
-        useRegex: Bool = false
+        useRegex: Bool = false,
+        includeMissingWorkspaces: Bool = false
     ) {
         self.query = query
         self.namedOnly = namedOnly
         self.currentDirectoryOnly = currentDirectoryOnly
         self.sortOrder = sortOrder
         self.useRegex = useRegex
+        self.includeMissingWorkspaces = includeMissingWorkspaces
     }
 }
 
@@ -77,6 +80,9 @@ public enum SessionLibraryOrganizer {
         scoredRows.reserveCapacity(rows.count)
 
         for row in rows {
+            if !searchOptions.includeMissingWorkspaces && row.hasMissingWorkspace && !row.isPinned && !row.hasActiveWorker {
+                continue
+            }
             if searchOptions.namedOnly && !row.hasExplicitName {
                 continue
             }
