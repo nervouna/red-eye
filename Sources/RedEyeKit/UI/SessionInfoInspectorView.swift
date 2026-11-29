@@ -100,10 +100,12 @@ private struct InspectorContents: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedWorkspacePath = false
     @State private var copiedWorkspacePathToken = 0
+    @State private var copiedSessionID = false
+    @State private var copiedSessionIDToken = 0
     @State private var isWorkspaceHovered = false
     @State private var hoveredCommitID: String?
     @FocusState private var workspaceActionFocus: WorkspaceAction?
-    @State private var showsUsageDetails = false
+    @State private var showsSessionDetails = false
 
     private enum WorkspaceAction: Hashable {
         case copy
@@ -111,30 +113,36 @@ private struct InspectorContents: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: RedEyeMetrics.inspectorSectionSpacing) {
-                    ForEach(InspectorSection.allCases) { section in
-                        InspectorSectionBlock(title: section.rawValue, isExpanded: expansion(for: section)) {
-                            content(section)
-                        } actions: {
-                            sectionActions(section)
+        Group {
+            if windowState.showsInspectorEmptyState {
+                emptyState
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: RedEyeMetrics.inspectorSectionSpacing) {
+                            ForEach(InspectorSection.allCases) { section in
+                                InspectorSectionBlock(title: section.rawValue, isExpanded: expansion(for: section)) {
+                                    content(section)
+                                } actions: {
+                                    sectionActions(section)
+                                }
+                                .id(section)
+                            }
                         }
-                        .id(section)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onChange(of: windowState.inspectorScrollRevision, initial: true) {
+                        if let target = windowState.inspectorScrollTarget {
+                            proxy.scrollTo(target, anchor: .top)
+                        }
+                    }
+                    .onChange(of: windowState.contextFocusRequest, initial: true) {
+                        guard windowState.contextFocusRequest > 0 else { return }
+                        inspector.sections.insert(.context)
+                        proxy.scrollTo(InspectorSection.context, anchor: .top)
                     }
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .onChange(of: windowState.inspectorScrollRevision, initial: true) {
-                if let target = windowState.inspectorScrollTarget {
-                    proxy.scrollTo(target, anchor: .top)
-                }
-            }
-            .onChange(of: windowState.contextFocusRequest, initial: true) {
-                guard windowState.contextFocusRequest > 0 else { return }
-                inspector.sections.insert(.context)
-                proxy.scrollTo(InspectorSection.context, anchor: .top)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -158,6 +166,37 @@ private struct InspectorContents: View {
             guard !Task.isCancelled else { return }
             setCopiedPath(false)
         }
+        .task(id: copiedSessionIDToken) {
+            guard copiedSessionIDToken > 0 else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copiedSessionID = false
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(spacing: 5) {
+                Text("No Session Details Yet")
+                    .font(.subheadline.weight(.semibold))
+                Text("Open a folder or start a conversation to see workspace activity, Git commits, and context usage.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if windowState.canChooseWorkspace {
+                Button("Choose Folder…") { windowState.chooseWorkspace() }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func setCopiedPath(_ copied: Bool) {
@@ -193,14 +232,14 @@ private struct InspectorContents: View {
             if hasWorkspaceSecondaryActions {
                 Menu("Workspace Actions", systemImage: "ellipsis.circle") {
                     if !windowState.workspaceExists, let file = windowState.session.controls.sessionFile {
-                        Button("Locate…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
-                        Button("Fork…") { windowState.forkInAnotherDirectory(file: file) }
+                        Button("Locate Folder…") { windowState.forkInAnotherDirectory(file: file, locating: true) }
+                        Button("Fork in Another Folder…") { windowState.forkInAnotherDirectory(file: file) }
                     }
                     if inspector.repository != nil {
                         Button("Open Repository") { windowState.openRepository() }
                     }
                     if windowState.canChooseWorkspace {
-                        Button("Choose Workspace…") { windowState.chooseWorkspace() }
+                        Button("Choose Folder…") { windowState.chooseWorkspace() }
                     }
                 }
                 .modifier(InspectorIconMenu())
@@ -220,30 +259,18 @@ private struct InspectorContents: View {
                 inspector.lookupPullRequests(for: windowState.inspectorContext)
             }
         case .context:
-            Menu("Context Actions", systemImage: "ellipsis.circle") {
-                Button("Compact…") { windowState.presentation = .compact }
+            Menu("Context & Usage Actions", systemImage: "ellipsis.circle") {
+                Button("Summarize Context…") { windowState.presentation = .compact }
                     .disabled(!windowState.canModifyBinding)
-                Button("Inspect Messages") { windowState.presentation = .messages }
+                Button("Inspect Context Messages") { windowState.presentation = .messages }
                     .disabled(!windowState.canInspectPi)
                 Button("Refresh Context") { windowState.refreshContext() }
                     .disabled(!windowState.session.canRefreshContext)
-                Toggle("Auto-Compaction", isOn: autoCompaction)
-                    .disabled(!windowState.canInspectPi)
+                if windowState.showsAutoSummarizeToggle {
+                    Toggle("Auto-Summarize Context", isOn: autoCompaction)
+                }
             }
             .modifier(InspectorIconMenu())
-        case .usage:
-            Button {
-                showsUsageDetails.toggle()
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .modifier(NeutralIconForeground())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Show Usage Details")
-            .help("Show Usage Details")
-            .popover(isPresented: $showsUsageDetails, arrowEdge: .trailing) {
-                usageDetails
-            }
         }
     }
 
@@ -267,7 +294,6 @@ private struct InspectorContents: View {
         case .git: git
         case .pullRequests: pullRequests
         case .context: context
-        case .usage: usage
         }
     }
 
@@ -276,7 +302,7 @@ private struct InspectorContents: View {
             HStack(spacing: 6) {
                 Image(systemName: windowState.workspaceExists ? "folder" : "exclamationmark.triangle")
                     .foregroundStyle(windowState.workspaceExists ? Color.secondary : RedEyeBrand.needsInput)
-                    .accessibilityLabel(windowState.workspaceExists ? "Folder" : "Recorded workspace missing")
+                    .accessibilityLabel(windowState.workspaceExists ? "Folder" : "Recorded folder missing")
                 Text(verbatim: NSString(string: workspace.path).abbreviatingWithTildeInPath)
                     .font(.caption)
                     .lineLimit(1)
@@ -295,11 +321,11 @@ private struct InspectorContents: View {
                 }
             }
         } else if windowState.canChooseWorkspace {
-            Button("Choose Workspace…", systemImage: "folder") { windowState.chooseWorkspace() }
+            Button("Choose Folder…", systemImage: "folder") { windowState.chooseWorkspace() }
                 .buttonStyle(.plain)
                 .font(.caption)
         } else {
-            Text("No workspace selected")
+            Text("No folder selected")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -547,14 +573,14 @@ private struct InspectorContents: View {
         let session = windowState.session
         let snapshot = session.contextUsage
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 ContextGauge(snapshot: snapshot)
                 if case .compacting = session.controls.runPhase {
                     ProgressView()
                         .controlSize(.mini)
-                        .accessibilityLabel("Compaction in progress")
-                        .help("Compaction in progress")
+                        .accessibilityLabel("Summarizing context")
+                        .help("Summarizing context")
                 }
             }
             HStack(spacing: 5) {
@@ -571,27 +597,24 @@ private struct InspectorContents: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            Toggle("Auto-Compaction", isOn: autoCompaction)
-                .toggleStyle(.switch)
-                .tint(RedEyeBrand.accent)
-                .controlSize(.mini)
-                .font(.caption)
-                .disabled(!windowState.canInspectPi)
-        }
-    }
 
-    private var usage: some View {
-        let session = windowState.session
-        return Group {
-            if let totals = session.contextUsage.lifetimeUsage {
+            if windowState.showsAutoSummarizeToggle {
+                Toggle("Auto-Summarize Context", isOn: autoCompaction)
+                    .toggleStyle(.switch)
+                    .tint(RedEyeBrand.accent)
+                    .controlSize(.mini)
+                    .font(.caption)
+            }
+
+            if let totals = snapshot.lifetimeUsage {
                 let proportions = TokenProportions(
                     input: totals.inputTokens,
                     output: totals.outputTokens,
                     cacheRead: totals.cacheReadTokens,
                     cacheWrite: totals.cacheWriteTokens
                 )
-                VStack(alignment: .leading, spacing: 10) {
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                         GridRow {
                             InspectorMetric(label: "Tokens", value: compactTokenCount(totals.totalTokens))
                             InspectorMetric(label: "Cost", value: totals.cost.formatted(.currency(code: "USD")))
@@ -605,10 +628,15 @@ private struct InspectorContents: View {
                         UsageProportionBar(proportions: proportions)
                     }
                 }
-            } else {
-                Text("—")
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("Usage not available")
+            }
+
+            if hasSessionDetails {
+                DisclosureGroup("Session Details", isExpanded: $showsSessionDetails) {
+                    sessionDetailsContent
+                        .padding(.top, 6)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             }
         }
         .task(id: windowState.bindingIdentity) {
@@ -617,37 +645,59 @@ private struct InspectorContents: View {
         }
     }
 
-    private var usageDetails: some View {
+    private var hasSessionDetails: Bool {
         let session = windowState.session
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("Lifetime Usage").font(.subheadline.weight(.semibold))
-                Spacer()
-                headerRefreshButton(help: "Refresh Usage", disabled: !session.canRefreshContext) {
-                    windowState.refreshContext()
-                }
+        return session.librarySummary.id != nil
+            || session.controls.sessionFile != nil
+            || session.contextUsage.lifetimeUsage != nil
+            || windowState.canInspectPi
+    }
+
+    private var sessionDetailsContent: some View {
+        let session = windowState.session
+        return VStack(alignment: .leading, spacing: 6) {
+            InspectorKeyValueRow(
+                label: "Storage",
+                value: session.controls.sessionFile == nil ? "Temporary" : "Saved"
+            )
+            InspectorKeyValueRow(
+                label: "Status",
+                value: session.librarySummary.status.displayName
+            )
+            if session.controls.runPhase != .idle {
+                InspectorKeyValueRow(
+                    label: "Activity",
+                    value: session.controls.runPhase.displayName
+                )
             }
-            InspectorKeyValueRow(label: "Session", value: windowState.selectedConversationTitle)
             if let id = session.librarySummary.id {
-                InspectorKeyValueRow(label: "Session ID", value: id, monospaced: true, selectable: true)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Session ID")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    Text(verbatim: id)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Button {
+                        copyToPasteboard(id)
+                        copiedSessionID = true
+                        copiedSessionIDToken += 1
+                    } label: {
+                        Image(systemName: copiedSessionID ? "checkmark" : "doc.on.doc")
+                            .font(.caption2)
+                            .modifier(NeutralIconForeground(emphasis: copiedSessionID ? RedEyeBrand.working : nil))
+                    }
+                    .buttonStyle(.plain)
+                    .help(copiedSessionID ? "Copied Session ID" : "Copy Session ID")
+                    .accessibilityLabel(copiedSessionID ? "Copied Session ID" : "Copy Session ID")
+                }
             }
             if let file = session.controls.sessionFile {
                 InspectorKeyValueRow(label: "File", value: file.lastPathComponent, selectable: true)
             }
-            HStack(spacing: 8) {
-                Label(
-                    session.controls.sessionFile == nil ? "Temporary or unsaved" : "Saved",
-                    systemImage: session.controls.sessionFile == nil ? "doc.badge.ellipsis" : "doc"
-                )
-                .help(session.controls.sessionFile == nil ? "Temporary or unsaved" : "Saved")
-                Label(session.librarySummary.status.displayName, systemImage: "bolt.circle")
-                    .help(session.librarySummary.status.displayName)
-                Label(session.controls.runPhase.displayName, systemImage: "waveform")
-                    .help(session.controls.runPhase.displayName)
-            }
-            .labelStyle(.iconOnly)
-            .font(.caption)
-            .foregroundStyle(.secondary)
             if let totals = session.contextUsage.lifetimeUsage {
                 InspectorKeyValueRow(label: "Input", value: totals.inputTokens.formatted(), monospaced: true)
                 InspectorKeyValueRow(label: "Output", value: totals.outputTokens.formatted(), monospaced: true)
@@ -656,8 +706,7 @@ private struct InspectorContents: View {
                 InspectorKeyValueRow(label: "Tools", value: totals.toolCalls.formatted(), monospaced: true)
             }
         }
-        .padding(14)
-        .frame(width: 245)
+        .foregroundStyle(.primary)
     }
 }
 
@@ -670,11 +719,11 @@ private struct InspectorKeyValueRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label)
-                .font(.callout)
+                .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 6)
             valueText
-                .font(monospaced ? .callout.monospaced() : .callout)
+                .font(monospaced ? .caption.monospaced() : .caption)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(2)
                 .truncationMode(.middle)

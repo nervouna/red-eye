@@ -296,6 +296,84 @@ struct InspectorAndMenuTests {
         #expect(closed.label == "Closed")
         #expect(closed.tone == .red)
     }
+
+    @Test func inspectorSectionsPrioritizeWorkspaceAndCombinedContextUsage() {
+        #expect(InspectorSection.allCases == [.workspace, .context, .git, .pullRequests])
+        #expect(InspectorSection.allCases.map(\.rawValue) == [
+            "Workspace",
+            "Context & Usage",
+            "Git Commits",
+            "Pull Requests"
+        ])
+    }
+
+    @Test func inspectorEmptyStateAndAutoSummarizeVisibilityTrackLiveSessionAndWorkspace() async throws {
+        let worker = InspectorTestWorker()
+        let registry = SessionRegistry { _, _ in worker }
+        let window = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+
+        #expect(window.showsInspectorEmptyState)
+        #expect(!window.showsAutoSummarizeToggle)
+
+        window.selectedWorkspacePath = "/tmp"
+        #expect(!window.showsInspectorEmptyState)
+        #expect(!window.showsAutoSummarizeToggle)
+
+        window.draftText = "hello"
+        window.session.submitDraft()
+        await window.session.waitForLaunch()
+        #expect(!window.showsInspectorEmptyState)
+        #expect(window.showsAutoSummarizeToggle)
+
+        await registry.shutdownAllWorkers()
+    }
+
+    @Test func treeProjectionUsesHumanBranchStatusLabels() throws {
+        let data = Data(#"{"tree":[{"entry":{"id":"root","type":"message","message":{"role":"user","content":"start"}},"children":[{"entry":{"id":"active","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"reply"}]}},"children":[]},{"entry":{"id":"alt","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"other"}]}},"children":[]}]}],"leafId":"active"}"#.utf8)
+        let tree = try JSONDecoder().decode(SessionTreeResult.self, from: data)
+        let rows = SessionTreeProjection(tree).rows(filter: .all, query: "", folded: [])
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+
+        #expect(byID["root"]?.branchStatusLabel == nil)
+        #expect(byID["active"]?.branchStatusLabel == "Current")
+        #expect(byID["alt"]?.branchStatusLabel == "Other branch")
+    }
+
+    @Test func terminalHandoffViewCopyUsesHumanPauseLanguage() {
+        let plan = PiCLIHandoffService().buildTerminalHandoff(
+            operation: .tree,
+            workingDirectory: URL(fileURLWithPath: "/tmp/workspace", isDirectory: true),
+            sessionFile: URL(fileURLWithPath: "/tmp/sessions/s1.jsonl", isDirectory: false)
+        )
+        let notice = TerminalHandoff.pauseNotice(for: plan)
+        #expect(notice == "Red Eye will pause this session before handing it off to Terminal.")
+        #expect(!notice.localizedCaseInsensitiveContains("writer"))
+    }
+
+    @Test func autoRetryStateStartsUnknownAndUpdatesWhenExplicitlyRecorded() {
+        let application = RedEyeApplicationState.shared
+        let first = WorkerGeneration(rawValue: 9_000_001)
+        let second = WorkerGeneration(rawValue: 9_000_002)
+        defer {
+            application.autoRetryByGeneration[first] = nil
+            application.autoRetryByGeneration[second] = nil
+        }
+
+        #expect(application.autoRetryEnabled(for: first) == nil)
+        #expect(application.autoRetryEnabled(for: second) == nil)
+
+        application.recordAutoRetry(true, for: first)
+        #expect(application.autoRetryEnabled(for: first) == true)
+        #expect(application.autoRetryEnabled(for: second) == nil)
+
+        application.recordAutoRetry(false, for: first)
+        #expect(application.autoRetryEnabled(for: first) == false)
+        #expect(application.autoRetryEnabled(for: second) == nil)
+
+        application.recordAutoRetry(true, for: second)
+        #expect(application.autoRetryEnabled(for: first) == false)
+        #expect(application.autoRetryEnabled(for: second) == true)
+    }
 }
 
 @MainActor

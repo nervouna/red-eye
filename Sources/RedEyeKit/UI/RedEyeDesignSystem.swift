@@ -173,3 +173,92 @@ struct TokenProportions: Equatable {
         self.cache = cache / total
     }
 }
+
+struct RedEyeSheetScaffold<Content: View, Footer: View>: View {
+    let symbol: String
+    var symbolColor: Color = RedEyeBrand.accent
+    let title: String
+    let subtitle: String?
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let footer: () -> Footer
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(symbolColor)
+                    .frame(width: 34, height: 34)
+                    .background(symbolColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.headline)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            Rectangle()
+                .fill(RedEyeBrand.hairline)
+                .frame(height: 1)
+
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .background(RedEyeBrand.windowCanvas)
+
+            Rectangle()
+                .fill(RedEyeBrand.hairline)
+                .frame(height: 1)
+
+            HStack(spacing: 10) {
+                footer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(RedEyeBrand.elevatedSurface)
+        }
+        .background(RedEyeBrand.windowCanvas)
+    }
+}
+
+struct RedEyeSheetInsetBox<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .background(RedEyeBrand.cardSurface, in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+                    .strokeBorder(RedEyeBrand.subtleBorder, lineWidth: 1)
+            }
+    }
+}
+
+struct RedEyeKeycapBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.system(size: 11, weight: .medium, design: .rounded))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(RedEyeBrand.cardSurface, in: RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(RedEyeBrand.subtleBorder, lineWidth: 1)
+            }
+    }
+}

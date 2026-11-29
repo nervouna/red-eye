@@ -1,5 +1,5 @@
 import Foundation
-import RedEyeKit
+@testable import RedEyeKit
 import Testing
 
 @Suite("Workspace Inspector Tests")
@@ -388,6 +388,24 @@ struct WorkspaceInspectorTests {
         #expect(!original.matches(WorkspaceLookupContext(sessionHandle: sessionB, directoryPath: "/tmp/repo-a", expectedHeadSHA: "1111111")))
         #expect(!original.matches(WorkspaceLookupContext(sessionHandle: sessionA, directoryPath: "/tmp/repo-b", expectedHeadSHA: "1111111")))
         #expect(!original.matches(WorkspaceLookupContext(sessionHandle: sessionA, directoryPath: "/tmp/repo-a", expectedHeadSHA: "2222222")))
+    }
+
+    @Test("WindowInspector expands workspace and context by default and reveals requested sections")
+    @MainActor
+    func inspectorDefaultsAndRevealSections() {
+        let inspector = WindowInspector()
+        #expect(inspector.sections == [.workspace, .context])
+
+        let window = WindowState(preferencesStore: nil, sessionRegistry: SessionRegistry { _, _ in
+            throw CancellationError()
+        }, libraryEnvironment: [:])
+        window.revealInspector(.git)
+        #expect(window.presentedInspector?.sections.contains(.git) == true)
+        #expect(window.inspectorScrollTarget == .git)
+
+        window.revealInspector(.pullRequests)
+        #expect(window.presentedInspector?.sections.contains(.pullRequests) == true)
+        #expect(window.inspectorScrollTarget == .pullRequests)
     }
 
     // MARK: - Helpers

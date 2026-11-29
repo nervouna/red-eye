@@ -12,6 +12,7 @@ public final class RedEyeApplicationState {
     @ObservationIgnored weak var keyWindow: WindowState?
     var settingsTab = SettingsTab.general
     var historyRoots: [String]
+    var autoRetryByGeneration: [WorkerGeneration: Bool] = [:]
 
     private init() {
         let preferences = PreferencesStore().load()
@@ -45,6 +46,17 @@ public final class RedEyeApplicationState {
     func diagnosticEntries(for generation: WorkerGeneration?) async -> [DiagnosticEntry] {
         guard let generation else { return [] }
         return await launch.diagnosticEntries(for: generation)
+    }
+
+    func autoRetryEnabled(for generation: WorkerGeneration) -> Bool? {
+        autoRetryByGeneration[generation]
+    }
+
+    func recordAutoRetry(_ enabled: Bool, for generation: WorkerGeneration) {
+        if autoRetryByGeneration.count > 32, let oldest = autoRetryByGeneration.keys.min() {
+            autoRetryByGeneration[oldest] = nil
+        }
+        autoRetryByGeneration[generation] = enabled
     }
 }
 
@@ -136,8 +148,8 @@ enum LaunchIntent {
 
 enum LaunchTrust: String, CaseIterable, Identifiable {
     case `default` = "Use Pi Default"
-    case approve = "Approve Next Launch"
-    case noApprove = "Do Not Approve Next Launch"
+    case approve = "Approve for Next Session"
+    case noApprove = "Decline for Next Session"
 
     var id: Self { self }
     var override: PiWorkerLaunchOptions.TrustOverride {
@@ -149,8 +161,40 @@ enum LaunchTrust: String, CaseIterable, Identifiable {
     }
 }
 
-enum SettingsTab: String {
+enum SettingsTab: String, CaseIterable, Identifiable {
     case general, defaults, shortcuts, trust
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .defaults: "Models & Behavior"
+        case .shortcuts: "Shortcuts"
+        case .trust: "Advanced"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .general: "gear"
+        case .defaults: "slider.horizontal.3"
+        case .shortcuts: "keyboard"
+        case .trust: "wrench.and.screwdriver"
+        }
+    }
+}
+
+enum QueueDeliveryOption {
+    static let values = ["one-at-a-time", "all"]
+
+    static func displayLabel(for rawValue: String) -> String {
+        switch rawValue {
+        case "one-at-a-time": "One message at a time"
+        case "all": "All queued messages at once"
+        default: rawValue
+        }
+    }
 }
 
 public struct RedEyeAppearanceModifier: ViewModifier {
@@ -185,21 +229,34 @@ public struct SettingsView: View {
 
     public var body: some View {
         TabView(selection: $application.settingsTab) {
-            general.tabItem { Label("General", systemImage: "gear") }.tag(SettingsTab.general)
+            general
+                .tabItem { Label(SettingsTab.general.title, systemImage: SettingsTab.general.symbol) }
+                .tag(SettingsTab.general)
             PiDefaultsView(session: application.keyWindow?.session)
-                .tabItem { Label("Pi", systemImage: "slider.horizontal.3") }.tag(SettingsTab.defaults)
-            KeyboardShortcutsView().tabItem { Label("Shortcuts", systemImage: "keyboard") }.tag(SettingsTab.shortcuts)
-            administration.tabItem { Label("Trust", systemImage: "lock.shield") }.tag(SettingsTab.trust)
+                .tabItem { Label(SettingsTab.defaults.title, systemImage: SettingsTab.defaults.symbol) }
+                .tag(SettingsTab.defaults)
+            KeyboardShortcutsView()
+                .tabItem { Label(SettingsTab.shortcuts.title, systemImage: SettingsTab.shortcuts.symbol) }
+                .tag(SettingsTab.shortcuts)
+            administration
+                .tabItem { Label(SettingsTab.trust.title, systemImage: SettingsTab.trust.symbol) }
+                .tag(SettingsTab.trust)
         }
-        .frame(width: 650, height: 470)
+        .frame(width: 680, height: 500)
         .modifier(RedEyeAppearanceModifier())
         .sheet(isPresented: $authPresented) {
-            AuthStatusView(application: application, directory: administrationDirectory,
-                           provider: application.keyWindow?.session.selectedModel?["provider"]?.stringValue)
+            AuthStatusView(
+                application: application,
+                directory: administrationDirectory,
+                provider: application.keyWindow?.session.selectedModel?["provider"]?.stringValue
+            )
         }
         .sheet(item: $handoff) { item in TerminalHandoffView(handoff: item.handoff) }
-        .alert("Package Source", isPresented: Binding(get: { packageAction != nil }, set: { if !$0 { packageAction = nil } })) {
-            TextField("Package source", text: $packageSource)
+        .alert(
+            packageAction == "install" ? "Install Package" : "Remove Package",
+            isPresented: Binding(get: { packageAction != nil }, set: { if !$0 { packageAction = nil } })
+        ) {
+            TextField("Package name or URL", text: $packageSource)
             Button("Continue") {
                 let source = packageSource.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !source.isEmpty, !source.hasPrefix("-") else { return }
@@ -215,22 +272,25 @@ public struct SettingsView: View {
                 Picker("Color Scheme", selection: $appearance) {
                     ForEach(["System", "Light", "Dark"], id: \.self) { Text($0).tag($0) }
                 }
+                .pickerStyle(.segmented)
             }
-            Section("Pi Executable") {
-                Text(application.executablePath ?? "Find Pi on PATH").textSelection(.enabled)
-                HStack {
-                    Button("Choose Executable…") { chooseExecutable() }
-                    Button("Use PATH") { setExecutable(nil) }.disabled(application.executablePath == nil)
-                    Button("Check Version") { Task { await checkVersion() } }.disabled(checkingVersion)
-                }
-                if let versionStatus { Text(versionStatus).foregroundStyle(.secondary) }
-            }
-            Section("Additional History Folders") {
-                ForEach(application.historyRoots, id: \.self) { path in
-                    HStack {
-                        Text(verbatim: path).lineLimit(1).truncationMode(.middle).help(path)
-                        Spacer()
-                        Button("Remove") { setRoots(application.historyRoots.filter { $0 != path }) }
+
+            Section {
+                if application.historyRoots.isEmpty {
+                    Text("No additional history folders configured.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(application.historyRoots, id: \.self) { path in
+                        HStack {
+                            Text(verbatim: NSString(string: path).abbreviatingWithTildeInPath)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(path)
+                            Spacer()
+                            Button("Remove") { setRoots(application.historyRoots.filter { $0 != path }) }
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Button("Add History Folder…") {
@@ -238,6 +298,10 @@ public struct SettingsView: View {
                     let path = LibrarySessionIdentity.canonicalPath(for: url)
                     if !application.historyRoots.contains(path) { setRoots(application.historyRoots + [path]) }
                 }
+            } header: {
+                Text("History Folders")
+            } footer: {
+                Text("Additional folders Red Eye scans for saved Pi conversations.")
             }
         }
         .formStyle(.grouped)
@@ -245,22 +309,55 @@ public struct SettingsView: View {
 
     private var administration: some View {
         Form {
-            Section("Next Worker Launch") {
-                Picker("Project Trust", selection: $application.trust) {
+            Section("Pi CLI Executable") {
+                LabeledContent("Location") {
+                    Text(application.executablePath.map { NSString(string: $0).abbreviatingWithTildeInPath } ?? "Find Pi on PATH")
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                HStack(spacing: 8) {
+                    Button("Choose Executable…") { chooseExecutable() }
+                    Button("Use PATH") { setExecutable(nil) }
+                        .disabled(application.executablePath == nil)
+                    Button("Check Version") { Task { await checkVersion() } }
+                        .disabled(checkingVersion)
+                }
+                if let versionStatus {
+                    Text(versionStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Account & Sign-In") {
+                Button("Check Account & Sign-In Status…") { authPresented = true }
+                Button("Sign In to Provider in Terminal…") { present(.login) }
+                Button("Sign Out of Provider in Terminal…") { present(.logout) }
+            }
+
+            Section {
+                Picker("Extension Trust Policy", selection: $application.trust) {
                     ForEach(LaunchTrust.allCases) { Text($0.rawValue).tag($0) }
                 }
-                Toggle("Offline Launch", isOn: $application.offline)
-                Text("Offline disables Pi's startup network operations; it does not sandbox tools or providers.")
-                    .foregroundStyle(.secondary)
-                Button("Check Auth Status (No Secrets)…") { authPresented = true }
+                Toggle("Start Offline", isOn: $application.offline)
+            } header: {
+                Text("Project Extension Trust & Startup")
+            } footer: {
+                Text("Pi asks before loading workspace extensions and skills. Offline mode skips Pi's startup network requests without sandboxing tools or model providers.")
             }
-            Section("Pi Terminal") {
-                ForEach(TerminalHandoffAction.allCases, id: \.self) { action in
-                    Button("/\(action.rawValue)") { present(action.operation) }
-                }
-                Button("pi install…") { packageAction = "install"; packageSource = "" }
-                Button("pi remove…") { packageAction = "remove"; packageSource = "" }
-                Button("pi update") { present(.update) }
+
+            Section("Terminal Administration") {
+                Button("Manage MCP Servers in Terminal…") { present(.mcpManager) }
+                Button("Manage Local Models in Terminal…") { present(.llamaManager) }
+                Button("Manage Project Trust in Terminal…") { present(.trust) }
+                Button("Import Conversation in Terminal…") { present(.importSession) }
+                Button("Share Conversation in Terminal…") { present(.share) }
+                Button("Reload Session in Terminal…") { present(.reload) }
+                Button("Install Package in Terminal…") { packageAction = "install"; packageSource = "" }
+                Button("Remove Package in Terminal…") { packageAction = "remove"; packageSource = "" }
+                Button("Update Pi & Packages in Terminal…") { present(.update) }
+                Button("Report a Bug in Terminal…") { present(.bug) }
             }
         }
         .formStyle(.grouped)
@@ -275,8 +372,12 @@ public struct SettingsView: View {
             let flow = window.makeHandoff(operation)
             if let flow { handoff = SettingsHandoff(handoff: flow) }
         } else {
-            let plan = PiCLIHandoffService().buildTerminalHandoff(operation: operation, workingDirectory: administrationDirectory,
-                                                                sessionFile: nil, executablePath: application.executablePath ?? "pi")
+            let plan = PiCLIHandoffService().buildTerminalHandoff(
+                operation: operation,
+                workingDirectory: administrationDirectory,
+                sessionFile: nil,
+                executablePath: application.executablePath ?? "pi"
+            )
             handoff = SettingsHandoff(handoff: TerminalHandoff(plan: plan))
         }
     }
@@ -356,44 +457,103 @@ private struct PiDefaultsView: View {
 
     var body: some View {
         Form {
-            Picker("Scope", selection: $project) {
-                Text("Global").tag(false)
-                if directory != nil { Text("Project").tag(true) }
+            Section {
+                Picker("Scope", selection: $project) {
+                    Text("Global").tag(false)
+                    if directory != nil { Text("Project").tag(true) }
+                }
+                .pickerStyle(.segmented)
+                LabeledContent("Settings File") {
+                    Text(NSString(string: PiSettingsStore.settingsURL(for: scope).path).abbreviatingWithTildeInPath)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+            } footer: {
+                Text("Defaults apply when starting a new Pi session and do not affect active conversations.")
             }
-            Text(PiSettingsStore.settingsURL(for: scope).path).textSelection(.enabled).font(.caption)
-            Text("Defaults apply on the next Pi launch, not to workers already running.").foregroundStyle(.secondary)
-            Group {
+
+            Section("Models & Thinking") {
                 TextField("Default Provider", text: $provider, prompt: Text("Inherit"))
                 TextField("Default Model", text: $model, prompt: Text("Inherit"))
-                choice("Default Thinking", value: $thinking, choices: ["off", "minimal", "low", "medium", "high", "xhigh", "max"])
+                Picker("Default Thinking", selection: $thinking) {
+                    Text("Inherit").tag("")
+                    ForEach(["off", "minimal", "low", "medium", "high", "xhigh", "max"], id: \.self) { level in
+                        Text(thinkingLabel(for: level)).tag(level)
+                    }
+                    if !thinking.isEmpty, !["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(thinking) {
+                        Text(thinking).tag(thinking)
+                    }
+                }
                 TextField("Enabled Models", text: $enabledModels, prompt: Text("One pattern per line, in cycle order"), axis: .vertical)
                     .lineLimit(3...5)
-                Button("Choose from Current Pi Model Catalog…") { catalogPresented = true }
+                Button("Choose from Model Catalog…") { catalogPresented = true }
                     .disabled(session?.controls.workerPhase != .ready)
-                choice("Steering Delivery", value: $steering, choices: ["one-at-a-time", "all"])
-                choice("Follow-up Delivery", value: $followUp, choices: ["one-at-a-time", "all"])
-                choice("Auto-Compaction", value: $compaction, choices: ["Enabled", "Disabled"])
-                choice("Auto-Retry", value: $retry, choices: ["Enabled", "Disabled"])
             }
             .disabled(!editable)
-            HStack {
-                Button("Save Defaults") { save() }.disabled(!editable)
-                Button("Reload") { load() }
-                Button("Open Raw settings.json in Editor") {
-                    let file = PiSettingsStore.settingsURL(for: scope)
-                    guard FileManager.default.fileExists(atPath: file.path) else {
-                        status = "No settings file yet. Save a setting to create it."
-                        return
+
+            Section("Queue & Automation") {
+                deliveryPicker("Send Next Turn Delivery", value: $steering)
+                deliveryPicker("Send After Turn Delivery", value: $followUp)
+                choice("Auto-Summarize Context", value: $compaction, choices: ["Enabled", "Disabled"])
+                choice("Auto-Retry on Error", value: $retry, choices: ["Enabled", "Disabled"])
+            }
+            .disabled(!editable)
+
+            Section {
+                HStack(spacing: 8) {
+                    Button("Save Defaults") { save() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(RedEyeBrand.accent)
+                        .disabled(!editable)
+                    Button("Reload") { load() }
+                    Spacer()
+                    Button("Open Raw settings.json…") {
+                        let file = PiSettingsStore.settingsURL(for: scope)
+                        guard FileManager.default.fileExists(atPath: file.path) else {
+                            status = "No settings file yet. Save a setting to create it."
+                            return
+                        }
+                        if !NSWorkspace.shared.open(file) { status = "No editor could open settings.json." }
                     }
-                    if !NSWorkspace.shared.open(file) { status = "No editor could open settings.json." }
+                }
+                if !status.isEmpty {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
         }
         .formStyle(.grouped)
         .task(id: scope) { load() }
         .sheet(isPresented: $catalogPresented) {
             if let session { ScopedModelsPicker(session: session, patterns: $enabledModels) }
+        }
+    }
+
+    private func thinkingLabel(for value: String) -> String {
+        switch value {
+        case "off": "Off"
+        case "minimal": "Minimal"
+        case "low": "Low"
+        case "medium": "Medium"
+        case "high": "High"
+        case "xhigh": "Extra High"
+        case "max": "Max"
+        default: value
+        }
+    }
+
+    private func deliveryPicker(_ label: String, value: Binding<String>) -> some View {
+        Picker(label, selection: value) {
+            Text("Inherit").tag("")
+            ForEach(QueueDeliveryOption.values, id: \.self) { option in
+                Text(QueueDeliveryOption.displayLabel(for: option)).tag(option)
+            }
+            if !value.wrappedValue.isEmpty, !QueueDeliveryOption.values.contains(value.wrappedValue) {
+                Text(value.wrappedValue).tag(value.wrappedValue)
+            }
         }
     }
 
@@ -412,7 +572,7 @@ private struct PiDefaultsView: View {
         switch result {
         case .missing:
             apply([:])
-            status = "No settings file in this scope."
+            status = "No settings file in this scope yet."
         case let .loaded(_, object):
             apply(object)
             status = ""
@@ -442,9 +602,11 @@ private struct PiDefaultsView: View {
 
     private func save() {
         var patch = PiSettingsPatch(
-            defaultProvider: stringPatch(provider, key: "defaultProvider"), defaultModel: stringPatch(model, key: "defaultModel"),
+            defaultProvider: stringPatch(provider, key: "defaultProvider"),
+            defaultModel: stringPatch(model, key: "defaultModel"),
             defaultThinkingLevel: stringPatch(thinking, key: "defaultThinkingLevel"),
-            steeringMode: stringPatch(steering, key: "steeringMode"), followUpMode: stringPatch(followUp, key: "followUpMode")
+            steeringMode: stringPatch(steering, key: "steeringMode"),
+            followUpMode: stringPatch(followUp, key: "followUpMode")
         )
         let patterns = enabledModels.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let previous = loaded["enabledModels"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -457,9 +619,9 @@ private struct PiDefaultsView: View {
             switch try store.update(scope: scope, patch: patch) {
             case let .updated(_, object):
                 apply(object)
-                status = "Saved. Changes apply on the next launch."
+                status = "Saved. Changes apply to new Pi sessions."
             case .requiresExternalEditor:
-                status = "Could not safely edit this file. Open it in an editor."
+                status = "Could not safely edit this file. Open it in an external editor."
             }
         } catch {
             status = "Could not save settings.json."
@@ -495,55 +657,74 @@ private struct ScopedModelsPicker: View {
     var body: some View {
         let selection = Set(selected)
         let filtered = models.filter { query.isEmpty || $0.id.localizedStandardContains(query) || $0.label.localizedStandardContains(query) }
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Scoped Models").font(.headline)
-            Text("Choose exact model IDs. Reorder them or add patterns in the Enabled Models field before saving.")
-                .foregroundStyle(.secondary)
-            TextField("Filter models", text: $query)
-            if models.isEmpty { Text(status) }
-            List(filtered) { model in
-                Button {
-                    if selection.contains(model.id) { selected.removeAll { $0 == model.id } }
-                    else { selected.append(model.id) }
-                } label: {
-                    HStack {
-                        Text(model.label)
-                        Spacer()
-                        if selection.contains(model.id) { Image(systemName: "checkmark") }
+        RedEyeSheetScaffold(
+            symbol: "checklist",
+            title: "Model Catalog",
+            subtitle: "Choose exact model IDs for cycling. Reorder them or add patterns in the Enabled Models field before saving."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Filter models…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                RedEyeSheetInsetBox {
+                    if models.isEmpty {
+                        Text(status)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(20)
+                    } else {
+                        List(filtered) { model in
+                            Button {
+                                if selection.contains(model.id) { selected.removeAll { $0 == model.id } }
+                                else { selected.append(model.id) }
+                            } label: {
+                                HStack {
+                                    Text(model.label)
+                                    Spacer()
+                                    if selection.contains(model.id) {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(RedEyeBrand.accent)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selection.contains(model.id) ? .isSelected : [])
+                        }
+                        .scrollContentBackground(.hidden)
                     }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selection.contains(model.id) ? .isSelected : [])
-            }
-            HStack {
-                Menu("Add Provider") {
-                    ForEach(Set(models.map(\.provider)).sorted(), id: \.self) { provider in
-                        Button(provider) { add(models.filter { $0.provider == provider }) }
-                    }
-                }
-                .disabled(models.isEmpty)
-                Button("Add All") { add(models) }.disabled(models.isEmpty)
-                Button("Clear") { selected.removeAll() }.disabled(selected.isEmpty)
-                Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Use Selection") {
-                    patterns = selected.joined(separator: "\n")
-                    dismiss()
                 }
             }
+        } footer: {
+            Menu("Add Provider") {
+                ForEach(Set(models.map(\.provider)).sorted(), id: \.self) { provider in
+                    Button(provider) { add(models.filter { $0.provider == provider }) }
+                }
+            }
+            .disabled(models.isEmpty)
+            Button("Add All") { add(models) }.disabled(models.isEmpty)
+            Button("Clear") { selected.removeAll() }.disabled(selected.isEmpty)
+            Spacer()
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button("Use Selection") {
+                patterns = selected.joined(separator: "\n")
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(RedEyeBrand.accent)
+            .keyboardShortcut(.defaultAction)
         }
-        .padding(16)
-        .frame(width: 590, height: 415)
+        .frame(width: 590, height: 440)
         .task {
             selected = patterns.split(whereSeparator: \.isNewline).map(String.init)
             do {
                 let loaded = try await session.loadAvailableModels().compactMap(ModelOption.init)
                 guard !Task.isCancelled else { return }
                 models = loaded
-                status = "No models available in this worker."
+                status = "No models available in this session."
             } catch {
-                if !Task.isCancelled { status = "Could not load models from the current worker." }
+                if !Task.isCancelled { status = "Could not load models from the active session." }
             }
         }
     }
@@ -551,6 +732,146 @@ private struct ScopedModelsPicker: View {
     private func add(_ models: [ModelOption]) {
         var keys = Set(selected)
         for model in models where keys.insert(model.id).inserted { selected.append(model.id) }
+    }
+}
+
+enum KeyboardShortcutsCatalog {
+    struct ShortcutItem: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let subtitle: String?
+        let chords: [MacShortcutChord]
+        let statusLabel: String?
+    }
+
+    struct SectionGroup: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let isAppSection: Bool
+        let items: [ShortcutItem]
+    }
+
+    private static let appItems: [ShortcutItem] = [
+        ShortcutItem(id: "redeye.newConversation", title: "New Conversation", subtitle: "File", chords: [MacShortcutChord(key: "n", modifiers: [.command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.newWindow", title: "New Window", subtitle: "File", chords: [MacShortcutChord(key: "n", modifiers: [.shift, .command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.openConversation", title: "Open Conversation…", subtitle: "File", chords: [MacShortcutChord(key: "o", modifiers: [.command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.findInConversation", title: "Find in Conversation", subtitle: "Edit", chords: [MacShortcutChord(key: "f", modifiers: [.command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.findNext", title: "Find Next", subtitle: "Edit", chords: [MacShortcutChord(key: "g", modifiers: [.command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.findPrevious", title: "Find Previous", subtitle: "Edit", chords: [MacShortcutChord(key: "g", modifiers: [.shift, .command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.searchConversations", title: "Search Conversations", subtitle: "Edit", chords: [MacShortcutChord(key: "f", modifiers: [.shift, .command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.toggleSidebar", title: "Show/Hide Sidebar", subtitle: "View", chords: [MacShortcutChord(key: "s", modifiers: [.control, .command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.toggleInspector", title: "Show/Hide Inspector", subtitle: "View", chords: [MacShortcutChord(key: "0", modifiers: [.option, .command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.settings", title: "Settings…", subtitle: "Red Eye", chords: [MacShortcutChord(key: ",", modifiers: [.command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.closeWindow", title: "Close Window", subtitle: "File", chords: [MacShortcutChord(key: "w", modifiers: [.command])], statusLabel: nil),
+        ShortcutItem(id: "redeye.quit", title: "Quit Red Eye", subtitle: "Red Eye", chords: [MacShortcutChord(key: "q", modifiers: [.command])], statusLabel: nil)
+    ]
+
+    static func groupedSections(query: String, report: KeybindingsImportReport?) -> [SectionGroup] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var groups: [SectionGroup] = []
+
+        let filteredApp = appItems.filter { item in
+            trimmed.isEmpty
+                || item.title.localizedStandardContains(trimmed)
+                || (item.subtitle?.localizedStandardContains(trimmed) == true)
+                || item.chords.contains { $0.displayString.localizedStandardContains(trimmed) }
+        }
+        if !filteredApp.isEmpty {
+            groups.append(SectionGroup(id: "redeye.app", title: "Red Eye", isAppSection: true, items: filteredApp))
+        }
+
+        var categoryOrder: [String] = []
+        var itemsByCategory: [String: [ShortcutItem]] = [:]
+
+        for action in PiKeybindingsImporter.defaultCatalog {
+            let item = piShortcutItem(for: action, report: report)
+            let matches = trimmed.isEmpty
+                || item.title.localizedStandardContains(trimmed)
+                || action.id.localizedStandardContains(trimmed)
+                || categoryTitle(for: action.category).localizedStandardContains(trimmed)
+                || item.chords.contains { $0.displayString.localizedStandardContains(trimmed) }
+            guard matches else { continue }
+
+            if itemsByCategory[action.category] == nil {
+                categoryOrder.append(action.category)
+                itemsByCategory[action.category] = []
+            }
+            itemsByCategory[action.category]?.append(item)
+        }
+
+        for category in categoryOrder {
+            if let items = itemsByCategory[category], !items.isEmpty {
+                groups.append(SectionGroup(
+                    id: category,
+                    title: categoryTitle(for: category),
+                    isAppSection: false,
+                    items: items
+                ))
+            }
+        }
+
+        return groups
+    }
+
+    private static func piShortcutItem(for action: KeybindingActionDescriptor, report: KeybindingsImportReport?) -> ShortcutItem {
+        let title = readableTitle(for: action.id)
+        if let binding = report?.bindings.first(where: { $0.actionId == action.id }) {
+            if binding.status == .disabled {
+                return ShortcutItem(id: action.id, title: title, subtitle: action.id, chords: [], statusLabel: "Disabled in Pi")
+            }
+            let chords = binding.effectiveMacShortcuts
+            if chords.isEmpty, binding.rawBindings != nil {
+                return ShortcutItem(id: action.id, title: title, subtitle: action.id, chords: [], statusLabel: "Terminal only")
+            }
+            if !chords.isEmpty {
+                return ShortcutItem(id: action.id, title: title, subtitle: action.id, chords: chords, statusLabel: nil)
+            }
+        }
+        let defaults = action.defaultMacShortcuts
+        return ShortcutItem(
+            id: action.id,
+            title: title,
+            subtitle: action.id,
+            chords: defaults,
+            statusLabel: defaults.isEmpty ? "No Mac shortcut" : nil
+        )
+    }
+
+    private static func categoryTitle(for category: String) -> String {
+        switch category {
+        case "tui.editor": "Editor Navigation & Editing"
+        case "tui.input": "Composer Input"
+        case "tui.select": "Selection Popovers"
+        case "tui.altScreen": "Transcript & Search"
+        case "app": "Application"
+        case "app.editor": "External Editor"
+        case "app.clipboard": "Clipboard"
+        case "app.session": "Conversations & Sessions"
+        case "app.model": "Model Switching"
+        case "app.models": "Model Catalog"
+        case "app.thinking": "Thinking Level"
+        case "app.tools": "Tool Steps"
+        case "app.message": "Messages & Queue"
+        case "app.tree": "Branch Navigation"
+        case "app.tree.filter": "Branch Filters"
+        default: category
+        }
+    }
+
+    private static func readableTitle(for actionID: String) -> String {
+        let leaf = actionID.split(separator: ".").last.map(String.init) ?? actionID
+        var words: [String] = []
+        var current = ""
+        for ch in leaf {
+            if ch.isUppercase && !current.isEmpty {
+                words.append(current)
+                current = String(ch)
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { words.append(current) }
+        return words.map(\.localizedCapitalized).joined(separator: " ")
     }
 }
 
@@ -563,52 +884,101 @@ public struct KeyboardShortcutsView: View {
     public init() {}
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Pi 1.7.0 Actions").font(.headline)
-            Text("Import is read-only. Terminal bindings do not replace Red Eye's macOS menu shortcuts.")
-                .foregroundStyle(.secondary)
-            HStack {
-                TextField("Filter Actions", text: $query)
-                Button("Read keybindings.json") { importBindings() }
-                Button("Conflicts (\(report?.conflicts.count ?? 0))") { showConflicts = true }.disabled(report == nil)
-            }
-            if let error { Text(error).foregroundStyle(.secondary) }
-            List {
-                ForEach(PiKeybindingsImporter.defaultCatalog.filter { query.isEmpty || $0.id.localizedStandardContains(query) }) { action in
-                    LabeledContent(action.id, value: description(for: action))
-                }
-            }
-            .sheet(isPresented: $showConflicts) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Shortcut Conflicts").font(.headline)
-                    if let report {
-                        if report.conflicts.isEmpty { Text("No conflicts in the imported Pi actions.") }
-                        ForEach(report.conflicts, id: \.chord) { conflict in
-                            LabeledContent(conflict.chord.displayString, value: conflict.actionIds.joined(separator: ", "))
+        let sections = KeyboardShortcutsCatalog.groupedSections(query: query, report: report)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("Search shortcuts…", text: $query)
+                        .textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
-                        if !report.unknownActionIds.isEmpty {
-                            Text("Unknown actions: \(report.unknownActionIds.count)")
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(RedEyeBrand.cardSurface, in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+                        .strokeBorder(RedEyeBrand.subtleBorder, lineWidth: 1)
+                }
+
+                Button("Read keybindings.json") { importBindings() }
+                Button("Conflicts (\(report?.conflicts.count ?? 0))") { showConflicts = true }
+                    .disabled(report == nil)
+            }
+
+            if let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(RedEyeBrand.needsInput)
+            } else {
+                Text("Red Eye uses native macOS shortcuts. Pi Terminal bindings from keybindings.json are shown for reference.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            RedEyeSheetInsetBox {
+                if sections.isEmpty {
+                    Text("No matching shortcuts")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(20)
+                } else {
+                    List {
+                        ForEach(sections) { section in
+                            Section(section.title) {
+                                ForEach(section.items) { item in
+                                    shortcutRow(item)
+                                }
+                            }
                         }
                     }
-                    Button("Done") { showConflicts = false }
+                    .scrollContentBackground(.hidden)
                 }
-                .padding(16)
-                .frame(minWidth: 450)
             }
         }
         .padding(16)
         .frame(minWidth: 580, minHeight: 380)
+        .sheet(isPresented: $showConflicts) {
+            ShortcutConflictsSheet(report: report)
+        }
     }
 
-    private func description(for action: KeybindingActionDescriptor) -> String {
-        if let binding = report?.bindings.first(where: { $0.actionId == action.id }) {
-            if binding.status == .disabled { return "Disabled in Pi" }
-            let chords = binding.effectiveMacShortcuts.map(\.displayString)
-            if chords.isEmpty, binding.rawBindings != nil { return "Terminal only" }
-            if !chords.isEmpty { return chords.joined(separator: ", ") }
+    private func shortcutRow(_ item: KeyboardShortcutsCatalog.ShortcutItem) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.callout)
+                if let subtitle = item.subtitle {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            if let statusLabel = item.statusLabel {
+                Text(statusLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(Array(item.chords.enumerated()), id: \.offset) { _, chord in
+                        RedEyeKeycapBadge(text: chord.displayString)
+                    }
+                }
+            }
         }
-        let defaults = action.defaultMacShortcuts.map(\.displayString)
-        return defaults.isEmpty ? "No Mac shortcut" : defaults.joined(separator: ", ")
+        .padding(.vertical, 2)
     }
 
     private func importBindings() {
@@ -623,6 +993,55 @@ public struct KeyboardShortcutsView: View {
     }
 }
 
+private struct ShortcutConflictsSheet: View {
+    let report: KeybindingsImportReport?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        RedEyeSheetScaffold(
+            symbol: "exclamationmark.triangle",
+            symbolColor: RedEyeBrand.needsInput,
+            title: "Shortcut Conflicts",
+            subtitle: "Overlapping bindings detected in Pi's keybindings.json."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                if let report {
+                    RedEyeSheetInsetBox {
+                        if report.conflicts.isEmpty {
+                            Text("No conflicts found in the imported Pi shortcuts.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .padding(20)
+                        } else {
+                            List(report.conflicts, id: \.chord) { conflict in
+                                HStack(spacing: 10) {
+                                    RedEyeKeycapBadge(text: conflict.chord.displayString)
+                                    Text(conflict.actionIds.joined(separator: ", "))
+                                        .font(.callout)
+                                }
+                            }
+                            .scrollContentBackground(.hidden)
+                        }
+                    }
+                    if !report.unknownActionIds.isEmpty {
+                        Text("Unrecognized actions in keybindings.json: \(report.unknownActionIds.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } footer: {
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
+        }
+        .frame(width: 480, height: 340)
+    }
+}
+
 struct AuthStatusView: View {
     let application: RedEyeApplicationState
     let directory: URL
@@ -632,36 +1051,53 @@ struct AuthStatusView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Pi Auth Status").font(.headline)
-            Text("Check provider readiness without reading, printing or refreshing credentials.").foregroundStyle(.secondary)
-            TextField("Provider", text: Binding(get: { provider ?? "" }, set: { provider = $0 }))
-            if let status { Text(status) }
-            HStack {
-                Button("Check Status") { request = (request ?? 0) + 1 }
-                    .disabled(provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
-                Spacer()
-                Button("Done") { dismiss() }
+        RedEyeSheetScaffold(
+            symbol: "person.crop.circle.badge.checkmark",
+            title: "Account & Sign-In Status",
+            subtitle: "Check provider readiness without reading, printing, or refreshing credentials."
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("Provider (for example anthropic or openai)", text: Binding(get: { provider ?? "" }, set: { provider = $0 }))
+                    .textFieldStyle(.roundedBorder)
+                if let status {
+                    RedEyeSheetInsetBox {
+                        Text(status)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    }
+                }
             }
+        } footer: {
+            Button("Check Status") { request = (request ?? 0) + 1 }
+                .disabled(provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(16)
-        .frame(width: 420)
+        .frame(width: 440)
         .task(id: request) {
             guard request != nil else { return }
             let provider = self.provider
             status = "Checking…"
             do {
                 let executable = try await application.resolvePi()
-                let readiness = try await PiAuthStatus.check(executable: executable.executableURL, directory: directory,
-                                                             provider: provider, model: nil)
+                let readiness = try await PiAuthStatus.check(
+                    executable: executable.executableURL,
+                    directory: directory,
+                    provider: provider,
+                    model: nil
+                )
                 guard !Task.isCancelled else { return }
                 switch readiness {
                 case .ready: status = "Ready"
-                case .notReady: status = "Not ready. Sign in or check the credential configuration in Pi."
+                case .notReady: status = "Not ready. Sign in or check your credential configuration in Pi."
                 case .invalid: status = "Invalid provider or configuration."
                 }
             } catch {
-                if !Task.isCancelled { status = "Could not check Pi auth status." }
+                if !Task.isCancelled { status = "Could not check Pi account status." }
             }
         }
     }
