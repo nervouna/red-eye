@@ -1,7 +1,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { type Commands, commandRunner, resolveRepository } from "./commands.ts";
-import { createReviewRounds, parseCodexReview } from "./helpers.mjs";
+import {
+	createPrWatchState,
+	createReviewRounds,
+	parseCodexReview,
+	prShaKey,
+	resolveReactionSince,
+} from "./helpers.mjs";
 
 const WatchParams = Type.Object({
 	prNumber: Type.Integer({ minimum: 1 }),
@@ -68,13 +74,19 @@ function formatResult(result: GateResult) {
 	return lines.join("\n");
 }
 
-export function registerPrWatch(pi: ExtensionAPI) {
+export function registerPrWatch(
+	pi: ExtensionAPI,
+	prWatchState: ReturnType<typeof createPrWatchState> = createPrWatchState(),
+) {
 	const active = new Map<string, () => void>();
 	const inFlight = new Set<Promise<void>>();
 	const reviewRound = createReviewRounds();
 	const recorded = new Set<string>();
 	const requests = new Set<string>();
+	const persistedCodexPassed = new Set<string>();
+	const persistedAccepted = new Set<string>();
 	const roundEntryType = "orchestrate-pr-round";
+	const passedEntryType = "orchestrate-pr-passed";
 	let sequence = 0;
 
 	interface RoundEntry {
@@ -83,15 +95,37 @@ export function registerPrWatch(pi: ExtensionAPI) {
 		sha: string;
 		requested: boolean;
 	}
+	interface PassedEntry {
+		repo: string;
+		prNumber: number;
+		sha: string;
+		codexPassed?: boolean;
+		accepted?: boolean;
+	}
 	const roundKey = (entry: RoundEntry) => `${entry.repo.toLowerCase()}#${entry.prNumber}@${entry.sha}`;
 	pi.on("session_start", (_event, ctx) => {
 		for (const entry of ctx.sessionManager.getEntries()) {
-			if (entry.type !== "custom" || entry.customType !== roundEntryType || !entry.data) continue;
-			const round = entry.data as RoundEntry;
-			reviewRound(round.repo, round.prNumber, round.sha, Infinity);
-			const key = roundKey(round);
-			recorded.add(key);
-			if (round.requested) requests.add(key);
+			if (entry.type !== "custom" || !entry.data) continue;
+			if (entry.customType === roundEntryType) {
+				const round = entry.data as RoundEntry;
+				reviewRound(round.repo, round.prNumber, round.sha, Infinity);
+				const key = roundKey(round);
+				recorded.add(key);
+				if (round.requested) requests.add(key);
+				continue;
+			}
+			if (entry.customType === passedEntryType) {
+				const passed = entry.data as PassedEntry;
+				const shaKey = prShaKey(passed.repo, passed.prNumber, passed.sha);
+				if (passed.codexPassed) {
+					prWatchState.markCodexPassed(passed.repo, passed.prNumber, passed.sha);
+					persistedCodexPassed.add(shaKey);
+				}
+				if (passed.accepted) {
+					prWatchState.markAcceptedHead(passed.repo, passed.prNumber, passed.sha);
+					persistedAccepted.add(shaKey);
+				}
+			}
 		}
 	});
 
@@ -128,6 +162,20 @@ export function registerPrWatch(pi: ExtensionAPI) {
 				if (!active.has(watchId)) return;
 				stop();
 				result.outcome = outcome;
+				if (outcome === "gates settled" && repo && result.commitSha) {
+					prWatchState.markAcceptedHead(repo.selector, params.prNumber, result.commitSha);
+					const shaKey = prShaKey(repo.selector, params.prNumber, result.commitSha);
+					if (!persistedAccepted.has(shaKey)) {
+						persistedAccepted.add(shaKey);
+						pi.appendEntry(passedEntryType, {
+							repo: repo.selector,
+							prNumber: params.prNumber,
+							sha: result.commitSha,
+							codexPassed: result.codex === "passed",
+							accepted: true,
+						});
+					}
+				}
 				try {
 					pi.sendMessage({
 						customType: "pr-gate-result", content: formatResult(result), display: true, details: { ...result },
@@ -144,6 +192,16 @@ export function registerPrWatch(pi: ExtensionAPI) {
 				const response = await commands.checked("gh", ["api", "--hostname", repo.host, "--paginate", "--slurp", `repos/${repo.name}/${endpoint}?per_page=100`]);
 				return JSON.parse(response).flat();
 			};
+			const commitTimestamp = async (sha: string) => {
+				try {
+					const response = await commands.checked("gh", ["api", "--hostname", repo.host, `repos/${repo.name}/commits/${sha}`]);
+					const data = JSON.parse(response) as { commit?: { committer?: { date?: string }; author?: { date?: string } } };
+					const rawDate = data.commit?.committer?.date ?? data.commit?.author?.date;
+					return rawDate ? Date.parse(rawDate) : Number.NaN;
+				} catch {
+					return Number.NaN;
+				}
+			};
 			const initialize = async () => {
 				repo = await resolveRepository(commands, params.repo);
 				result.repo = repo.selector;
@@ -153,6 +211,10 @@ export function registerPrWatch(pi: ExtensionAPI) {
 				}
 				result.commitSha = head;
 				if (result.codex === "skipped" && !params.requestCodexReview) return;
+				const alreadyPassed = prWatchState.hasCodexPassed(repo.selector, params.prNumber, head);
+				if (result.codex !== "skipped" && alreadyPassed) {
+					result.codex = "passed";
+				}
 				const round = reviewRound(repo.selector, params.prNumber, head, result.maxReviewRounds);
 				result.reviewRound = round.round;
 				if (!round.allowed) {
@@ -161,15 +223,32 @@ export function registerPrWatch(pi: ExtensionAPI) {
 				}
 				const entry = { repo: repo.selector, prNumber: params.prNumber, sha: head, requested: false };
 				const key = roundKey(entry);
-				entry.requested = (params.requestCodexReview ?? false) && !requests.has(key);
+				const shouldRequest = (params.requestCodexReview ?? false) && !requests.has(key) && !alreadyPassed;
+				entry.requested = shouldRequest;
 				if (!recorded.has(key) || entry.requested) {
 					pi.appendEntry(roundEntryType, entry);
 					recorded.add(key);
 				}
-				if (!entry.requested) return;
-				requests.add(key);
-				reactionSince = Date.now();
-				await commands.checked("gh", ["pr", "comment", pr, "--repo", repo.selector, "--body", "@codex review"]);
+				if (entry.requested) {
+					requests.add(key);
+					reactionSince = resolveReactionSince({
+						requestCodexReview: true,
+						requested: true,
+						requestTimestampMs: Date.now(),
+						startedAtMs: startedAt,
+					});
+					await commands.checked("gh", ["pr", "comment", pr, "--repo", repo.selector, "--body", "@codex review"]);
+					return;
+				}
+				if (result.codex === "pending") {
+					const commitTimestampMs = await commitTimestamp(head);
+					reactionSince = resolveReactionSince({
+						requestCodexReview: params.requestCodexReview ?? false,
+						requested: false,
+						commitTimestampMs,
+						startedAtMs: startedAt,
+					});
+				}
 			};
 			const readCodex = async () => {
 				const [comments, inline] = await Promise.allSettled([api(`issues/${pr}/comments`), api(`pulls/${pr}/comments`)]);
@@ -193,8 +272,8 @@ export function registerPrWatch(pi: ExtensionAPI) {
 				if (!repo) await initialize();
 				else if (await currentHead() !== result.commitSha) throw new Error("PR head changed; start a new watch for the new SHA.");
 				const [ci, codex] = await Promise.allSettled([
-					result.ci !== "skipped" ? readCI() : undefined,
-					result.codex !== "skipped" ? readCodex() : undefined,
+					result.ci === "pending" ? readCI() : undefined,
+					result.codex === "pending" ? readCodex() : undefined,
 				]);
 				if (await currentHead() !== result.commitSha) throw new Error("PR head changed during polling; the results were discarded.");
 				if (ci.status === "fulfilled" && ci.value) {
@@ -204,6 +283,19 @@ export function registerPrWatch(pi: ExtensionAPI) {
 				if (codex.status === "fulfilled" && codex.value) {
 					result.codex = codex.value.status;
 					result.findings = codex.value.findings;
+					if (codex.value.status === "passed" && result.commitSha) {
+						prWatchState.markCodexPassed(repo.selector, params.prNumber, result.commitSha);
+						const shaKey = prShaKey(repo.selector, params.prNumber, result.commitSha);
+						if (!persistedCodexPassed.has(shaKey)) {
+							persistedCodexPassed.add(shaKey);
+							pi.appendEntry(passedEntryType, {
+								repo: repo.selector,
+								prNumber: params.prNumber,
+								sha: result.commitSha,
+								codexPassed: true,
+							});
+						}
+					}
 				}
 				if (ci.status === "rejected") {
 					result.ci = "error";

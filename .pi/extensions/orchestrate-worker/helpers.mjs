@@ -79,6 +79,60 @@ export function createReviewRounds() {
 	};
 }
 
+export function createPrWatchState() {
+	const passedCodex = new Set();
+	const acceptedHeads = new Map();
+	return {
+		markCodexPassed(repo, prNumber, sha) {
+			passedCodex.add(prShaKey(repo, prNumber, sha));
+		},
+		hasCodexPassed(repo, prNumber, sha) {
+			return passedCodex.has(prShaKey(repo, prNumber, sha));
+		},
+		markAcceptedHead(repo, prNumber, sha) {
+			acceptedHeads.set(prKey(repo, prNumber), sha);
+		},
+		getAcceptedHead(repo, prNumber) {
+			return acceptedHeads.get(prKey(repo, prNumber));
+		},
+	};
+}
+
+export function prKey(repo, prNumber) {
+	return `${repo.toLowerCase()}#${prNumber}`;
+}
+
+export function prShaKey(repo, prNumber, sha) {
+	return `${prKey(repo, prNumber)}@${sha.toLowerCase()}`;
+}
+
+export function resolveExpectedHeadSha(liveHeadSha, expectedHeadSha) {
+	if (!expectedHeadSha) return liveHeadSha;
+	const normalizedExpected = expectedHeadSha.trim().toLowerCase();
+	const normalizedLive = liveHeadSha.trim().toLowerCase();
+	if (!/^[0-9a-f]{7,40}$/.test(normalizedExpected)) {
+		throw new Error(`Invalid expectedHeadSha "${expectedHeadSha}".`);
+	}
+	if (!normalizedLive.startsWith(normalizedExpected)) {
+		throw new Error(`PR head ${liveHeadSha} does not match expected ${expectedHeadSha}; refusing to merge.`);
+	}
+	return normalizedExpected.length === 40 ? normalizedExpected : liveHeadSha;
+}
+
+export function resolveReactionSince({
+	requestCodexReview,
+	requested,
+	commitTimestampMs,
+	requestTimestampMs,
+	startedAtMs,
+}) {
+	if (requestCodexReview && requested) {
+		return Number.isFinite(requestTimestampMs) ? requestTimestampMs : startedAtMs;
+	}
+	if (Number.isFinite(commitTimestampMs)) return commitTimestampMs;
+	return startedAtMs;
+}
+
 const DELIVERY_HEADER = ["Implementer model", "Implementer tokens", "Rework rounds", "Dispatch to merge",
 	"Defects found in review", "Defects found in acceptance"];
 

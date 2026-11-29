@@ -4,7 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { type Commands, commandRunner, readPullRequest, resolveRepository } from "./commands.ts";
-import { fillDeliveryRecord } from "./helpers.mjs";
+import { type createPrWatchState, fillDeliveryRecord, resolveExpectedHeadSha } from "./helpers.mjs";
 import { canonicalizePath, findRepoRoot, listWorktrees, removeWorktree, stripLeadingAt } from "./worktree.ts";
 
 const USAGE_SCRIPT = fileURLToPath(new URL("../../../.agents/skills/orchestrate/scripts/usage.py", import.meta.url));
@@ -68,6 +68,12 @@ const SyncParams = Type.Object({
 
 const FinalizeParams = Type.Object({
 	prNumber: Type.Integer({ minimum: 1 }),
+	expectedHeadSha: Type.Optional(
+		Type.String({
+			pattern: "^[0-9a-fA-F]{7,40}$",
+			description: "Expected PR head commit SHA to merge; defaults to the last watch_pr accepted SHA for this PR when available.",
+		}),
+	),
 	jobIds: Type.Optional(Type.Array(Type.String())),
 	sessionIds: Type.Optional(Type.Array(Type.String())),
 	reviewBody: Type.Optional(Type.String()),
@@ -129,6 +135,7 @@ export function registerPrDelivery(
 	pi: ExtensionAPI,
 	jobs: Map<string, Job>,
 	withWorktreeLock: <T>(operation: () => Promise<T>) => Promise<T>,
+	prWatchState?: ReturnType<typeof createPrWatchState>,
 ) {
 	pi.registerTool({
 		name: "sync_pr_branch",
@@ -201,6 +208,8 @@ export function registerPrDelivery(
 				const sessions = [...new Set([...selected.map((job) => job.sessionId), ...(params.sessionIds ?? [])])];
 				const deleteBranch = params.deleteBranch ?? true;
 				const notes: string[] = [];
+				const expectedHead = params.expectedHeadSha ?? prWatchState?.getAcceptedHead(repo.selector, pr.number);
+				const targetHeadSha = resolveExpectedHeadSha(pr.headRefOid, expectedHead);
 				if (pr.state === "OPEN") {
 					if (sessions.length) {
 						const usage = await readUsage(commands, sessions);
@@ -213,12 +222,12 @@ export function registerPrDelivery(
 						notes.push("No associated sessions; the delivery record was left unchanged.");
 					}
 					if (params.reviewBody?.trim()) await commands.checked("gh", ["pr", "comment", ...prArgs, "--body", params.reviewBody]);
-					const merge = ["pr", "merge", ...prArgs, `--${params.mergeMethod ?? "squash"}`, "--match-head-commit", pr.headRefOid];
+					const merge = ["pr", "merge", ...prArgs, `--${params.mergeMethod ?? "squash"}`, "--match-head-commit", targetHeadSha];
 					if (deleteBranch) merge.push("--delete-branch");
 					const outcome = await commands.run("gh", merge);
 					const confirmed = await readPullRequest(commands, repo.selector, pr.number);
-					if (confirmed.state !== "MERGED" || confirmed.headRefOid !== pr.headRefOid) {
-						throw new Error(`Merge not confirmed for PR #${pr.number} at ${pr.headRefOid}; local cleanup skipped. ${outcome.stderr.trim()}`);
+					if (confirmed.state !== "MERGED" || confirmed.headRefOid !== targetHeadSha) {
+						throw new Error(`Merge not confirmed for PR #${pr.number} at ${targetHeadSha}; local cleanup skipped. ${outcome.stderr.trim()}`);
 					}
 					if (outcome.code !== 0) notes.push(`Merge confirmed, but gh reported: ${outcome.stderr.trim().slice(-500)}`);
 				}
@@ -240,7 +249,7 @@ export function registerPrDelivery(
 				}
 				if (!pr.isCrossRepository && !isProtected(pr.headRefName)) {
 					try {
-						if (await safeBranchTip(commands, pr.headRefName, pr.headRefOid)) {
+						if (await safeBranchTip(commands, pr.headRefName, targetHeadSha)) {
 							if (target) {
 								await removeWorktree(pi, { cwd: ctx.cwd, worktreePath: target.path, force: false, deleteBranch: false, signal });
 								notes.push(`Removed ${target.path}.`);

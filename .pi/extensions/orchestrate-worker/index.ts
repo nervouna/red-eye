@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { createMutex } from "./helpers.mjs";
+import { createMutex, createPrWatchState } from "./helpers.mjs";
 import { registerPrDelivery, workerMetadata } from "./pr-delivery.ts";
 import { registerPrWatch } from "./pr-watch.ts";
 import {
@@ -376,8 +376,9 @@ export default function (pi: ExtensionAPI) {
 	const activeWorkers = new Map<string, ActiveWorker>();
 	const killedByUser = new Set<string>();
 	const withWorktreeLock = createMutex();
-	const stopPrWatches = registerPrWatch(pi);
-	registerPrDelivery(pi, jobs, withWorktreeLock);
+	const prWatchState = createPrWatchState();
+	const stopPrWatches = registerPrWatch(pi, prWatchState);
+	registerPrDelivery(pi, jobs, withWorktreeLock, prWatchState);
 	const metadataTasks = new Set<Promise<void>>();
 	const metadataController = new AbortController();
 	let activeUiContext: ExtensionContext | undefined;

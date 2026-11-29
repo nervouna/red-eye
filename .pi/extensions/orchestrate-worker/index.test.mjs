@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createMutex, createReviewRounds, fillDeliveryRecord, parseCodexReview } from "./helpers.mjs";
+import {
+	createMutex,
+	createPrWatchState,
+	createReviewRounds,
+	fillDeliveryRecord,
+	parseCodexReview,
+	resolveExpectedHeadSha,
+	resolveReactionSince,
+} from "./helpers.mjs";
 
 const bot = { login: "chatgpt-codex-connector[bot]" };
 
@@ -108,4 +116,52 @@ test("delivery metrics fill only empty cells, preserving manual entries and the 
 test("a table outside the Delivery record section is left unchanged", () => {
 	const body = `## Delivery record\n\n## Other data\n${deliveryHeader}\n${deliveryRule}\n| | | | | | |`;
 	assert.equal(fillDeliveryRecord(body, ["model", 123, 0]), body);
+});
+
+test("finalize_pr head verification rejects mismatched live heads and preserves the exact accepted SHA", () => {
+	const acceptedSha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+	const unreviewedSha = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+	assert.throws(() => resolveExpectedHeadSha(unreviewedSha, acceptedSha), /does not match expected/);
+	assert.equal(resolveExpectedHeadSha(acceptedSha, acceptedSha), acceptedSha);
+	assert.equal(resolveExpectedHeadSha(acceptedSha, acceptedSha.slice(0, 8)), acceptedSha);
+
+	const state = createPrWatchState();
+	state.markAcceptedHead("GitHub.com/Nervouna/red-eye", 46, acceptedSha);
+	assert.equal(state.getAcceptedHead("github.com/nervouna/red-eye", 46), acceptedSha);
+	assert.throws(
+		() => resolveExpectedHeadSha(unreviewedSha, state.getAcceptedHead("github.com/nervouna/red-eye", 46)),
+		/does not match expected/,
+	);
+});
+
+test("pre-existing Codex thumbs-up after commit timestamp passes when not requesting review, and passed state persists per SHA", () => {
+	const commitMs = Date.parse("2026-11-28T11:55:00Z");
+	const watchStartMs = Date.parse("2026-11-28T12:00:00Z");
+	const reaction = { user: bot, content: "+1", created_at: "2026-11-28T11:58:00Z" };
+
+	const passiveSince = resolveReactionSince({
+		requestCodexReview: false,
+		requested: false,
+		commitTimestampMs: commitMs,
+		startedAtMs: watchStartMs,
+	});
+	assert.equal(passiveSince, commitMs);
+	assert.equal(parseCodexReview([], [], [reaction], "head-a", passiveSince).status, "passed");
+
+	const activeSince = resolveReactionSince({
+		requestCodexReview: true,
+		requested: true,
+		commitTimestampMs: commitMs,
+		requestTimestampMs: watchStartMs,
+		startedAtMs: watchStartMs,
+	});
+	assert.equal(activeSince, watchStartMs);
+	assert.equal(parseCodexReview([], [], [reaction], "head-a", activeSince).status, "pending");
+
+	const state = createPrWatchState();
+	assert.equal(state.hasCodexPassed("github.com/nervouna/red-eye", 46, "head-a"), false);
+	state.markCodexPassed("GitHub.com/Nervouna/red-eye", 46, "HEAD-A");
+	assert.equal(state.hasCodexPassed("github.com/nervouna/red-eye", 46, "head-a"), true);
+	assert.equal(state.hasCodexPassed("github.com/nervouna/red-eye", 46, "head-b"), false);
+	assert.equal(state.hasCodexPassed("github.com/nervouna/red-eye", 47, "head-a"), false);
 });
