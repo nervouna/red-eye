@@ -35,25 +35,19 @@ public struct RedEyeCommands: Commands {
                 else { openWindow(id: Self.mainWindowID) }
             }
             .keyboardShortcut("n")
-            item("New Temporary Conversation") { $0.newTemporaryConversation() }
-            Button("New Window") { openWindow(id: Self.mainWindowID) }.keyboardShortcut("n", modifiers: [.shift, .command])
+            Button("New Window") { openWindow(id: Self.mainWindowID) }
+                .keyboardShortcut("n", modifiers: [.shift, .command])
             Divider()
-            item("Open Session File…") { window in Task { await window.openConversation() } }.keyboardShortcut("o")
+            item("Open Conversation…") { window in Task { await window.openConversation() } }.keyboardShortcut("o")
             item("Continue Latest") { window in Task { await window.continueLatest() } }
-            item("Add History Folder…") { $0.addHistoryFolder() }
-            item("Locate Missing Session…", enabled: windowState?.menuLibraryRow?.isMissingFile == true) { window in
-                if let row = window.menuLibraryRow { window.locateMissingPin(row) }
-            }
-            item("Reveal Session File", enabled: windowState?.menuLibraryRow?.sessionFile != nil) { window in
+            item("Reveal Conversation File", enabled: windowState?.menuLibraryRow?.sessionFile != nil) { window in
                 if let row = window.menuLibraryRow { window.revealLibraryFile(row) }
             }
             Divider()
             item("Export HTML…", enabled: ready) { window in Task { await window.exportHTML() } }
-            item("Export Active Branch JSONL…", enabled: idle && windowState?.session.controls.sessionFile != nil) { window in
+            item("Export Conversation Data…", enabled: idle && windowState?.session.controls.sessionFile != nil) { window in
                 Task { await window.exportActiveBranch() }
             }
-            handoff("Import in Pi Terminal…", .importSession)
-            handoff("Share in Pi Terminal…", .share)
         }
     }
 
@@ -66,20 +60,17 @@ public struct RedEyeCommands: Commands {
             item("Find Previous", enabled: hasTranscriptQuery) { $0.transcriptNavigation = TranscriptNavigation(destination: .previousMatch) }
                 .keyboardShortcut("g", modifiers: [.shift, .command])
             item("Search Conversations") { $0.searchConversations() }.keyboardShortcut("f", modifiers: [.shift, .command])
+            Divider()
             item("Copy Selected Message", enabled: windowState?.selectedTranscriptRow != nil) {
                 if let row = $0.selectedTranscriptRow { copyToPasteboard(row.copyableText) }
             }
             item("Copy Last Reply", enabled: ready || windowState?.session.transcript.authoritativeRows.isEmpty == false) { window in
                 Task { await window.copyLastReply() }
             }
+            Divider()
             item("Attach File…") { $0.attachFilesFromMenu() }
             item("Insert Path…") { $0.insertPathRequest += 1 }
             item("Paste Image") { _ = $0.pasteComposerImage() }
-            item("Edit Draft in External Editor…") { $0.presentation = .draftEditor }
-            Menu("Draft Prefill") {
-                item("Insert Prefill", enabled: hasPrefill) { $0.session.acceptPrefill(true) }
-                item("Dismiss Prefill", enabled: hasPrefill) { $0.session.acceptPrefill(false) }
-            }
             Menu("Remove Attachment") {
                 if let window = windowState {
                     let target = window.session
@@ -89,25 +80,27 @@ public struct RedEyeCommands: Commands {
                 }
             }
             .disabled(windowState?.session.attachments.isEmpty != false)
+            item("Edit Draft Externally…") { $0.presentation = .draftEditor }
         }
     }
 
     private var viewMenu: some View {
         Group {
-            item("Show/Hide Conversations") { $0.toggleConversations() }
+            item("Show/Hide Sidebar") { $0.toggleConversations() }
                 .keyboardShortcut("s", modifiers: [.control, .command])
-            item("Show/Hide Session Info") { $0.toggleSessionInfo() }
+            item("Show/Hide Inspector") { $0.toggleSessionInfo() }
                 .keyboardShortcut("0", modifiers: [.option, .command])
             item("Show Context Details") { $0.revealInspector(.context) }
             item("Focus Composer") { $0.focusComposer() }
+            Divider()
             Menu("Library") { libraryMenu }
             Menu("Transcript") {
                 item("Jump to Latest") { $0.transcriptNavigation = TranscriptNavigation(destination: .latest) }
-                item("Previous Prompt") { $0.transcriptNavigation = TranscriptNavigation(destination: .previousPrompt) }
-                item("Next Prompt") { $0.transcriptNavigation = TranscriptNavigation(destination: .nextPrompt) }
+                item("Previous Message") { $0.transcriptNavigation = TranscriptNavigation(destination: .previousPrompt) }
+                item("Next Message") { $0.transcriptNavigation = TranscriptNavigation(destination: .nextPrompt) }
                 toggle("Show Thinking", value: { $0.showThinking }, set: { $0.showThinking = $1 })
-                item("Expand Tool Results") { $0.setAllToolResultsExpanded(true) }
-                item("Collapse Tool Results") { $0.setAllToolResultsExpanded(false) }
+                item("Expand Steps") { $0.setAllToolResultsExpanded(true) }
+                item("Collapse Steps") { $0.setAllToolResultsExpanded(false) }
                 item("Inspect Selected Output…", enabled: windowState?.selectedTranscriptRow != nil) { $0.presentation = .transcriptOutput }
             }
         }
@@ -160,37 +153,26 @@ public struct RedEyeCommands: Commands {
             item("Move to Trash…", enabled: windowState?.menuLibraryRow?.hasActiveWorker == false && windowState?.menuLibraryRow?.sessionFile != nil) {
                 $0.trashMenuConversation()
             }
-            toggle("Keep Worker Live", enabled: menuTarget?.ownsWorker == true, value: { window in
-                window.menuLibraryRow.flatMap { window.libraryCoordinator($0) }?.keepLive == true
-            }, set: { window, enabled in
-                if let row = window.menuLibraryRow { window.libraryCoordinator(row)?.keepLive = enabled }
-            })
-            item("End Worker…", enabled: menuTarget?.ownsWorker == true) { window in Task { await window.endWorker() } }
-            item("Replace Session in This Worker…", enabled: idle) { $0.replaceSession() }
+            Divider()
+            item("Stop", enabled: windowState?.session.canStopRun == true) { $0.session.stopRun() }
+            item("Cancel Retry", enabled: retrying) { $0.runSessionAction { try await $0.abortRetry() } }
             Divider()
             Menu("Send & Queue") { sendMenu }
-            item("Stop Run", enabled: windowState?.session.canStopRun == true) { $0.session.stopRun() }
-            item("Cancel Retry", enabled: retrying) { $0.runSessionAction { try await $0.abortRetry() } }
-            Menu("Auto-Retry") {
-                item("Enable", enabled: ready) { $0.runSessionAction { try await $0.setAutoRetry(true) } }
-                item("Disable", enabled: ready) { $0.runSessionAction { try await $0.setAutoRetry(false) } }
-            }
             Menu("Requests") { requestsMenu }
             Menu("Model & Context") { modelMenu }
-            Menu("History") { historyMenu }
+            Menu("Branches & Forking") { historyMenu }
         }
     }
 
     private var sendMenu: some View {
         Group {
             item("Send", enabled: canSend && !activeRun) { $0.submitDraft() }
-            item("Queue after Run", enabled: canSend && activeRun) { $0.submitDraft() }
-            item("Steer Next Turn", enabled: canSend && activeRun) { $0.routeComposerSubmission(steering: true) }
-            Menu("Steering Delivery") { queueModes(steering: true) }
-            Menu("Follow-up Delivery") { queueModes(steering: false) }
-            item("Retrieve Queued Text", enabled: ready) { window in
+            item("Send After Current Turn", enabled: canSend && activeRun) { $0.submitDraft() }
+            item("Send Next Turn", enabled: canSend && activeRun) { $0.routeComposerSubmission(steering: true) }
+            item("Retrieve Queued Messages", enabled: ready) { window in
                 window.runSessionAction { _ = try await $0.retrieveQueuedText() }
             }
+            Divider()
             item("Run Shell Command…", enabled: ready && !activeRun) { $0.presentation = .shell }
             item("Stop Shell Command", enabled: windowState?.session.controls.directShellCommandId != nil) { $0.session.stopDirectShell() }
         }
@@ -198,7 +180,7 @@ public struct RedEyeCommands: Commands {
 
     private func queueModes(steering: Bool) -> some View {
         ForEach([QueueDeliveryMode.oneAtATime, .all], id: \.self) { mode in
-            toggle(mode == .all ? "All" : "One at a Time", enabled: ready, value: { window in
+            toggle(QueueDeliveryOption.displayLabel(for: mode.rawValue), enabled: ready, value: { window in
                 let state = window.session.state
                 return (steering ? state.steeringMode : state.followUpMode) == mode
             }, set: { window, _ in
@@ -225,26 +207,25 @@ public struct RedEyeCommands: Commands {
             item("Choose Model…", enabled: ready) { $0.composerPicker = .model }
             item("Cycle Model", enabled: ready) { $0.runSessionAction { _ = try await $0.cycleModel() } }
             item("Choose Thinking Level…", enabled: ready) { $0.composerPicker = .thinking }
-            item("Cycle Thinking", enabled: ready) { $0.runSessionAction { _ = try await $0.cycleThinkingLevel() } }
+            item("Cycle Thinking Level", enabled: ready) { $0.runSessionAction { _ = try await $0.cycleThinkingLevel() } }
             Button("Manage Defaults & Scoped Models…") { showSettings(.defaults) }
             Divider()
             item("Refresh Context", enabled: windowState?.session.canRefreshContext == true) { $0.refreshContext() }
-            item("Compact with Instructions…", enabled: idle) { $0.presentation = .compact }
-            toggle("Auto-Compaction", enabled: ready, value: { $0.session.state.autoCompactionEnabled }, set: { $0.setAutoCompaction($1) })
-            item("Inspect Current Messages", enabled: ready) { $0.presentation = .messages }
-            item("Show Usage") { $0.revealInspector(.usage) }
+            item("Summarize Context…", enabled: idle) { $0.presentation = .compact }
+            toggle("Auto-Summarize Context", enabled: ready, value: { $0.session.state.autoCompactionEnabled }, set: { $0.setAutoCompaction($1) })
+            item("Show Context & Usage") { $0.revealInspector(.context) }
         }
     }
 
     private var historyMenu: some View {
         Group {
-            item("Browse Session Tree…", enabled: ready) { $0.browseTree() }
             item("Fork from Message…", enabled: idle) { $0.presentation = .fork }
+            item("Browse Branches…", enabled: ready) { $0.browseTree() }
             item("Clone Current Branch", enabled: idle) { $0.runSessionAction { try await $0.cloneCurrentBranch() } }
             item("Open Parent Conversation", enabled: windowState?.session.controls.sessionFile != nil) { window in
                 Task { await window.openParentConversation() }
             }
-            item("Fork in Another Directory…", enabled: windowState?.session.controls.sessionFile != nil) { window in
+            item("Fork in Another Folder…", enabled: windowState?.session.controls.sessionFile != nil) { window in
                 if let file = window.session.controls.sessionFile { window.forkInAnotherDirectory(file: file) }
             }
         }
@@ -252,8 +233,8 @@ public struct RedEyeCommands: Commands {
 
     private var workspaceMenu: some View {
         Group {
-            item("Choose Workspace…", enabled: windowState?.canChooseWorkspace == true) { $0.chooseWorkspace() }
-            item("Locate Missing Workspace…", enabled: hasWorkspace && windowState?.workspaceExists == false && windowState?.session.controls.sessionFile != nil) {
+            item("Choose Folder…", enabled: windowState?.canChooseWorkspace == true) { $0.chooseWorkspace() }
+            item("Locate Missing Folder…", enabled: hasWorkspace && windowState?.workspaceExists == false && windowState?.session.controls.sessionFile != nil) {
                 if let file = $0.session.controls.sessionFile { $0.forkInAnotherDirectory(file: file, locating: true) }
             }
             item("Copy Path", enabled: hasWorkspace) {
@@ -262,7 +243,8 @@ public struct RedEyeCommands: Commands {
             item("Reveal in Finder", enabled: windowState?.workspaceExists == true) {
                 if let directory = $0.session.controls.workingDirectory { NSWorkspace.shared.activateFileViewerSelecting([directory]) }
             }
-            item("Open Repository in Browser", enabled: windowState?.presentedInspector?.repository != nil) { $0.openRepository() }
+            item("Open Repository", enabled: windowState?.presentedInspector?.repository != nil) { $0.openRepository() }
+            Divider()
             Menu("Git Commits") {
                 item("Show Recent Commits") { $0.revealInspector(.git) }
                 item("Refresh Git Commits", enabled: canInspectWorkspace) { $0.refreshGitFromMenu() }
@@ -287,19 +269,65 @@ public struct RedEyeCommands: Commands {
     private var piMenu: some View {
         Group {
             item("Run Command…") { $0.presentation = .commands }
-            item("Check Auth Status (No Secrets)") { $0.presentation = .auth }
-            Button("Open Configuration…") { showSettings(.defaults) }
-            handoff("Open in Pi Terminal…", .open)
-            item("Restart Idle Worker…", enabled: windowState?.canRestartIdleWorker == true) { window in Task { await window.restartIdleWorker() } }
-            Menu("Administration") {
-                handoff("Provider Sign-in…", .login)
-                handoff("Provider Sign-out…", .logout)
-                handoff("MCP Manager…", .mcpManager)
-                handoff("Local Model Manager…", .llamaManager)
-                handoff("Pi Resource Configuration…", .configuration)
-                Button("Trust, Packages & Updates…") { showSettings(.trust) }
-                handoff("Reload in Pi Terminal…", .reload)
+            item("Account & Sign-In Status…") { $0.presentation = .auth }
+            handoff("Open in Terminal…", .open)
+            Button("Models & Behavior Settings…") { showSettings(.defaults) }
+            Divider()
+            Menu("Advanced") { piAdvancedMenu }
+        }
+    }
+
+    private var piAdvancedMenu: some View {
+        Group {
+            item("Reload Session…", enabled: windowState?.canRestartIdleWorker == true) { window in Task { await window.restartIdleWorker() } }
+            toggle("Keep Session Warm", enabled: menuTarget?.ownsWorker == true, value: { window in
+                window.menuLibraryRow.flatMap { window.libraryCoordinator($0) }?.keepLive == true
+            }, set: { window, enabled in
+                if let row = window.menuLibraryRow { window.libraryCoordinator(row)?.keepLive = enabled }
+            })
+            item("End Background Session…", enabled: menuTarget?.ownsWorker == true) { window in Task { await window.endWorker() } }
+            item("Replace Session…", enabled: idle) { $0.replaceSession() }
+            Divider()
+            Menu("Auto-Retry on Error") {
+                toggle("Enable", enabled: ready, value: { window in
+                    let application = window.application ?? RedEyeApplicationState.shared
+                    return application.autoRetryEnabled(for: window.session.state.generation) == true
+                }, set: { window, _ in
+                    window.setAutoRetry(true)
+                })
+                toggle("Disable", enabled: ready, value: { window in
+                    let application = window.application ?? RedEyeApplicationState.shared
+                    return application.autoRetryEnabled(for: window.session.state.generation) == false
+                }, set: { window, _ in
+                    window.setAutoRetry(false)
+                })
             }
+            Menu("Queue Delivery Modes") {
+                Menu("Send Next Turn Delivery") { queueModes(steering: true) }
+                Menu("Send After Turn Delivery") { queueModes(steering: false) }
+            }
+            Menu("Suggested Draft") {
+                item("Insert Suggested Draft", enabled: hasPrefill) { $0.session.acceptPrefill(true) }
+                item("Dismiss Suggested Draft", enabled: hasPrefill) { $0.session.acceptPrefill(false) }
+            }
+            item("Inspect Context Messages", enabled: ready) { $0.presentation = .messages }
+            item("Diagnostics…") { $0.presentation = .diagnostics }
+            Divider()
+            item("New Temporary Conversation") { $0.newTemporaryConversation() }
+            item("Add History Folder…") { $0.addHistoryFolder() }
+            item("Locate Missing Conversation…", enabled: windowState?.menuLibraryRow?.isMissingFile == true) { window in
+                if let row = window.menuLibraryRow { window.locateMissingPin(row) }
+            }
+            handoff("Import Conversation in Terminal…", .importSession)
+            handoff("Share Conversation in Terminal…", .share)
+            Divider()
+            handoff("Provider Sign-In…", .login)
+            handoff("Provider Sign-Out…", .logout)
+            handoff("Manage MCP Servers in Terminal…", .mcpManager)
+            handoff("Manage Local Models in Terminal…", .llamaManager)
+            handoff("Pi Resource Configuration…", .configuration)
+            handoff("Reload Session in Terminal…", .reload)
+            Button("Trust, Packages & Updates…") { showSettings(.trust) }
         }
     }
 
@@ -310,7 +338,6 @@ public struct RedEyeCommands: Commands {
                 if let url = URL(string: "https://github.com/earendil-works/pi") { openSafeHTTPS(url) }
             }
             item("Installed Release Notes") { window in Task { await window.showReleaseNotes() } }
-            item("Diagnostics…") { $0.presentation = .diagnostics }
             item("Report a Bug…") { window in
                 let directory = window.session.controls.workingDirectory ?? FileManager.default.homeDirectoryForCurrentUser
                 window.presentHandoff(.bug, directory: directory)

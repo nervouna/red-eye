@@ -104,7 +104,7 @@ extension WindowState {
         guard let row = libraryRows.filter({ $0.sessionFile != nil && !$0.isMissingFile }).max(by: {
             $0.lastUpdated < $1.lastUpdated
         }) else {
-            composerError = "No saved conversation found. Add a history folder or open a session file."
+            composerError = "No saved conversation found. Add a history folder or open a conversation file."
             return
         }
         await activateLibraryRow(row)
@@ -145,6 +145,13 @@ extension WindowState {
         runSessionAction { try await $0.setAutoCompaction(enabled) }
     }
 
+    func setAutoRetry(_ enabled: Bool) {
+        runSessionAction { target in
+            try await target.setAutoRetry(enabled)
+            (self.application ?? RedEyeApplicationState.shared).recordAutoRetry(enabled, for: target.state.generation)
+        }
+    }
+
     func runSessionAction(_ action: @escaping (SessionCoordinator) async throws -> Void) {
         guard canInspectPi else { return }
         let target = session
@@ -157,14 +164,14 @@ extension WindowState {
 
     func browseTree() {
         guard canBrowseTree else {
-            composerError = "Start or resume a conversation before browsing its tree."
+            composerError = "Start or resume a conversation before browsing its branches."
             return
         }
         presentation = .tree
     }
 
     func forkInAnotherDirectory(file: URL, locating: Bool = false) {
-        let title = locating ? "Locate Missing Workspace" : "Fork in Another Directory"
+        let title = locating ? "Locate Missing Folder" : "Fork in Another Folder"
         let binding = bindingIdentity
         guard let directory = chooseDirectory(title: title), bindingIdentity == binding else { return }
         presentHandoff(.forkWorkspace(source: file), directory: directory)
@@ -174,8 +181,8 @@ extension WindowState {
         let target = session
         let binding = bindingIdentity
         guard canRestartIdleWorker, let file = binding.file, let directory = binding.workspace else { return }
-        guard confirm("Restart Idle Worker?", detail: "Reload Pi resources for \(selectedConversationTitle). This discards the current extension runtime.",
-                      button: "Restart Worker"), bindingIdentity == binding, canRestartIdleWorker else { return }
+        guard confirm("Reload Pi Session?", detail: "Reload Pi settings and extensions for \(selectedConversationTitle). Any in-memory extension state will reset.",
+                      button: "Reload Session"), bindingIdentity == binding, canRestartIdleWorker else { return }
         await target.shutdown()
         guard bindingIdentity == binding, !target.ownsWorker else { return }
         target.resumeSavedSession(sessionFile: file, workingDirectory: directory)
@@ -184,8 +191,8 @@ extension WindowState {
     func endWorker() async {
         guard let row = menuLibraryRow, let target = libraryCoordinator(row), target.ownsWorker else { return }
         let generation = target.state.generation
-        guard confirm("End Worker?", detail: "Ending the worker for \(row.title) stops active work and discards its extension runtime.",
-                      button: "End Worker"), target.state.generation == generation else { return }
+        guard confirm("End Background Session?", detail: "Ending the live session for \(row.title) stops any active work and closes the background Pi process.",
+                      button: "End Session"), target.state.generation == generation else { return }
         await target.shutdown()
     }
 
@@ -195,7 +202,7 @@ extension WindowState {
         field.frame.size.width = 280
         let alert = NSAlert()
         alert.messageText = "Rename \(row.title)"
-        alert.informativeText = row.hasActiveWorker ? "Enter a name for this conversation." : "Pi will resume the saved conversation to write its name."
+        alert.informativeText = row.hasActiveWorker ? "Enter a name for this conversation." : "Red Eye will resume this conversation to save its new name."
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         alert.addButton(withTitle: "Rename")
@@ -219,11 +226,11 @@ extension WindowState {
         guard canModifyBinding else { return }
         let binding = bindingIdentity
         let panel = NSOpenPanel()
-        panel.title = "Replace Session in This Worker"
+        panel.title = "Replace Session"
         guard panel.runModal() == .OK, let file = panel.url, bindingIdentity == binding, canModifyBinding,
               Self.recordedWorkspace(for: file)?.resolvingSymlinksInPath().path == binding.workspace?.resolvingSymlinksInPath().path,
               sessionRegistry.coordinator(forSessionFile: file)?.ownsWorker != true else {
-            if panel.url != nil { composerError = "Choose a closed session in this worker's workspace." }
+            if panel.url != nil { composerError = "Choose an inactive conversation in the current folder." }
             return
         }
         runSessionAction { try await $0.switchSessionInWorker(sessionPath: file.path) }
@@ -322,18 +329,41 @@ private struct ExternalDraftEditor: View {
     @State private var status: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Edit Draft in External Editor").font(.headline)
-            Text("Save the temporary text file in your editor, then import it. Nothing is sent to Pi.")
-            if let status { Text(status).foregroundStyle(.orange) }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Import Draft") { importDraft() }.disabled(file == nil)
+        RedEyeSheetScaffold(
+            symbol: "square.and.pencil",
+            title: "Edit Draft Externally",
+            subtitle: "Save the temporary file in your editor, then import it back into the composer. Nothing is sent automatically."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                RedEyeSheetInsetBox {
+                    HStack(spacing: 10) {
+                        Image(systemName: file == nil ? "doc" : "doc.text")
+                            .foregroundStyle(.secondary)
+                        Text(file?.lastPathComponent ?? "Preparing temporary draft file…")
+                            .font(.callout.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(12)
+                }
+                if let status {
+                    Text(status)
+                        .font(.callout)
+                        .foregroundStyle(RedEyeBrand.needsInput)
+                }
             }
+        } footer: {
+            Spacer()
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button("Import Draft") { importDraft() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(file == nil)
         }
-        .padding(16)
-        .frame(width: 460)
+        .frame(width: 470)
         .onAppear { openDraft() }
         .onDisappear {
             if let file { try? FileManager.default.removeItem(at: file) }
@@ -381,21 +411,33 @@ private struct TranscriptOutputSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Transcript Output").font(.headline)
+        RedEyeSheetScaffold(
+            symbol: "doc.plaintext",
+            title: "Transcript Output",
+            subtitle: "Full recorded output for the selected conversation item."
+        ) {
             ScrollView {
                 Text(verbatim: output.isEmpty ? "No text output" : output)
-                    .textSelection(.enabled).font(.body.monospaced())
+                    .textSelection(.enabled)
+                    .font(.system(size: 12.5).monospaced())
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
             }
-            HStack {
-                Button("Copy") { copyToPasteboard(output) }.disabled(output.isEmpty)
-                Spacer()
-                Button("Done") { dismiss() }
+            .background(RedEyeBrand.codeSurface, in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+                    .strokeBorder(RedEyeBrand.subtleBorder, lineWidth: 1)
             }
+        } footer: {
+            Button("Copy") { copyToPasteboard(output) }
+                .disabled(output.isEmpty)
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(16)
-        .frame(width: 620, height: 420)
+        .frame(width: 640, height: 440)
     }
 
     private var output: String {
@@ -430,27 +472,45 @@ private struct MessagesSheet: View {
     @State private var status = "Loading…"
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Current Messages").font(.headline)
-            Text("Pi's current agent messages, not the final provider request or the full session tree.")
-                .foregroundStyle(.secondary)
-            if messages.isEmpty { Text(status) }
-            List(Array(messages.enumerated()), id: \.offset) { index, message in
-                let title = message["role"]?.stringValue ?? "Message"
-                DisclosureGroup(title) {
-                    Text(verbatim: messageText(message, index: index)).textSelection(.enabled)
+        RedEyeSheetScaffold(
+            symbol: "bubble.left.and.bubble.right",
+            title: "Context Messages",
+            subtitle: "Messages currently held in Pi's active model context."
+        ) {
+            RedEyeSheetInsetBox {
+                if messages.isEmpty {
+                    Text(status)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(20)
+                } else {
+                    List(Array(messages.enumerated()), id: \.offset) { index, message in
+                        let title = (message["role"]?.stringValue ?? "Message").capitalized
+                        DisclosureGroup(title) {
+                            Text(verbatim: messageText(message, index: index))
+                                .font(.callout)
+                                .textSelection(.enabled)
+                                .padding(.vertical, 4)
+                        }
+                    }
+                    .scrollContentBackground(.hidden)
                 }
             }
-            Button("Done") { dismiss() }.frame(maxWidth: .infinity, alignment: .trailing)
+        } footer: {
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(16)
-        .frame(width: 620, height: 420)
+        .frame(width: 640, height: 440)
         .task {
             do {
                 let result = try await session.loadCurrentMessages()
-                if !Task.isCancelled { messages = result; status = "No current messages" }
+                if !Task.isCancelled { messages = result; status = "No messages in current context." }
             } catch {
-                if !Task.isCancelled { status = "Messages unavailable. The RPC record may exceed the read limit." }
+                if !Task.isCancelled { status = "Context messages unavailable. The session record may exceed the read limit." }
             }
         }
     }
@@ -478,28 +538,49 @@ private struct InstructionsSheet: View {
     @State private var binding: DisplayedBinding?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(shell ? "Run Shell Command" : "Compact with Instructions").font(.headline)
-            TextField(shell ? "Command" : "Optional instructions", text: $input, axis: .vertical).lineLimit(3...6)
-            if shell { Toggle("Exclude output from model context", isOn: $exclude) }
-            else { Text("Manual compaction can incur model token costs.").foregroundStyle(.secondary) }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                Button(shell ? "Run" : "Compact") {
-                    guard binding == window.bindingIdentity else { return }
-                    let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if shell { window.session.runDirectShell(trimmed, excludeFromContext: exclude) }
-                    else if window.canModifyBinding {
-                        window.runSessionAction { _ = try await $0.compact(instructions: trimmed.isEmpty ? nil : trimmed) }
-                    }
-                    dismiss()
+        RedEyeSheetScaffold(
+            symbol: shell ? "terminal" : "text.badge.minus",
+            title: shell ? "Run Shell Command" : "Summarize Context",
+            subtitle: shell
+                ? "Execute a shell command directly in the workspace folder."
+                : "Condense earlier turns into a summary to free up context space."
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField(
+                    shell ? "Command" : "Optional focus instructions",
+                    text: $input,
+                    axis: .vertical
+                )
+                .lineLimit(3...6)
+                .textFieldStyle(.roundedBorder)
+
+                if shell {
+                    Toggle("Exclude output from model context", isOn: $exclude)
+                } else {
+                    Text("Summarizing context sends a model request and uses tokens.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .disabled(shell ? input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !window.canModifyBinding)
             }
+        } footer: {
+            Spacer()
+            Button("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(shell ? "Run Command" : "Summarize") {
+                guard binding == window.bindingIdentity else { return }
+                let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                if shell { window.session.runDirectShell(trimmed, excludeFromContext: exclude) }
+                else if window.canModifyBinding {
+                    window.runSessionAction { _ = try await $0.compact(instructions: trimmed.isEmpty ? nil : trimmed) }
+                }
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(RedEyeBrand.accent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(shell ? input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : !window.canModifyBinding)
         }
-        .padding(16)
-        .frame(width: 420)
+        .frame(width: 450)
         .onAppear { binding = window.bindingIdentity }
     }
 }
@@ -513,29 +594,69 @@ private struct PiCommandsSheet: View {
     @State private var status: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Run Command").font(.headline)
-            TextField("Filter commands", text: $query)
-            if let status { Text(status).foregroundStyle(.secondary) }
-            List(palette.entries.filter { query.isEmpty || $0.slashName.localizedStandardContains(query) }) { entry in
-                Button {
-                    window.selectSlashEntry(entry, replacingDraft: false)
-                    if window.presentation == .commands { window.presentation = nil }
-                } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.slashName).font(.headline)
-                        if let description = entry.description { Text(description).foregroundStyle(.secondary) }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-            Button("Done") { dismiss() }
+        let filtered = palette.entries.filter {
+            query.isEmpty
+                || $0.slashName.localizedStandardContains(query)
+                || ($0.description?.localizedStandardContains(query) == true)
+                || $0.originBadgeText.localizedStandardContains(query)
         }
-        .padding(16)
-        .frame(width: 480, height: 420)
+
+        RedEyeSheetScaffold(
+            symbol: "command",
+            title: "Commands",
+            subtitle: "Native actions, Terminal handoffs, and installed Pi extensions, skills, and templates."
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Filter commands…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                if let status {
+                    Text(status)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                RedEyeSheetInsetBox {
+                    List(filtered) { entry in
+                        Button {
+                            window.selectSlashEntry(entry, replacingDraft: false)
+                            if window.presentation == .commands { window.presentation = nil }
+                        } label: {
+                            HStack(alignment: .top, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(entry.slashName)
+                                        .font(.subheadline.weight(.semibold))
+                                    if let description = entry.description {
+                                        Text(description)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Text(entry.originBadgeText)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(originColor(entry.origin))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2.5)
+                                    .background(originColor(entry.origin).opacity(0.12), in: Capsule())
+                            }
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .scrollContentBackground(.hidden)
+                }
+            }
+        } footer: {
+            Spacer()
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .tint(RedEyeBrand.accent)
+                .keyboardShortcut(.defaultAction)
+        }
+        .frame(width: 520, height: 450)
         .task {
             guard session.controls.workerPhase == .ready else {
-                status = "Resume to discover installed Pi commands."
+                status = "Resume this conversation to discover installed Pi commands."
                 return
             }
             do {
@@ -544,6 +665,16 @@ private struct PiCommandsSheet: View {
             } catch {
                 if !Task.isCancelled { status = "Installed Pi commands unavailable." }
             }
+        }
+    }
+
+    private func originColor(_ origin: SlashCommandOrigin) -> Color {
+        switch origin {
+        case .native: RedEyeBrand.accent
+        case .handoff: RedEyeBrand.needsInput
+        case .extension: RedEyeBrand.working
+        case .skill: .blue
+        case .template: .purple
         }
     }
 }
