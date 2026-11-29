@@ -651,24 +651,24 @@ struct ToolCardModel: Equatable, Identifiable {
 
 struct ToolStepCardView: View, Equatable {
     let card: ToolCardModel
-    let expansion: ToolExpansion
+    let reading: TranscriptReadingState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.displayScale) private var displayScale
-    @State private var expanded = false
+    private var expanded: Bool { reading.isToolExpanded(card.id) }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.card == rhs.card && lhs.expansion == rhs.expansion
+        lhs.card == rhs.card && lhs.reading == rhs.reading
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Button {
                 if reduceMotion {
-                    expanded.toggle()
+                    reading.toggleTool(card.id)
                 } else {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        expanded.toggle()
+                        reading.toggleTool(card.id)
                     }
                 }
             } label: {
@@ -727,9 +727,6 @@ struct ToolStepCardView: View, Equatable {
                         .modifier(ToolStepGuide(lineWidth: 1 / displayScale))
                 }
             }
-        }
-        .onChange(of: expansion, initial: true) {
-            expanded = expansion.expanded
         }
     }
 

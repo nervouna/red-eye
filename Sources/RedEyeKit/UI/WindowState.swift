@@ -127,7 +127,6 @@ public final class WindowState {
     var shortcutsRequest = 0
     var temporaryDrafts: Set<SessionHandle> = []
     var showThinking = true
-    var toolExpansion = ToolExpansion()
     var transcriptNavigation: TranscriptNavigation?
     var transcriptSelection: TimelineRowIdentity?
     var contentSearchRequest = 0
@@ -140,7 +139,7 @@ public final class WindowState {
     var concurrentSubmission: ConcurrentSubmission?
     var composerRenamePresented = false
     var explicitPiSlash: String?
-    @ObservationIgnored var transcriptAnchors: [SessionHandle: CGFloat] = [:]
+    @ObservationIgnored private var transcriptReadingStates: [SessionHandle: TranscriptReadingState] = [:]
     @ObservationIgnored var contextRefreshTask: (key: ContextRefreshKey, task: Task<Void, Error>)?
 
     public init(
@@ -219,6 +218,13 @@ public final class WindowState {
             draftText: activeDraft?.text ?? "",
             executableURL: preferences.customPiExecutablePath.map { URL(fileURLWithPath: $0) }
         )
+    }
+
+    var transcriptReading: TranscriptReadingState {
+        if let reading = transcriptReadingStates[activeDraftHandle] { return reading }
+        let reading = TranscriptReadingState()
+        transcriptReadingStates[activeDraftHandle] = reading
+        return reading
     }
 
     private static func makeDraft(from coordinator: SessionCoordinator) -> DraftConversation {

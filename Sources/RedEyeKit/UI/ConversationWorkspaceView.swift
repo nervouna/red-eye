@@ -21,14 +21,11 @@ public struct ConversationWorkspaceView: View {
                 workspaceHeader(session)
             }
             TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
-                                   restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle],
-                                   showThinking: windowState.showThinking, toolExpansion: windowState.toolExpansion,
+                                   reading: windowState.transcriptReading, showThinking: windowState.showThinking,
                                    navigation: windowState.transcriptNavigation, selection: $windowState.transcriptSelection,
                                    inspect: { windowState.presentation = .transcriptOutput },
                                    window: windowState,
-                                   insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) }) {
-                windowState.transcriptAnchors[session.librarySummary.handle] = $0
-            }
+                                   insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) })
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             ConversationInputView(windowState: windowState, session: session, starterRequest: starterRequest) {
