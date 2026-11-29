@@ -9,11 +9,11 @@ struct RedEyeApp: App {
 
     var body: some Scene {
         WindowGroup(id: RedEyeCommands.mainWindowID) {
-            ConversationWindow(application: application)
+            ConversationWindow(application: application, menus: delegate.menus)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
-        .commands { RedEyeCommands() }
+        .commands { RedEyeCommands(nativeMenus: delegate.menus) }
 
         Settings {
             SettingsView(application: application)
@@ -29,14 +29,17 @@ struct RedEyeApp: App {
 
 private struct ConversationWindow: View {
     @StateObject private var state: State
+    private let menus: NativeCommandMenus
 
-    init(application: RedEyeApplicationState) {
+    init(application: RedEyeApplicationState, menus: NativeCommandMenus) {
         _state = StateObject(wrappedValue: State(application: application))
+        self.menus = menus
     }
 
     var body: some View {
         RedEyeRootView(windowState: state.window)
             .modifier(RedEyeAppearanceModifier())
+            .background { menus.conversationRegistration(for: state.window) }
     }
 
     @MainActor
@@ -51,7 +54,14 @@ private struct ConversationWindow: View {
 
 @MainActor
 private final class RedEyeAppDelegate: NSObject, NSApplicationDelegate {
+    let menus = NativeCommandMenus(application: .shared)
     private var terminating = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard let app = notification.object as? NSApplication,
+              let mainMenu = app.mainMenu, let windowsMenu = app.windowsMenu else { return }
+        menus.install(in: mainMenu, before: windowsMenu)
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminating else { return .terminateLater }

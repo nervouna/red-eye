@@ -1,127 +1,88 @@
-import SwiftUI
+import AppKit
 
-struct PiMenu: View {
-    let window: WindowState?
-    let showSettings: (SettingsTab) -> Void
-
-    var body: some View {
-        MenuButtons(Self.primaryActions, window: window)
-        Button("Models & Behavior Settings…") { showSettings(.defaults) }
-        Divider()
-        Menu("Advanced") { advanced }
+extension NativeCommandMenus {
+    func makePiMenu() -> NSMenu {
+        let menu = NSMenu(title: "Pi")
+        add("Run Command…", to: menu) { $0.presentation = .commands }
+        add("Account & Sign-In Status…", to: menu) { $0.presentation = .auth }
+        addHandoff("Open in Terminal…", .open, to: menu)
+        addSettings("Models & Behavior Settings…", tab: .defaults, to: menu)
+        menu.addItem(.separator())
+        addAdvancedCommands(to: submenu("Advanced", in: menu))
+        return menu
     }
 
-    private var advanced: some View {
-        Group {
-            Button("Reload Session…") { [weak window] in
-                if let window { Task { await window.restartIdleWorker() } }
-            }
-            .disabled(window?.canRestartIdleWorker != true)
-            workerActions
-            Button("Replace Session…") { [weak window] in window?.replaceSession() }
-                .disabled(window?.canModifyBinding != true)
-            Divider()
-            Menu("Auto-Retry on Error") {
-                ForEach([true, false], id: \.self) { enabled in
-                    toggle(enabled ? "Enable" : "Disable", enabled: window?.canInspectPi == true, value: { window in
-                        let application = window.application ?? RedEyeApplicationState.shared
-                        return application.autoRetryEnabled(for: window.session.state.generation) == enabled
-                    }, set: { window, _ in
-                        guard window.canInspectPi else { return }
-                        window.setAutoRetry(enabled)
-                    })
-                }
-            }
-            Menu("Queue Delivery Modes") {
-                Menu("Send Next Turn Delivery") { queueModes(steering: true) }
-                Menu("Send After Turn Delivery") { queueModes(steering: false) }
-            }
-            Menu("Suggested Draft") { MenuButtons(Self.prefillActions, window: window) }
-            MenuButtons(Self.inspectionActions, window: window)
-            Divider()
-            MenuButtons(Self.historyActions, window: window)
-            Divider()
-            MenuButtons(Self.terminalActions, window: window)
-            Button("Trust, Packages & Updates…") { showSettings(.trust) }
+    private func addAdvancedCommands(to menu: NSMenu) {
+        add("Reload Session…", to: menu, enabled: { $0.canRestartIdleWorker }) { [weak self] window in
+            self?.performAsync(in: window) { await $0.restartIdleWorker() }
+        }
+        addForWorker("Keep Session Warm", to: menu, checked: { $0.keepLive }) { _, _, target in target.keepLive.toggle() }
+        addForWorker("End Background Session…", to: menu) { [weak self] window, row, target in
+            self?.performAsync(in: window, row: row) { await $0.endWorker(for: row, target: target) }
+        }
+        add("Replace Session…", to: menu, enabled: { $0.canModifyBinding }) { $0.replaceSession() }
+        menu.addItem(.separator())
+        addRetryCommands(to: submenu("Auto-Retry on Error", in: menu))
+        let delivery = submenu("Queue Delivery Modes", in: menu)
+        addQueueModes(to: submenu("Send Next Turn Delivery", in: delivery), steering: true)
+        addQueueModes(to: submenu("Send After Turn Delivery", in: delivery), steering: false)
+        let prefill = submenu("Suggested Draft", in: menu)
+        add("Insert Suggested Draft", to: prefill, enabled: { $0.session.controls.pendingPrefill != nil }) {
+            $0.session.acceptPrefill(true)
+        }
+        add("Dismiss Suggested Draft", to: prefill, enabled: { $0.session.controls.pendingPrefill != nil }) {
+            $0.session.acceptPrefill(false)
+        }
+        add("Inspect Context Messages", to: menu, enabled: { $0.canInspectPi }) { $0.presentation = .messages }
+        add("Diagnostics…", to: menu) { $0.presentation = .diagnostics }
+        menu.addItem(.separator())
+        addHistoryCommands(to: menu)
+        menu.addItem(.separator())
+        addTerminalCommands(to: menu)
+        addSettings("Trust, Packages & Updates…", tab: .trust, to: menu)
+    }
+
+    private func addRetryCommands(to menu: NSMenu) {
+        for enabled in [true, false] {
+            add(enabled ? "Enable" : "Disable", to: menu, enabled: { $0.canInspectPi }, checked: { window in
+                let application = window.application ?? RedEyeApplicationState.shared
+                return application.autoRetryEnabled(for: window.session.state.generation) == enabled
+            }) { $0.setAutoRetry(enabled) }
         }
     }
 
-    private var workerActions: some View {
-        let target = window?.menuWorker
-        let ownsWorker = target?.ownsWorker == true
-        let keepLive = target?.keepLive == true
-        return Group {
-            Toggle("Keep Session Warm", isOn: Binding(get: { keepLive }, set: { [weak window] enabled in
-                guard let target = window?.menuWorker, target.ownsWorker else { return }
-                target.keepLive = enabled
-            }))
-            .disabled(!ownsWorker)
-            Button("End Background Session…") { [weak window] in
-                guard let window else { return }
-                Task { await window.endWorker() }
-            }
-            .disabled(!ownsWorker)
-        }
-    }
-
-    private func queueModes(steering: Bool) -> some View {
-        ForEach([QueueDeliveryMode.oneAtATime, .all], id: \.self) { mode in
-            toggle(QueueDeliveryOption.displayLabel(for: mode.rawValue), enabled: window?.canInspectPi == true, value: { window in
+    private func addQueueModes(to menu: NSMenu, steering: Bool) {
+        for mode in [QueueDeliveryMode.oneAtATime, .all] {
+            add(QueueDeliveryOption.displayLabel(for: mode.rawValue), to: menu, enabled: { $0.canInspectPi }, checked: { window in
                 let state = window.session.state
                 return (steering ? state.steeringMode : state.followUpMode) == mode
-            }, set: { window, _ in
+            }) { window in
                 window.runSessionAction { target in
                     if steering { try await target.setSteeringMode(mode) }
                     else { try await target.setFollowUpMode(mode) }
                 }
-            })
+            }
         }
     }
 
-    private func toggle(_ title: String, enabled: Bool, value: @escaping (WindowState) -> Bool,
-                        set: @escaping (WindowState, Bool) -> Void) -> some View {
-        Toggle(title, isOn: Binding(get: { [weak window] in window.map(value) ?? false }, set: { [weak window] enabled in
-            if let window { set(window, enabled) }
-        }))
-        .disabled(!enabled)
+    private func addHistoryCommands(to menu: NSMenu) {
+        add("New Temporary Conversation", to: menu) { $0.newTemporaryConversation() }
+        add("Add History Folder…", to: menu) { $0.addHistoryFolder() }
+        addForRow("Locate Missing Conversation…", to: menu, enabled: { $0.isMissingFile }) { $0.locateMissingPin($1) }
+        addHandoff("Import Conversation in Terminal…", .importSession, to: menu)
+        addHandoff("Share Conversation in Terminal…", .share, to: menu)
     }
 
-    private static let primaryActions: [MenuButton<WindowState>] = [
-        MenuButton("Run Command…") { $0.presentation = .commands },
-        MenuButton("Account & Sign-In Status…") { $0.presentation = .auth },
-        handoff("Open in Terminal…", .open)
-    ]
+    private func addTerminalCommands(to menu: NSMenu) {
+        addHandoff("Provider Sign-In…", .login, to: menu)
+        addHandoff("Provider Sign-Out…", .logout, to: menu)
+        addHandoff("Manage MCP Servers in Terminal…", .mcpManager, to: menu)
+        addHandoff("Manage Local Models in Terminal…", .llamaManager, to: menu)
+        addHandoff("Pi Resource Configuration…", .configuration, to: menu)
+        addHandoff("Reload Session in Terminal…", .reload, to: menu)
+    }
 
-    private static let prefillActions: [MenuButton<WindowState>] = [
-        MenuButton("Insert Suggested Draft", enabled: { $0.session.controls.pendingPrefill != nil }) { $0.session.acceptPrefill(true) },
-        MenuButton("Dismiss Suggested Draft", enabled: { $0.session.controls.pendingPrefill != nil }) { $0.session.acceptPrefill(false) }
-    ]
-
-    private static let inspectionActions: [MenuButton<WindowState>] = [
-        MenuButton("Inspect Context Messages", enabled: { $0.canInspectPi }) { $0.presentation = .messages },
-        MenuButton("Diagnostics…") { $0.presentation = .diagnostics }
-    ]
-
-    private static let historyActions: [MenuButton<WindowState>] = [
-        MenuButton("New Temporary Conversation") { $0.newTemporaryConversation() },
-        MenuButton("Add History Folder…") { $0.addHistoryFolder() },
-        MenuButton("Locate Missing Conversation…", enabled: { $0.menuLibraryRow?.isMissingFile == true }) { window in
-            if let row = window.menuLibraryRow { window.locateMissingPin(row) }
-        },
-        handoff("Import Conversation in Terminal…", .importSession),
-        handoff("Share Conversation in Terminal…", .share)
-    ]
-
-    private static let terminalActions: [MenuButton<WindowState>] = [
-        handoff("Provider Sign-In…", .login),
-        handoff("Provider Sign-Out…", .logout),
-        handoff("Manage MCP Servers in Terminal…", .mcpManager),
-        handoff("Manage Local Models in Terminal…", .llamaManager),
-        handoff("Pi Resource Configuration…", .configuration),
-        handoff("Reload Session in Terminal…", .reload)
-    ]
-
-    private static func handoff(_ title: String, _ operation: TerminalHandoffOperation) -> MenuButton<WindowState> {
-        MenuButton(title, enabled: { $0.selectedWorkspacePath != nil }) { $0.presentHandoff(operation) }
+    private func addHandoff(_ title: String, _ operation: TerminalHandoffOperation, to menu: NSMenu) {
+        add(title, to: menu, enabled: { $0.selectedWorkspacePath != nil }) { $0.presentHandoff(operation) }
     }
 }

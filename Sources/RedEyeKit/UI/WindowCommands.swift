@@ -50,6 +50,10 @@ extension WindowState {
 
     var canBrowseTree: Bool { canInspectPi }
     var canResume: Bool { session.needsExplicitResume && workspaceExists }
+    var canResumeFromMenu: Bool {
+        if let row = menuLibraryRow, !isSelected(row) { return !row.isMissingFile }
+        return canResume
+    }
     var canRestartIdleWorker: Bool { canModifyBinding && session.controls.sessionFile != nil }
 
     var selectedTranscriptRow: TimelineRow? {
@@ -179,17 +183,17 @@ extension WindowState {
         target.resumeSavedSession(sessionFile: file, workingDirectory: directory)
     }
 
-    var menuWorker: SessionCoordinator? { menuLibraryRow.flatMap(libraryCoordinator) }
-
-    func endWorker() async {
-        guard let row = menuLibraryRow, let target = libraryCoordinator(row), target.ownsWorker else { return }
+    func endWorker(for row: LibraryConversationRow, target: SessionCoordinator) async {
+        guard target.ownsWorker else { return }
         let generation = target.state.generation
         guard confirm("End Background Session?", detail: "Ending the live session for \(row.title) stops any active work and closes the background Pi process.",
-                      button: "End Session"), target.state.generation == generation else { return }
+                      button: "End Session"), menuLibraryRow?.id == row.id, libraryCoordinator(row) === target,
+              target.ownsWorker, target.state.generation == generation else { return }
         await target.shutdown()
     }
 
     func renameMenuConversation(_ row: LibraryConversationRow) async {
+        let generation = libraryCoordinator(row)?.state.generation
         let field = NSTextField(string: row.hasExplicitName ? row.title : "")
         field.frame.size.width = 280
         let alert = NSAlert()
@@ -199,7 +203,8 @@ extension WindowState {
         alert.window.initialFirstResponder = field
         alert.addButton(withTitle: "Rename")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, menuLibraryRow?.id == row.id,
+              libraryCoordinator(row)?.state.generation == generation else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         if !row.hasActiveWorker { await activateLibraryRow(row) }
@@ -210,7 +215,7 @@ extension WindowState {
     func trashMenuConversation(_ row: LibraryConversationRow) {
         guard let file = row.sessionFile, !row.hasActiveWorker,
               confirm("Move Conversation to Trash?", detail: "Move \(row.title) (\(file.lastPathComponent)) to Trash?",
-                      button: "Move to Trash") else { return }
+                      button: "Move to Trash"), menuLibraryRow?.id == row.id else { return }
         trashLibraryFile(row)
     }
 

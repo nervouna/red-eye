@@ -8,11 +8,15 @@ public struct RedEyeCommands: Commands {
     @FocusedValue(\.windowState) private var windowState
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    private let nativeMenus: NativeCommandMenus
 
-    public init() {}
+    public init(nativeMenus: NativeCommandMenus) {
+        self.nativeMenus = nativeMenus
+    }
 
     public var body: some Commands {
-        let showSettings = settingsAction
+        let openSettings = openSettings
+        let _ = nativeMenus.setSettingsOpener { openSettings() }
         CommandGroup(replacing: .appTermination) {
             Button("Quit Red Eye") { Self.requestQuit() }.keyboardShortcut("q")
         }
@@ -23,9 +27,6 @@ public struct RedEyeCommands: Commands {
         }
         CommandGroup(after: .textEditing) { editMenu }
         CommandGroup(after: .sidebar) { viewMenu }
-        CommandMenu("Conversation") { ConversationMenu(window: windowState, showSettings: showSettings) }
-        CommandMenu("Workspace") { WorkspaceMenu(window: windowState) }
-        CommandMenu("Pi") { PiMenu(window: windowState, showSettings: showSettings) }
         CommandGroup(replacing: .help) { helpMenu }
     }
 
@@ -166,14 +167,6 @@ public struct RedEyeCommands: Commands {
             if let windowState { set(windowState, enabled) }
         }))
         .disabled(!enabled || windowState == nil)
-    }
-
-    private var settingsAction: (SettingsTab) -> Void {
-        let openSettings = openSettings
-        return { tab in
-            RedEyeApplicationState.shared.settingsTab = tab
-            openSettings()
-        }
     }
 
     @MainActor static func requestQuit() { NSApplication.shared.terminate(nil) }
