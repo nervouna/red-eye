@@ -42,6 +42,13 @@
       "sourceType": "github",
       "skillPath": "skills/jev-desktop/SKILL.md",
       "computedHash": "6042574bf99dfafc720639eb03bacf09f6247dbaa0fb21731a8b494c00c30ed9"
+    },
+    "swiftui-pro": {
+      "source": "twostraws/SwiftUI-Agent-Skill",
+      "commit": "f2920b63995263f57b3e198674e89a602efba6d2",
+      "sourceType": "github",
+      "skillPath": "swiftui-pro/SKILL.md",
+      "computedHash": "5ae476da16f2b0af60385b856cdcb121a4f4675ddc06c27e81259f12e987aeb1"
     }
   }
 }
