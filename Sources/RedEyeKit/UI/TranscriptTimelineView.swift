@@ -9,22 +9,9 @@ struct TranscriptTimelineView: View {
         case timeline
     }
 
-    private typealias Target = TranscriptReadingState.Target
-
     let session: SessionCoordinator
-    let query: String
-    let reading: TranscriptReadingState
-    let showThinking: Bool
-    let navigation: TranscriptNavigation?
-    @Binding var selection: TimelineRowIdentity?
-    let inspect: () -> Void
-    let window: WindowState
+    @Bindable var window: WindowState
     let insertStarter: (ComposerStarter) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var position = ScrollPosition(idType: Target.self)
-    @State private var followsTail = true
-    @State private var userScrolling = false
-    @State private var viewport = TranscriptViewport()
 
     static func displayMode(for state: SessionTranscript, isReconcilingHistory: Bool) -> DisplayMode {
         if state.rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
@@ -35,7 +22,6 @@ struct TranscriptTimelineView: View {
 
     var body: some View {
         let state = session.transcript
-        let rows = state.rows
         switch Self.displayMode(for: state, isReconcilingHistory: session.controls.isReconcilingHistory) {
         case .loading:
             ProgressView()
@@ -49,10 +35,33 @@ struct TranscriptTimelineView: View {
                 insertStarter: insertStarter
             )
         case .timeline:
-            GeometryReader { geometry in
-                if geometry.size.height > 0 {
-                    timeline(state, rows: rows)
-                }
+            RichTranscriptView(state: state, query: window.transcriptSearchQuery, reading: window.transcriptReading,
+                               showThinking: window.showThinking, navigation: window.transcriptNavigation,
+                               selection: $window.transcriptSelection, inspect: { window.presentation = .transcriptOutput })
+        }
+    }
+}
+
+private struct RichTranscriptView: View {
+    private typealias Target = TranscriptReadingState.Target
+
+    let state: SessionTranscript
+    let query: String
+    let reading: TranscriptReadingState
+    let showThinking: Bool
+    let navigation: TranscriptNavigation?
+    @Binding var selection: TimelineRowIdentity?
+    let inspect: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var position = ScrollPosition(idType: Target.self)
+    @State private var followsTail = true
+    @State private var userScrolling = false
+    @State private var viewport = TranscriptViewport()
+
+    var body: some View {
+        GeometryReader { geometry in
+            if geometry.size.height > 0 {
+                timeline(state, rows: state.rows)
             }
         }
     }

@@ -20,11 +20,7 @@ public struct ConversationWorkspaceView: View {
             if windowState.shouldShowWorkspaceBanner {
                 workspaceHeader(session)
             }
-            TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
-                                   reading: windowState.transcriptReading, showThinking: windowState.showThinking,
-                                   navigation: windowState.transcriptNavigation, selection: $windowState.transcriptSelection,
-                                   inspect: { windowState.presentation = .transcriptOutput },
-                                   window: windowState,
+            TranscriptTimelineView(session: session, window: windowState,
                                    insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) })
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -156,7 +152,7 @@ private struct ConversationInputView: View {
     @State private var selectionRequest: EditorSelection?
     @State private var ignoredCompletion: ComposerPopoversView.Completion?
     @State private var palette: SlashCommandPalette?
-    @State private var completionController = CompletionController()
+    @State private var completionController: CompletionController?
     @State private var editorHeight: CGFloat = ComposerEditorLayout.minHeight
     @State private var editorFocused = false
     @State private var renameText = ""
@@ -167,39 +163,14 @@ private struct ConversationInputView: View {
     var body: some View {
         let state = session.controls
         VStack(alignment: .leading, spacing: 8) {
-            if let error = ComposerDeliveryCopy.error(submission: state.submission, lastError: state.lastError) {
-                HStack(alignment: .top) {
-                    noticeLabel(error, icon: "exclamationmark.triangle", tint: RedEyeBrand.needsInput)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    if state.workerPhase == .ready || state.workerPhase == .starting {
-                        Button("Reset Session") { Task { await session.shutdown() } }
-                    } else if case .failed = state.workerPhase, state.sessionFile == nil {
-                        Button("Choose Pi…") { windowState.choosePiExecutable() }
-                    }
-                    Button("Dismiss", systemImage: "xmark") { session.dismissError() }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                }
-                .modifier(ComposerNoticeSurface())
-            }
-            deliveryStrip(state)
-            ForEach(state.notices.suffix(3)) { notice in
-                noticeLabel(notice.message, icon: noticeIcon(notice.notifyType), tint: noticeColor(notice.notifyType))
-                    .modifier(ComposerNoticeSurface())
-            }
-            composerFeedback
-            widgets(state.widgetsAbove)
-            if let dialog = state.blockingDialogs.first {
-                ExtensionDialogCardView(dialog: dialog, remaining: state.blockingDialogs.count - 1, focusRequest: windowState.requestFocusRevision) { answer in
-                    session.answerDialog(dialog.id, response: answer)
-                } cancel: {
-                    session.cancelDialog(dialog.id)
-                }
-                .id(dialog.id)
+            if let activity = ComposerActivityView(windowState: windowState, session: session, state: state,
+                                                   restoreQueue: restoreQueue) {
+                activity
             }
             composer(state)
-            widgets(state.widgetsBelow)
+            if !state.widgetsBelow.isEmpty {
+                ComposerWidgetsView(widgets: state.widgetsBelow)
+            }
             if !state.statuses.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
@@ -239,129 +210,11 @@ private struct ConversationInputView: View {
         }
     }
 
-    @ViewBuilder private var composerFeedback: some View {
-        if let error = windowState.composerError {
-            HStack {
-                noticeLabel(error, icon: "info.circle", tint: RedEyeBrand.needsInput)
-                Spacer(minLength: 4)
-                Button("Dismiss") { windowState.composerError = nil }
-            }
-            .modifier(ComposerNoticeSurface())
-        }
-        if let handoff = windowState.terminalHandoff {
-            HStack {
-                noticeLabel(handoff, icon: "terminal", tint: .secondary)
-                Spacer(minLength: 4)
-                Button("Dismiss") { windowState.terminalHandoff = nil }
-            }
-            .modifier(ComposerNoticeSurface())
-        }
-        if let pending = windowState.concurrentSubmission, pending.handle == session.librarySummary.handle {
-            VStack(alignment: .leading, spacing: 6) {
-                noticeLabel("Another conversation is working in this folder. Both can change the same files.",
-                            icon: "exclamationmark.triangle", tint: RedEyeBrand.needsInput)
-                    .help(pending.directory.path)
-                HStack {
-                    Button("Cancel") { windowState.concurrentSubmission = nil }
-                    Button("Run Anyway") { windowState.confirmConcurrentSubmission(pending) }
-                }
-            }
-            .modifier(ComposerNoticeSurface())
-        }
-    }
-
-    private func noticeLabel(_ message: String, icon: String, tint: Color) -> some View {
-        Label {
-            Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
-        } icon: {
-            Image(systemName: icon).foregroundStyle(tint)
-        }
-    }
-
-    private func noticeIcon(_ severity: ExtensionUINotifyType?) -> String {
-        switch severity {
-        case .some(.warning): "exclamationmark.triangle"
-        case .some(.error): "xmark.octagon"
-        default: "info.circle"
-        }
-    }
-
-    private func noticeColor(_ severity: ExtensionUINotifyType?) -> Color {
-        switch severity {
-        case .some(.warning): RedEyeBrand.needsInput
-        case .some(.error): RedEyeBrand.accent
-        default: .secondary
-        }
-    }
-
-    @ViewBuilder private func deliveryStrip(_ state: SessionControls) -> some View {
-        if case .sending = state.submission {
-            Label("Sending…", systemImage: "arrow.up.circle").font(.caption)
-        }
-        if state.isReconcilingHistory {
-            Label("Reading Conversation…", systemImage: "clock").font(.caption)
-        }
-        queue("Steering", state.queue.steering)
-        queue("Send Next", state.queue.followUp)
-        let unsent = state.queue.recoveredQueueText
-        if !unsent.isEmpty { recoveryCard(unsent) }
-        if let prefill = state.pendingPrefill {
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Suggested Input", systemImage: "text.insert")
-                    .font(.callout.weight(.semibold))
-                Text(verbatim: prefill).lineLimit(2).foregroundStyle(.secondary)
-                HStack {
-                    Button("Insert") { session.acceptPrefill(true) }
-                    Button("Replace") { session.replaceWithPrefill() }
-                    Button("Dismiss") { session.acceptPrefill(false) }
-                }
-            }
-            .modifier(ComposerNoticeSurface())
-        }
-    }
-
-    private func recoveryCard(_ messages: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Label("Unsent Messages", systemImage: "tray")
-                    .font(.callout.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text(messages.count, format: .number)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(RedEyeBrand.subtleSurface, in: Capsule())
-            }
-            Text(verbatim: messages[0]).lineLimit(2).foregroundStyle(.secondary)
-            HStack {
-                Button("Restore to Input") {
-                    windowState.resolveRecoveredQueue(restore: true)
-                    let offset = session.draftText.utf16.count
-                    selectionRequest = EditorSelection(offset: offset)
-                    cursorOffset = offset
-                }
-                Button("Dismiss") { windowState.resolveRecoveredQueue(restore: false) }
-            }
-        }
-        .modifier(ComposerNoticeSurface())
-    }
-
-    @ViewBuilder private func queue(_ title: String, _ items: [String]) -> some View {
-        if !items.isEmpty {
-            DisclosureGroup("\(title) (\(items.count))") {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(items.indices, id: \.self) { index in
-                            Text(verbatim: items[index]).textSelection(.enabled)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 90)
-            }
-            .font(.caption)
-        }
+    private func restoreQueue() {
+        windowState.resolveRecoveredQueue(restore: true)
+        let offset = session.draftText.utf16.count
+        selectionRequest = EditorSelection(offset: offset)
+        cursorOffset = offset
     }
 
     private func composer(_ state: SessionControls) -> some View {
@@ -382,14 +235,14 @@ private struct ConversationInputView: View {
                 editorPresented: editorPresented,
                 submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
                 pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
-                completionKey: { completionController.handle($0) },
+                completionKey: { completionController?.handle($0) ?? false },
                 dismissCompletion: dismissCompletion
             )
             .focusSection()
             .frame(height: editorHeight)
             .modifier(ComposerPopoversView(window: windowState, session: session, cursorOffset: cursorOffset,
                                            ignoredCompletion: $ignoredCompletion, palette: $palette,
-                                           controller: completionController, replaceDraft: replaceDraft))
+                                           controller: $completionController, replaceDraft: replaceDraft))
             attachmentChips
             composerFooter(state)
         }
@@ -593,37 +446,14 @@ private struct ConversationInputView: View {
                                                                        directory: session.librarySummary.directory),
               completion != ignoredCompletion else { return false }
         ignoredCompletion = completion
+        completionController?.reset()
+        completionController = nil
         return true
     }
 
     private func primaryTitle(shell: Bool) -> String {
         if shell { return "Run Shell Command" }
         return session.isRunActive ? "Send after current response finishes" : "Send"
-    }
-
-    @ViewBuilder private func widgets(_ widgets: [String: [String]]) -> some View {
-        ForEach(widgets.keys.sorted(), id: \.self) { key in
-            Text(verbatim: widgets[key, default: []].joined(separator: "\n")).font(.caption.monospaced())
-        }
-    }
-
-}
-
-private struct ComposerNoticeSurface: ViewModifier {
-    @Environment(\.displayScale) private var displayScale
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
-        content
-            .font(.callout)
-            .controlSize(.small)
-            .padding(9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RedEyeBrand.elevatedSurface, in: shape)
-            .overlay {
-                shape.strokeBorder(RedEyeBrand.hairline, lineWidth: 1 / displayScale)
-                    .allowsHitTesting(false)
-            }
     }
 }
 

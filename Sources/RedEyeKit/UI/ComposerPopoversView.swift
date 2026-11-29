@@ -66,12 +66,12 @@ final class CompletionController {
 }
 
 struct ComposerPopoversView: ViewModifier {
-    @Bindable var window: WindowState
+    let window: WindowState
     let session: SessionCoordinator
     let cursorOffset: Int?
     @Binding var ignoredCompletion: Completion?
     @Binding var palette: SlashCommandPalette?
-    let controller: CompletionController
+    @Binding var controller: CompletionController?
     let replaceDraft: (String, Int) -> Void
 
     enum Completion: Equatable {
@@ -107,35 +107,65 @@ struct ComposerPopoversView: ViewModifier {
         Completion.active(in: session.draftText, cursorOffset: cursorOffset, directory: session.librarySummary.directory)
     }
 
-    private var isPopoverPresented: Bool {
-        completion != nil && completion != ignoredCompletion
-    }
-
     func body(content: Content) -> some View {
+        let current = completion
         content
-            .onChange(of: completion) { old, new in
+            .onChange(of: current, initial: true) { old, new in
                 if ignoredCompletion != new { ignoredCompletion = nil }
-                if let new {
-                    if !new.hasSameKind(as: old) {
-                        controller.highlightedIndex = nil
-                    }
-                } else {
-                    controller.reset()
+                guard let new, new != ignoredCompletion else {
+                    controller?.reset()
+                    controller = nil
+                    return
                 }
-            }
-            .onChange(of: isPopoverPresented, initial: true) { _, presented in
-                if presented {
+                if let controller {
+                    if !new.hasSameKind(as: old) { controller.highlightedIndex = nil }
                     controller.isPresented = true
                 } else {
-                    controller.reset()
+                    let controller = CompletionController()
+                    controller.isPresented = true
+                    self.controller = controller
                 }
             }
-            .popover(isPresented: Binding(get: { isPopoverPresented }, set: { presented in
-                if !presented {
-                    ignoredCompletion = completion
-                    controller.reset()
+            .background {
+                if let current, current != ignoredCompletion, let controller {
+                    ComposerCompletionAnchor(window: window, session: session, completion: current,
+                                             palette: $palette, controller: controller,
+                                             isPresented: presentation(for: controller),
+                                             isCurrent: { completion == current && self.controller === controller },
+                                             replaceDraft: replaceDraft)
+                        .id(ObjectIdentifier(controller))
                 }
-            }), arrowEdge: .bottom) {
+            }
+    }
+
+    private func presentation(for owner: CompletionController) -> Binding<Bool> {
+        Binding {
+            guard controller === owner, let completion else { return false }
+            return completion != ignoredCompletion
+        } set: { presented in
+            guard !presented, controller === owner else { return }
+            ignoredCompletion = completion
+            owner.reset()
+            controller = nil
+        }
+    }
+}
+
+private struct ComposerCompletionAnchor: View {
+    let window: WindowState
+    let session: SessionCoordinator
+    let completion: ComposerPopoversView.Completion
+    @Binding var palette: SlashCommandPalette?
+    let controller: CompletionController
+    @Binding var isPresented: Bool
+    let isCurrent: () -> Bool
+    let replaceDraft: (String, Int) -> Void
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .popover(isPresented: $isPresented, arrowEdge: .bottom) {
                 completionPanel
             }
     }
@@ -144,18 +174,16 @@ struct ComposerPopoversView: ViewModifier {
         switch completion {
         case let .slash(query):
             SlashPalettePanel(session: session, query: query, palette: $palette, controller: controller) { entry in
-                guard completion == .slash(query: query) else { return }
-                ignoredCompletion = completion
-                controller.reset()
+                guard isCurrent() else { return }
+                isPresented = false
                 let tail = session.draftText.dropFirst(query.count)
                 let suffix = tail.isEmpty ? nil : String(tail.dropFirst())
                 window.selectSlashEntry(entry, preservingSuffix: suffix)
             }
         case let .shell(text, cursor):
             ShellStarterPanel(controller: controller) { prefix in
-                guard completion == .shell(text: text, cursor: cursor) else { return }
-                ignoredCompletion = completion
-                controller.reset()
+                guard isCurrent() else { return }
+                isPresented = false
                 let tail = text.dropFirst(cursor)
                 let rest = tail.isEmpty ? " " : String(tail)
                 replaceDraft(prefix + rest, prefix.utf16.count + 1)
@@ -164,16 +192,14 @@ struct ComposerPopoversView: ViewModifier {
             AtPathPanel(directory: directory, query: query, controller: controller) { match, attach in
                 selectPath(match, attach: attach, text: text, cursor: cursor)
             }
-        case nil:
-            EmptyView()
         }
     }
 
     private func selectPath(_ match: AtPathMatch, attach: Bool, text: String, cursor: Int) {
-        guard let index = Range(NSRange(location: cursor, length: 0), in: text)?.lowerBound,
+        guard isCurrent(),
+              let index = Range(NSRange(location: cursor, length: 0), in: text)?.lowerBound,
               let token = AtPathSearcher.extractToken(in: text, cursorIndex: index) else { return }
-        ignoredCompletion = completion
-        controller.reset()
+        isPresented = false
         if attach {
             Task {
                 let accepted = await window.attachComposerFiles([match.url], to: session)
