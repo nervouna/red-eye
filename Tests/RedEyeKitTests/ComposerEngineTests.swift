@@ -1,5 +1,5 @@
 import Foundation
-import RedEyeKit
+@testable import RedEyeKit
 import Testing
 
 @Suite("Composer Engine Tests")
@@ -415,5 +415,55 @@ struct ComposerEngineTests {
         #expect(invalidated.selectedModel == "gpt-5")
         #expect(invalidated.lifetimeUsage?.totalTokens == 125_000)
         #expect(invalidated.accessibleLabel == "Context not available")
+    }
+
+    @Test("CompletionNavigation clamps and wraps selection indices")
+    func completionNavigationClampsAndWraps() {
+        #expect(CompletionNavigation.move(current: nil, count: 0, delta: 1) == nil)
+        #expect(CompletionNavigation.move(current: nil, count: 3, delta: 1) == 0)
+        #expect(CompletionNavigation.move(current: nil, count: 3, delta: -1) == 2)
+        #expect(CompletionNavigation.move(current: 0, count: 3, delta: -1) == 2)
+        #expect(CompletionNavigation.move(current: 2, count: 3, delta: 1) == 0)
+        #expect(CompletionNavigation.move(current: 1, count: 3, delta: 1) == 2)
+
+        #expect(CompletionNavigation.clamp(nil, count: 3) == nil)
+        #expect(CompletionNavigation.clamp(0, count: 0) == nil)
+        #expect(CompletionNavigation.clamp(5, count: 3) == 2)
+        #expect(CompletionNavigation.clamp(-1, count: 3) == 0)
+        #expect(CompletionNavigation.clamp(1, count: 3) == 1)
+    }
+
+    @MainActor
+    @Test("CompletionController preserves valid selection when query narrows without changing matched IDs")
+    func completionControllerPreservesSelectionAcrossUnchangedIDs() {
+        let controller = CompletionController()
+        controller.isPresented = true
+        controller.updateItems(count: 1)
+        #expect(controller.highlightedIndex == 0)
+
+        let queryA = ComposerPopoversView.Completion.slash(query: "/sett")
+        let queryB = ComposerPopoversView.Completion.slash(query: "/setti")
+        #expect(queryB.hasSameKind(as: queryA))
+
+        controller.updateItems(count: 1)
+        #expect(controller.highlightedIndex == 0)
+        #expect(controller.handle(.accept) == true)
+        #expect(controller.acceptRequestID == 1)
+
+        controller.updateItems(count: 3)
+        #expect(controller.handle(.moveDown) == true)
+        #expect(controller.highlightedIndex == 1)
+        controller.updateItems(count: 1)
+        #expect(controller.highlightedIndex == 0)
+        #expect(controller.handle(.accept) == true)
+        #expect(controller.acceptRequestID == 2)
+    }
+
+    @Test("ComposerEditorLayout clamps height between min, soft-wrap growth, and max")
+    func composerEditorLayoutClampsHeight() {
+        #expect(ComposerEditorLayout.clampedHeight(measuredTextHeight: 17, verticalInset: 12) == 44)
+        #expect(ComposerEditorLayout.clampedHeight(measuredTextHeight: 0, verticalInset: 12) == 44)
+        #expect(ComposerEditorLayout.clampedHeight(measuredTextHeight: 72.3, verticalInset: 12) == 85)
+        #expect(ComposerEditorLayout.clampedHeight(measuredTextHeight: 220, verticalInset: 12) == 180)
     }
 }

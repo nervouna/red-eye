@@ -28,4 +28,61 @@ struct MarkdownRendererTests {
         #expect(inline.runs.allSatisfy { $0.link == nil })
         #expect(String(inline.characters).contains("<img src="))
     }
+
+    @Test func parsesListsBlockquotesThematicBreaksHeadingsAndCode() {
+        let source = """
+            # Title
+
+            Intro paragraph.
+
+            - First bullet
+            * Second bullet
+            + Third bullet
+
+            1. Step one
+            2. Step two
+
+            > Quoted line one
+            > Quoted line two
+
+            ---
+
+            ***
+
+            ___
+
+            ```ts
+            const x = 1
+            ```
+            """
+        let blocks = MarkdownDocument.blocks(source)
+        #expect(blocks == [
+            .heading(level: 1, text: "Title"),
+            .paragraph("Intro paragraph."),
+            .unorderedList(["First bullet", "Second bullet", "Third bullet"]),
+            .orderedList(start: 1, items: ["Step one", "Step two"]),
+            .blockquote("Quoted line one\nQuoted line two"),
+            .thematicBreak,
+            .thematicBreak,
+            .thematicBreak,
+            .code(language: "ts", text: "const x = 1")
+        ])
+    }
+
+    @Test func parsesOrderedListStartingAboveOne() {
+        let blocks = MarkdownDocument.blocks("""
+            4. Resume at step four
+            5. Finish
+            """)
+        #expect(blocks == [
+            .orderedList(start: 4, items: ["Resume at step four", "Finish"])
+        ])
+    }
+
+    @Test func treatsOversizedOrderedListMarkerAsParagraph() {
+        let blocks = MarkdownDocument.blocks("9223372036854775807. First")
+        #expect(blocks == [
+            .paragraph("9223372036854775807. First")
+        ])
+    }
 }

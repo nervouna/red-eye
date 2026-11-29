@@ -14,7 +14,7 @@ public struct ConversationWorkspaceView: View {
         let session = windowState.session
         VStack(spacing: 0) {
             if windowState.isTranscriptSearchPresented {
-                findBar
+                findBar(session)
                 Divider()
             }
             if windowState.shouldShowWorkspaceBanner {
@@ -30,7 +30,6 @@ public struct ConversationWorkspaceView: View {
             }
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
             ConversationInputView(windowState: windowState, session: session) {
                 reportLaunchReadyIfNeeded()
                 windowState.composerDidPresent()
@@ -41,23 +40,58 @@ public struct ConversationWorkspaceView: View {
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var findBar: some View {
-        HStack(spacing: 8) {
+    private func findBar(_ session: SessionCoordinator) -> some View {
+        let query = windowState.transcriptSearchQuery
+        let matchCount = query.isEmpty ? 0 : session.transcript.matchCount(for: query)
+        return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Find in conversation...", text: $windowState.transcriptSearchQuery)
                 .focused($findFocused)
                 .onChange(of: windowState.findRequest, initial: true) { findFocused = true }
+                .onSubmit {
+                    if matchCount > 0 {
+                        windowState.navigateTranscript(.nextMatch)
+                    }
+                }
                 .textFieldStyle(.plain)
                 .accessibilityLabel("Find in conversation")
+            if !query.isEmpty {
+                Text(matchCount == 1 ? "1 match" : "\(matchCount) matches")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            Button("Previous Match", systemImage: "chevron.up") {
+                windowState.navigateTranscript(.previousMatch)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .disabled(matchCount == 0)
+            .help("Previous Match")
+            Button("Next Match", systemImage: "chevron.down") {
+                windowState.navigateTranscript(.nextMatch)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .disabled(matchCount == 0)
+            .help("Next Match")
             Button("Done") {
-                windowState.isTranscriptSearchPresented = false
-                windowState.transcriptSearchQuery = ""
+                dismissFindBar()
             }
             .buttonStyle(.borderless)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+        .onExitCommand {
+            dismissFindBar()
+        }
+    }
+
+    private func dismissFindBar() {
+        windowState.isTranscriptSearchPresented = false
+        windowState.transcriptSearchQuery = ""
+        windowState.focusComposer()
     }
 
     private func workspaceHeader(_ session: SessionCoordinator) -> some View {
@@ -134,6 +168,9 @@ private struct ConversationInputView: View {
     @State private var selectionRequest: EditorSelection?
     @State private var ignoredCompletion: ComposerPopoversView.Completion?
     @State private var palette: SlashCommandPalette?
+    @State private var completionController = CompletionController()
+    @State private var editorHeight: CGFloat = ComposerEditorLayout.minHeight
+    @State private var editorFocused = false
     @State private var renameText = ""
     @State private var isDropTarget = false
 
@@ -191,8 +228,9 @@ private struct ConversationInputView: View {
                 .scrollIndicators(.hidden)
             }
         }
-        .padding(12)
-        .background(.background)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 12)
         .alert("Rename Conversation", isPresented: $windowState.composerRenamePresented) {
             TextField("Name", text: $renameText)
             Button("Rename") {
@@ -293,7 +331,6 @@ private struct ConversationInputView: View {
 
     private func composer(_ state: SessionControls) -> some View {
         let shell = state.draftText.hasPrefix("!")
-        let lineCount = state.draftText.prefix(4096).filter(\.isNewline).prefix(6).count
         return VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topLeading) {
                 ComposerEditor(
@@ -301,25 +338,34 @@ private struct ConversationInputView: View {
                     focusRequest: windowState.focusTarget == .composer ? windowState.focusRequestCounter : nil,
                     selectionRequest: selectionRequest,
                     cursorChanged: { cursorOffset = $0 },
+                    heightChanged: { newHeight in
+                        if abs(editorHeight - newHeight) > 0.5 {
+                            editorHeight = newHeight
+                        }
+                    },
+                    focusChanged: { editorFocused = $0 },
                     editorPresented: editorPresented,
                     submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
                     pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
+                    completionKey: { completionController.handle($0) },
                     dismissCompletion: dismissCompletion
                 )
                 .focusSection()
                 if state.draftText.isEmpty {
                     Text("Message Pi…")
                         .foregroundStyle(.tertiary)
-                        .padding(6)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 6)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
-            .frame(height: min(140, 54 + CGFloat(lineCount) * 17))
+            .frame(height: editorHeight)
             .modifier(ComposerPopoversView(window: windowState, session: session, cursorOffset: cursorOffset,
-                                           ignoredCompletion: $ignoredCompletion, palette: $palette, replaceDraft: replaceDraft))
+                                           ignoredCompletion: $ignoredCompletion, palette: $palette,
+                                           controller: completionController, replaceDraft: replaceDraft))
             attachmentChips
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 attachmentMenu
                 ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
                 modelPicker
@@ -334,14 +380,27 @@ private struct ConversationInputView: View {
                     }
                     Button(primaryTitle(shell: shell)) { windowState.routeComposerSubmission(steering: false, palette: palette) }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                         .disabled(!windowState.canSendComposer)
                 }
             }
         }
-        .onChange(of: windowState.insertPathRequest) { insertPaths() }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background {
-            if isDropTarget { RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)) }
+            RoundedRectangle(cornerRadius: 12)
+                .fill(.quaternary.opacity(0.22))
         }
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(editorFocused ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.22), lineWidth: 1)
+        }
+        .background {
+            if isDropTarget {
+                RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.1))
+            }
+        }
+        .onChange(of: windowState.insertPathRequest) { insertPaths() }
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
             Task { await windowState.attachComposerFiles(urls, to: session) }
@@ -363,6 +422,9 @@ private struct ConversationInputView: View {
         .menuStyle(.borderlessButton)
         .labelStyle(.iconOnly)
         .fixedSize()
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(.quaternary.opacity(0.45), in: Capsule())
         .help("Attach or drop files, insert a path, or paste an image")
     }
 
@@ -401,6 +463,7 @@ private struct ConversationInputView: View {
             }
             .font(.caption)
         }
+        .buttonStyle(ComposerControlCapsuleStyle())
         .accessibilityLabel("Model: \(selected)")
         .accessibilityValue(answering == selected ? "" : answering.map { "Answering: \($0)" } ?? "")
         .popover(item: pickerBinding(for: [.model])) { picker in
@@ -413,6 +476,7 @@ private struct ConversationInputView: View {
         return Button { windowState.composerPicker = .thinking } label: {
             Label(level, systemImage: "brain").lineLimit(1).font(.caption)
         }
+        .buttonStyle(ComposerControlCapsuleStyle())
         .accessibilityLabel("Thinking: \(level)")
         .popover(item: pickerBinding(for: [.thinking])) { picker in
             ComposerPickerPanel(picker: picker, session: session)
@@ -482,6 +546,36 @@ private struct ConversationInputView: View {
     }
 }
 
+private struct ComposerControlCapsuleStyle: ButtonStyle {
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule().fill(
+                    configuration.isPressed
+                        ? Color.secondary.opacity(0.22)
+                        : (hovering ? Color.secondary.opacity(0.14) : Color.secondary.opacity(0.08))
+                )
+            )
+            .contentShape(Capsule())
+            .onHover { hovering = $0 }
+    }
+}
+
+enum ComposerEditorLayout {
+    static let minHeight: CGFloat = 44
+    static let maxHeight: CGFloat = 180
+
+    static func clampedHeight(measuredTextHeight: CGFloat, verticalInset: CGFloat = 12) -> CGFloat {
+        let total = measuredTextHeight + verticalInset
+        return min(maxHeight, max(minHeight, ceil(total)))
+    }
+}
+
 private struct EditorSelection: Equatable {
     let id = UUID()
     let offset: Int
@@ -492,9 +586,12 @@ private struct ComposerEditor: NSViewRepresentable {
     let focusRequest: Int?
     let selectionRequest: EditorSelection?
     let cursorChanged: (Int) -> Void
+    let heightChanged: (CGFloat) -> Void
+    let focusChanged: (Bool) -> Void
     let editorPresented: () -> Void
     let submit: () -> Void
     let pasteImage: () -> Bool
+    let completionKey: (CompletionKeyAction) -> Bool
     let dismissCompletion: () -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -504,6 +601,13 @@ private struct ComposerEditor: NSViewRepresentable {
         let editor = ComposerTextView(frame: scroll.contentView.bounds)
         editor.delegate = context.coordinator
         editor.pasteImage = { [weak coordinator = context.coordinator] in coordinator?.parent.pasteImage() ?? false }
+        editor.focusChanged = { [weak coordinator = context.coordinator] focused in
+            coordinator?.parent.focusChanged(focused)
+        }
+        editor.boundsChanged = { [weak coordinator = context.coordinator, weak editor] in
+            guard let coordinator, let editor else { return }
+            coordinator.scheduleHeightUpdate(for: editor)
+        }
         editor.isRichText = false
         editor.isAutomaticLinkDetectionEnabled = false
         editor.isAutomaticQuoteSubstitutionEnabled = false
@@ -514,13 +618,14 @@ private struct ComposerEditor: NSViewRepresentable {
         editor.textContainerInset = NSSize(width: 2, height: 6)
         editor.isHorizontallyResizable = false
         editor.isVerticallyResizable = true
-        editor.minSize = NSSize(width: 0, height: 54)
+        editor.minSize = NSSize(width: 0, height: ComposerEditorLayout.minHeight)
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.setAccessibilityLabel("Message composer")
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.documentView = editor
         return scroll
     }
@@ -529,7 +634,10 @@ private struct ComposerEditor: NSViewRepresentable {
         guard let editor = scroll.documentView as? ComposerTextView else { return }
         let coordinator = context.coordinator
         coordinator.parent = self
-        if editor.string != text, !editor.hasMarkedText() { editor.string = text }
+        if editor.string != text, !editor.hasMarkedText() {
+            editor.string = text
+            coordinator.scheduleHeightUpdate(for: editor)
+        }
         if let focusRequest, coordinator.lastFocusRequest != focusRequest {
             coordinator.lastFocusRequest = focusRequest
             DispatchQueue.main.async { [weak editor, weak coordinator] in
@@ -553,8 +661,26 @@ private struct ComposerEditor: NSViewRepresentable {
 
         init(_ parent: ComposerEditor) { self.parent = parent }
 
+        @MainActor
+        func scheduleHeightUpdate(for editor: NSTextView) {
+            Task { @MainActor [weak self, weak editor] in
+                guard let self, let editor,
+                      let layoutManager = editor.layoutManager,
+                      let textContainer = editor.textContainer else { return }
+                layoutManager.ensureLayout(for: textContainer)
+                let usedRect = layoutManager.usedRect(for: textContainer)
+                let height = ComposerEditorLayout.clampedHeight(
+                    measuredTextHeight: usedRect.height,
+                    verticalInset: editor.textContainerInset.height * 2
+                )
+                parent.heightChanged(height)
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard let editor = notification.object as? ComposerTextView, !editor.hasMarkedText() else { return }
+            guard let editor = notification.object as? ComposerTextView else { return }
+            scheduleHeightUpdate(for: editor)
+            guard !editor.hasMarkedText() else { return }
             parent.text = editor.string
         }
 
@@ -570,10 +696,20 @@ private struct ComposerEditor: NSViewRepresentable {
             if commandSelector == #selector(NSResponder.cancelOperation(_:)), !textView.hasMarkedText() {
                 return parent.dismissCompletion()
             }
+            if commandSelector == #selector(NSResponder.moveUp(_:)), !textView.hasMarkedText() {
+                return parent.completionKey(.moveUp)
+            }
+            if commandSelector == #selector(NSResponder.moveDown(_:)), !textView.hasMarkedText() {
+                return parent.completionKey(.moveDown)
+            }
+            if commandSelector == #selector(NSResponder.insertTab(_:)), !textView.hasMarkedText() {
+                return parent.completionKey(.accept)
+            }
             guard commandSelector == #selector(NSResponder.insertNewline(_:)),
                   let editor = textView as? ComposerTextView, !editor.receivesCompositionReturn,
                   !editor.hasMarkedText() else { return false }
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true { return false }
+            if parent.completionKey(.accept) { return true }
             if parent.text != editor.string { parent.text = editor.string }
             parent.submit()
             return true
@@ -584,6 +720,9 @@ private struct ComposerEditor: NSViewRepresentable {
 private final class ComposerTextView: NSTextView {
     private(set) var receivesCompositionReturn = false
     var pasteImage: (() -> Bool)?
+    var focusChanged: ((Bool) -> Void)?
+    var boundsChanged: (() -> Void)?
+    private var lastLayoutWidth: CGFloat = 0
 
     override func paste(_ sender: Any?) {
         if NSPasteboard.general.string(forType: .string) == nil, pasteImage?() == true { return }
@@ -594,5 +733,25 @@ private final class ComposerTextView: NSTextView {
         receivesCompositionReturn = hasMarkedText()
         defer { receivesCompositionReturn = false }
         super.keyDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { focusChanged?(true) }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { focusChanged?(false) }
+        return resigned
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if abs(newSize.width - lastLayoutWidth) > 0.5 {
+            lastLayoutWidth = newSize.width
+            boundsChanged?()
+        }
     }
 }
