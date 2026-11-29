@@ -1,0 +1,31 @@
+--- a/Sources/RedEyeKit/UI/RedEyeRootView.swift
++++ b/Sources/RedEyeKit/UI/RedEyeRootView.swift
+@@ -39,13 +39,15 @@
+-                ZStack {
+-                    nativeSplit(layout: layout, headerMetrics: headerMetrics)
+-                        .id(WindowLayoutPolicy.splitSizingKey(for: geometry.size.width))
+-                        .transition(.identity)
+-                        .animation(panelAnimation, value: layout.conversations)
+-                        .animation(panelAnimation, value: layout.sessionInfo)
+-                }
+-                .overlayPreferenceValue(ConversationPaneBoundsKey.self) { bounds in
+-                    GeometryReader { proxy in
+-                        let frame = conversationPaneFrame(bounds.map { proxy[$0] }, in: proxy.size, layout: layout)
+-                        conversationContent(layout: layout, headerMetrics: headerMetrics)
+-                            .frame(width: frame.width, height: frame.height)
+-                            .position(x: frame.midX, y: frame.midY)
++                HStack(spacing: 0) {
++                    if layout.conversations == .inline {
++                        conversationsSidebar
++                            .padding(.top, headerMetrics.height)
++                            .background(alignment: .top) {
++                                dragRegion.frame(height: headerMetrics.height)
++                            }
++                            .frame(width: layout.conversationsWidth)
++                        Rectangle().fill(RedEyeBrand.hairline)
++                            .frame(width: WindowLayoutPolicy.splitDividerWidth)
++                    }
++                    conversationContent(layout: layout, headerMetrics: headerMetrics)
++                        .frame(maxWidth: .infinity, maxHeight: .infinity)
++                    if layout.sessionInfo == .inline {
++                        sessionInfoInspector.frame(width: layout.sessionInfoWidth)

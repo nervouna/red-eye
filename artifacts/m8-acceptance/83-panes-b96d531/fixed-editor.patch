@@ -1,0 +1,16 @@
+--- a/Sources/RedEyeKit/UI/ConversationWorkspaceView.swift
++++ b/Sources/RedEyeKit/UI/ConversationWorkspaceView.swift
+@@ -576,12 +576 @@
+-            Task { @MainActor [weak self, weak editor] in
+-                guard let self, let editor,
+-                      let layoutManager = editor.layoutManager,
+-                      let textContainer = editor.textContainer else { return }
+-                layoutManager.ensureLayout(for: textContainer)
+-                let usedRect = layoutManager.usedRect(for: textContainer)
+-                let height = ComposerEditorLayout.clampedHeight(
+-                    measuredTextHeight: usedRect.height,
+-                    verticalInset: editor.textContainerInset.height * 2
+-                )
+-                parent.heightChanged(height)
+-            }
++            parent.heightChanged(ComposerEditorLayout.minHeight)

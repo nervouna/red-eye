@@ -1,0 +1,9 @@
+--- a/Sources/RedEyeKit/UI/TranscriptTimelineView.swift
++++ b/Sources/RedEyeKit/UI/TranscriptTimelineView.swift
+@@ -32,5 +32 @@
+-            EmptyConversationView(
+-                window: window,
+-                directory: session.librarySummary.directory ?? session.controls.workingDirectory,
+-                insertStarter: insertStarter
+-            )
++            Color.clear
