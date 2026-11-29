@@ -149,11 +149,11 @@ struct SessionLibraryTests {
 
         let fromUser = LibraryConversationRow.resolvedTitle(
             explicitName: nil,
-            firstUserLine: "Why does login time out?\nSecond line",
+            firstUserLine: "/tmp/login.png shows the timeout.\nSecond line",
             sessionId: "abcdef12-3456",
             isDraft: false
         )
-        #expect(fromUser.title == "Why does login time out?")
+        #expect(fromUser.title == "/tmp/login.png shows the timeout.")
         #expect(fromUser.hasExplicitName == false)
 
         let fromId = LibraryConversationRow.resolvedTitle(
@@ -173,6 +173,33 @@ struct SessionLibraryTests {
         )
         #expect(draft.title == "New Conversation")
         #expect(draft.hasExplicitName == false)
+    }
+
+    @Test("Fallback titles skip standalone local paths", arguments: [
+        "/var/folders/ab/pi-clipboard-123.png",
+        "/tmp/report.txt",
+        "~/Pictures/reference image.heic",
+        "~/Documents/reference notes.txt",
+        "/Users/example/reference.JPEG"
+    ])
+    func fallbackTitleSkipsLocalPaths(path: String) {
+        let withProse = LibraryConversationRow.resolvedTitle(
+            explicitName: nil,
+            firstUserLine: "\(path)\n\nExplain this screenshot.",
+            sessionId: "abcdef12",
+            isDraft: false
+        )
+        #expect(withProse.title == "Explain this screenshot.")
+        #expect(!withProse.hasExplicitName)
+
+        let pathsOnly = LibraryConversationRow.resolvedTitle(
+            explicitName: nil,
+            firstUserLine: "\(path)\n/tmp/pi-clipboard-456.png",
+            sessionId: "abcdef12",
+            isDraft: false
+        )
+        #expect(pathsOnly.title == "Image attachment")
+        #expect(!pathsOnly.hasExplicitName)
     }
 
     @Test("Pinned rows appear once in Pinned across all modes and unpin restores original group")

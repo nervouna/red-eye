@@ -430,9 +430,9 @@ private struct ConversationInputView: View {
         } label: {
             Label("Attach", systemImage: "paperclip")
                 .labelStyle(.iconOnly)
-                .foregroundStyle(.secondary)
                 .frame(width: RedEyeMetrics.controlHeight, height: RedEyeMetrics.controlHeight)
                 .contentShape(Rectangle())
+                .modifier(NeutralIconForeground())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

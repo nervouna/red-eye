@@ -61,6 +61,67 @@ struct VisualEffectSurface: NSViewRepresentable {
     }
 }
 
+struct SplitPaneBounds: PreferenceKey {
+    enum Pane: Hashable {
+        case conversations
+        case paper
+        case sessionInfo
+    }
+
+    static var defaultValue: [Pane: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [Pane: Anchor<CGRect>], nextValue: () -> [Pane: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, newest in newest }
+    }
+}
+
+extension View {
+    func splitPaneBounds(_ pane: SplitPaneBounds.Pane) -> some View {
+        anchorPreference(key: SplitPaneBounds.self, value: .bounds) { [pane: $0] }
+    }
+}
+
+struct SplitDividerCover: View {
+    let bounds: [SplitPaneBounds.Pane: Anchor<CGRect>]
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let paper = bounds[.paper] {
+                let center = geometry[paper]
+                if let leading = bounds[.conversations] {
+                    cover(from: geometry[leading].maxX, to: center.minX, height: geometry.size.height)
+                }
+                if let trailing = bounds[.sessionInfo] {
+                    cover(from: center.maxX, to: geometry[trailing].minX, height: geometry.size.height)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func cover(from start: CGFloat, to end: CGFloat, height: CGFloat) -> some View {
+        if end > start {
+            VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
+                .frame(width: end - start, height: height)
+                .offset(x: start)
+        }
+    }
+}
+
+struct NeutralIconForeground: ViewModifier {
+    var emphasis: Color?
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(emphasis ?? (isEnabled && isHovered ? Color.primary : Color.secondary))
+            .onHover { isHovered = $0 }
+    }
+}
+
 struct ConversationStatusSymbol: View {
     let symbol: String
     let color: Color

@@ -242,7 +242,10 @@ public final class WindowState {
 
     public var selectedConversationTitle: String {
         get {
-            session.controls.temporaryTitle ?? session.controls.sessionName ?? activeDraft?.title ?? "New Conversation"
+            let controls = session.controls
+            if let title = controls.temporaryTitle ?? controls.sessionName { return title }
+            if let file = controls.sessionFile, let row = discoveredRows[file.path] { return row.title }
+            return activeDraft?.title ?? "New Conversation"
         }
         set {
             updateActiveDraft { draft in

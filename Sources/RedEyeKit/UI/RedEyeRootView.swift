@@ -31,15 +31,19 @@ public struct RedEyeRootView: View {
                                 idealWidth: layout.conversationsWidth,
                                 maxWidth: AppPreferences.conversationsWidthRange.upperBound
                             )
+                            .splitPaneBounds(.conversations)
                             .onGeometryChange(for: CGFloat.self) { proxy in
                                 proxy.size.width
                             } action: { newWidth in
                                 guard newWidth > 0 else { return }
                                 windowState.updatePanelWidth(panel: .conversations, width: Double(newWidth))
                             }
+                            .ignoresSafeArea(.container, edges: .top)
                     }
 
                     conversationPaper(layout: layout)
+                        .splitPaneBounds(.paper)
+                        .ignoresSafeArea(.container, edges: .top)
 
                     if layout.sessionInfo == .inline {
                         sessionInfoInspector
@@ -49,13 +53,18 @@ public struct RedEyeRootView: View {
                                 idealWidth: layout.sessionInfoWidth,
                                 maxWidth: AppPreferences.sessionInfoWidthRange.upperBound
                             )
+                            .splitPaneBounds(.sessionInfo)
                             .onGeometryChange(for: CGFloat.self) { proxy in
                                 proxy.size.width
                             } action: { newWidth in
                                 guard newWidth > 0 else { return }
                                 windowState.updatePanelWidth(panel: .sessionInfo, width: Double(newWidth))
                             }
+                            .ignoresSafeArea(.container, edges: .top)
                     }
+                }
+                .overlayPreferenceValue(SplitPaneBounds.self) { bounds in
+                    SplitDividerCover(bounds: bounds)
                 }
 
                 if layout.conversations == .overlay {
@@ -98,13 +107,13 @@ public struct RedEyeRootView: View {
                 windowState.windowWidth = newWidth - paperHorizontalInset
             }
         }
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth + paperHorizontalInset, minHeight: 320)
         .background {
             VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
-        .tint(RedEyeBrand.accent)
         .navigationTitle(windowState.selectedConversationTitle)
         .onChange(of: appearsActive, initial: true) {
             if appearsActive { windowState.application?.keyWindow = windowState }
@@ -162,10 +171,13 @@ public struct RedEyeRootView: View {
 
             chromeButton("New Conversation", symbol: "plus") { windowState.newConversation() }
             if needsInputCount > 0 {
-                chromeButton("Needs Input (\(needsInputCount))", symbol: "exclamationmark.bubble") {
+                chromeButton(
+                    "Needs Input (\(needsInputCount))",
+                    symbol: "exclamationmark.bubble",
+                    emphasis: RedEyeBrand.needsInput
+                ) {
                     windowState.jumpToNeedsInput()
                 }
-                .foregroundStyle(RedEyeBrand.needsInput)
                 .help("Jump to the next conversation needing input")
             }
         }
@@ -207,8 +219,9 @@ public struct RedEyeRootView: View {
             Spacer(minLength: 0)
             activityIndicator
             if windowState.session.isRunActive {
-                chromeButton("Stop Run", symbol: "stop.circle.fill") { windowState.session.stopRun() }
-                    .foregroundStyle(RedEyeBrand.accent)
+                chromeButton("Stop Run", symbol: "stop.circle.fill", emphasis: RedEyeBrand.accent) {
+                    windowState.session.stopRun()
+                }
                     .disabled(!windowState.session.canStopRun)
                     .help("Stop active run")
             }
@@ -246,14 +259,20 @@ public struct RedEyeRootView: View {
         }
     }
 
-    private func chromeButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func chromeButton(
+        _ label: String,
+        symbol: String,
+        emphasis: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 14))
                 .frame(width: RedEyeMetrics.controlHeight, height: RedEyeMetrics.controlHeight)
                 .contentShape(Rectangle())
+                .modifier(NeutralIconForeground(emphasis: emphasis))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
         .help(label)
     }

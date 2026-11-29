@@ -114,6 +114,7 @@ public struct ConversationsSidebarView: View {
             .help("Filters and Library Actions")
             .fixedSize()
             .labelStyle(.iconOnly)
+            .modifier(NeutralIconForeground())
         }
         .font(.caption)
         .controlSize(.small)
@@ -210,42 +211,82 @@ public struct ConversationsSidebarView: View {
             grouping: windowState.preferences.groupingMode,
             collapsedSectionIDs: windowState.collapsedLibrarySections
         )
-        return List(selection: $focusedRow) {
-            ForEach(sections) { section in
-                Section(isExpanded: expansion(for: section)) {
-                    ForEach(section.rows) { row in
-                        rowView(row, workspaceSubtitle: workspaceSubtitles[row.id])
-                            .tag(row.identity)
-                            .listRowSeparator(.hidden)
+        let collapsedSections = windowState.collapsedLibrarySections
+        let visibleRows = sections.filter { !collapsedSections.contains($0.id) }.flatMap(\.rows)
+        return ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(sections) { section in
+                        Section {
+                            if !collapsedSections.contains(section.id) {
+                                ForEach(section.rows) { row in
+                                    rowView(row, workspaceSubtitle: workspaceSubtitles[row.id])
+                                        .id(row.id)
+                                }
+                            }
+                        } header: {
+                            sectionHeader(section, isExpanded: !collapsedSections.contains(section.id))
+                        }
                     }
-                } header: {
-                    sectionHeader(section)
+                    if windowState.libraryDiscoveryComplete && (contentRequest == nil || contentResult != nil) {
+                        emptyLibraryMessage(rows: rows, sections: sections)
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3)
             }
-            if sections.isEmpty && windowState.libraryDiscoveryComplete && (contentRequest == nil || contentResult != nil) {
-                Text(rows.allSatisfy { $0.status == .draft } && windowState.conversationsSearchQuery.isEmpty
-                     && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly ? "No conversations yet" : "No matches")
-                    .foregroundStyle(.secondary)
-            } else if windowState.libraryDiscoveryComplete && sections.lazy.flatMap(\.rows).allSatisfy({ $0.status == .draft })
-                        && windowState.conversationsSearchQuery.isEmpty && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly {
-                Text("No conversations yet").foregroundStyle(.secondary)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($isListFocused)
+            .accessibilityLabel("Conversations")
+            .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
+                guard let row = moveFocus(in: visibleRows, forward: press.key == .downArrow) else { return .ignored }
+                scroll.scrollTo(row.id)
+                return .handled
+            }
+            .onKeyPress(.return, phases: .down) { _ in
+                guard let row = visibleRows.first(where: { $0.id == focusedRow }) else { return .ignored }
+                activate(row)
+                return .handled
             }
         }
-        .listStyle(.sidebar)
-        .scrollContentBackground(.hidden)
-        .focused($isListFocused)
         .onAppear { syncFocusedRow(in: rows) }
         .onChange(of: windowState.activeDraftHandle) { syncFocusedRow(in: windowState.libraryRows) }
         .onChange(of: windowState.bindingIdentity) { syncFocusedRow(in: windowState.libraryRows) }
-        .onChange(of: isListFocused) { windowState.libraryTarget = isListFocused ? focusedRow : nil }
+        .onChange(of: isListFocused) {
+            if isListFocused, !visibleRows.contains(where: { $0.id == focusedRow }) {
+                focusedRow = visibleRows.first?.id
+            }
+            windowState.libraryTarget = isListFocused ? focusedRow : nil
+        }
         .onChange(of: focusedRow) { if isListFocused { windowState.libraryTarget = focusedRow } }
         .onDisappear { windowState.libraryTarget = nil }
-        .onKeyPress(.return) {
-            let expanded = sections.lazy.filter { !windowState.collapsedLibrarySections.contains($0.id) }
-            guard let focusedRow, let row = expanded.flatMap(\.rows).first(where: { $0.identity == focusedRow }) else { return .ignored }
-            activate(row)
-            return .handled
+    }
+
+    @ViewBuilder
+    private func emptyLibraryMessage(rows: [LibraryConversationRow], sections: [LibrarySection]) -> some View {
+        let isUnfiltered = windowState.conversationsSearchQuery.isEmpty
+            && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly
+        let hasOnlyDrafts = rows.allSatisfy { $0.status == .draft }
+        if sections.isEmpty {
+            Text(isUnfiltered && hasOnlyDrafts ? "No conversations yet" : "No matches")
+                .foregroundStyle(.secondary)
+        } else if isUnfiltered && sections.lazy.flatMap(\.rows).allSatisfy({ $0.status == .draft }) {
+            Text("No conversations yet").foregroundStyle(.secondary)
         }
+    }
+
+    private func moveFocus(in rows: [LibraryConversationRow], forward: Bool) -> LibraryConversationRow? {
+        guard let first = rows.indices.first, let last = rows.indices.last else { return nil }
+        let next: Int
+        if let current = rows.firstIndex(where: { $0.id == focusedRow }) {
+            next = forward ? min(current + 1, last) : max(current - 1, first)
+        } else {
+            next = forward ? first : last
+        }
+        let row = rows[next]
+        focusedRow = row.id
+        return row
     }
 
     private func syncFocusedRow(in rows: [LibraryConversationRow]) {
@@ -253,6 +294,7 @@ public struct ConversationsSidebarView: View {
     }
 
     private func activate(_ row: LibraryConversationRow) {
+        isListFocused = true
         focusedRow = row.id
         Task {
             await windowState.activateLibraryRow(row)
@@ -262,27 +304,42 @@ public struct ConversationsSidebarView: View {
         }
     }
 
-    private func sectionHeader(_ section: LibrarySection) -> some View {
+    private func sectionHeader(_ section: LibrarySection, isExpanded: Bool) -> some View {
         let attentionCount = section.rows.count { $0.status == .needsInput }
-        return HStack(spacing: 5) {
-            Text(section.title)
-                .lineLimit(1)
-            Text(section.rows.count.formatted())
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-            Spacer(minLength: 4)
-            if attentionCount > 0 {
-                Text("\(attentionCount) needs you")
-                    .foregroundStyle(RedEyeBrand.needsInput)
+        return Button {
+            if isExpanded { windowState.collapsedLibrarySections.insert(section.id) }
+            else { windowState.collapsedLibrarySections.remove(section.id) }
+        } label: {
+            HStack(spacing: 5) {
+                Text(section.title)
+                    .lineLimit(1)
+                Text(section.rows.count.formatted())
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                Spacer(minLength: 4)
+                if attentionCount > 0 {
+                    Text("\(attentionCount) needs you")
+                        .foregroundStyle(RedEyeBrand.needsInput)
+                }
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .accessibilityHidden(true)
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 
     private func rowView(_ row: LibraryConversationRow, workspaceSubtitle: String?) -> some View {
         let isSelected = windowState.isSelected(row)
+        let hasKeyboardFocus = isListFocused && focusedRow == row.id
+        let card = RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(row.title)
@@ -314,15 +371,22 @@ public struct ConversationsSidebarView: View {
         .frame(minHeight: RedEyeMetrics.controlHeight)
         .background {
             if isSelected {
-                RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
-                    .fill(RedEyeBrand.sidebarSelectedCard)
+                card.fill(RedEyeBrand.sidebarSelectedCard)
                     .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
             }
         }
+        .overlay {
+            if hasKeyboardFocus {
+                card.strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { activate(row) })
+        .onTapGesture { activate(row) }
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction { activate(row) }
         .accessibilityHint(row.isEphemeral ? "Unsaved" : "")
         .help(row.workingDirectory?.path ?? row.title)
         .contextMenu { rowActions(row) }
@@ -377,15 +441,6 @@ public struct ConversationsSidebarView: View {
         guard let target = windowState.libraryCoordinator(row), target.controls.workerPhase == .ready else { return }
         do { try await target.renameSession(name) }
         catch { windowState.libraryError = error.localizedDescription }
-    }
-
-    private func expansion(for section: LibrarySection) -> Binding<Bool> {
-        Binding {
-            !windowState.collapsedLibrarySections.contains(section.id)
-        } set: { expanded in
-            if expanded { windowState.collapsedLibrarySections.remove(section.id) }
-            else { windowState.collapsedLibrarySections.insert(section.id) }
-        }
     }
 
     private func presenting<T>(_ target: Binding<T?>) -> Binding<Bool> {
