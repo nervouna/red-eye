@@ -172,30 +172,42 @@ struct NativeCompositionTests {
             return rows.sorted { $0.top > $1.top }.map(\.text)
         }
 
-        try await settleLayout(in: host, description: "initial tail") { visibleRows().contains("Trail entry 45") }
+        func settleViewport(_ description: String, until ready: ([String]) -> Bool) async throws {
+            var previous: [String] = []
+            try await settleLayout(in: host, description: description) {
+                let rows = visibleRows()
+                defer { previous = rows }
+                return rows == previous && ready(rows)
+            }
+        }
+        func anchorContext() -> String {
+            "saved \(String(describing: state.transcriptReading.anchor)), scroll \(String(describing: transcript()?.documentVisibleRect))"
+        }
+
+        try await settleViewport("initial tail") { $0.contains("Trail entry 45") }
         let scroll = try #require(transcript())
         let scrollbar = try #require(scroll.verticalScroller)
         scrollbar.setAccessibilityValue(NSNumber(value: 0.4))
-        try await settleLayout(in: host, description: "middle rows") {
-            let rows = visibleRows()
-            return rows.count >= 5 && !rows.contains("Trail entry 45") && !rows.contains("Trail entry 1")
+        try await settleViewport("middle rows") { rows in
+            rows.count >= 5 && !rows.contains("Trail entry 45") && !rows.contains("Trail entry 1")
         }
         let first = try #require(visibleRows().first)
 
-        let before = "\(first), saved \(String(describing: state.transcriptReading.anchor)), scroll \(String(describing: transcript()?.documentVisibleRect))"
+        let beforeHide = anchorContext()
         state.toggleConversations()
-        try await settleLayout(in: host, description: "sidebar hidden, top row \(before)") {
-            splitView(in: host)?.arrangedSubviews.count == 1 && visibleRows().first == first
+        try await settleViewport("sidebar hidden, top row \(first), \(beforeHide)") { rows in
+            splitView(in: host)?.arrangedSubviews.count == 1 && rows.first == first
         }
 
+        let beforeShow = anchorContext()
         state.toggleConversations()
-        try await settleLayout(in: host, description: "sidebar visible, top row \(first)") {
-            splitView(in: host)?.arrangedSubviews.count == 2 && visibleRows().first == first
+        try await settleViewport("sidebar visible, top row \(first), \(beforeShow)") { rows in
+            splitView(in: host)?.arrangedSubviews.count == 2 && rows.first == first
         }
         state.preferences.conversationsWidth = 250
         window.setContentSize(NSSize(width: 720, height: 800))
-        try await settleLayout(in: host, description: "narrow split, top row \(first)") {
-            state.windowWidth == 720 && splitView(in: host)?.arrangedSubviews.count == 1 && visibleRows().first == first
+        try await settleViewport("narrow split, top row \(first), \(anchorContext())") { rows in
+            state.windowWidth == 720 && splitView(in: host)?.arrangedSubviews.count == 1 && rows.first == first
         }
         state.toggleSessionInfo()
         #expect(state.effectiveLayout.sessionInfo == .overlay)

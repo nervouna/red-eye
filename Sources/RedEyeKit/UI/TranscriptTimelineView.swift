@@ -22,6 +22,7 @@ struct TranscriptTimelineView: View {
     let window: WindowState
     let insertStarter: (ComposerStarter) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var position = ScrollPosition(idType: Target.self)
     @State private var followsTail = true
     @State private var userScrolling = false
     @State private var viewport = TranscriptViewport()
@@ -110,6 +111,7 @@ struct TranscriptTimelineView: View {
                 .padding(16)
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollPosition($position, anchor: .top)
             .onChange(of: navigation) {
                 guard let navigation else { return }
                 navigate(navigation.destination, state: state, rows: rows, projection: projection, proxy: proxy)
@@ -117,7 +119,7 @@ struct TranscriptTimelineView: View {
             .onAppear {
                 viewport.firstVisible = nil
                 if let anchor = reading.anchor, query.isEmpty {
-                    restore(anchor, proxy: proxy)
+                    restore(anchor)
                 } else if followsTail {
                     proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                 }
@@ -125,7 +127,7 @@ struct TranscriptTimelineView: View {
             .onChange(of: query) {
                 viewport.restoringTarget = nil
                 if query.isEmpty, let anchor = reading.anchor {
-                    restore(anchor, proxy: proxy)
+                    restore(anchor)
                 }
             }
             .onChange(of: rows.last?.id) {
@@ -153,7 +155,7 @@ struct TranscriptTimelineView: View {
             .onScrollGeometryChange(for: ScrollExtent.self, of: ScrollExtent.init) { old, new in
                 if old.size.width != new.size.width, !followsTail, !userScrolling,
                    query.isEmpty, let anchor = reading.anchor {
-                    restore(anchor, proxy: proxy)
+                    if position.viewID(type: Target.self) != anchor { restore(anchor) }
                 } else if old.height != new.height || old.size != new.size {
                     if followsTail, !userScrolling { proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom) }
                 } else if viewport.restoringTarget == nil, old.top != new.top,
@@ -185,18 +187,22 @@ struct TranscriptTimelineView: View {
         }
     }
 
-    private func restore(_ anchor: Target, proxy: ScrollViewProxy) {
+    private func restore(_ anchor: Target) {
         followsTail = false
         viewport.restoringTarget = viewport.firstVisible == anchor ? nil : anchor
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            proxy.scrollTo(anchor, anchor: .top)
+            position.scrollTo(id: anchor, anchor: .top)
         }
     }
 
     private func remember(_ extent: ScrollExtent) {
-        followsTail = extent.isNearBottom
+        let nearBottom = extent.isNearBottom
+        if followsTail != nearBottom {
+            followsTail = nearBottom
+            if nearBottom { position = ScrollPosition(idType: Target.self) }
+        }
         if query.isEmpty {
             reading.anchor = followsTail ? nil : viewport.firstVisible
         }
@@ -204,6 +210,7 @@ struct TranscriptTimelineView: View {
 
     private func jumpToLatest(_ proxy: ScrollViewProxy) {
         followsTail = true
+        position = ScrollPosition(idType: Target.self)
         viewport.restoringTarget = nil
         if query.isEmpty { reading.anchor = nil }
         if reduceMotion {
@@ -234,7 +241,7 @@ struct TranscriptTimelineView: View {
         guard let target else { return }
         let anchor = Target.row(rows[target].id)
         if query.isEmpty { reading.anchor = anchor }
-        restore(anchor, proxy: proxy)
+        restore(anchor)
     }
 }
 
