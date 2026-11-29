@@ -195,6 +195,125 @@ struct NativeCompositionTests {
         #expect(!window.isVisible)
     }
 
+    @Test func incomingQueueAndDialogPreserveTheDraftEditor() async throws {
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "live.jsonl")
+        let worker = ScriptedSessionWorker(generation: 1, file: file)
+        let registry = SessionRegistry(workerFactory: { _, _ in worker })
+        let draft = "Draft to keep"
+        let state = WindowState(draftText: draft, preferences: .init(showConversations: false), preferencesStore: nil,
+                                sessionRegistry: registry, libraryEnvironment: [:])
+        let session = state.session
+        session.resumeSavedSession(sessionFile: file, workingDirectory: directory)
+        await session.waitForLaunch()
+        await session.waitForReconciliation()
+        let host = NSHostingView(rootView: ConversationWorkspaceView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 1000, height: 700))
+        defer { window.contentView = nil }
+
+        func composer() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
+        }
+
+        try await settleLayout(in: host, description: "idle composer") { composer()?.string == draft }
+        let editor = try #require(composer())
+        let transcript = try #require(descendants(of: host).compactMap { $0 as? NSScrollView }.first {
+            $0 !== editor.enclosingScrollView && $0.bounds.height > 200
+        })
+        let idleHeight = transcript.documentVisibleRect.height
+        try #require(window.makeFirstResponder(editor))
+        let selection = NSRange(location: 9, length: 4)
+        editor.setSelectedRange(selection)
+
+        await worker.emit(.queueUpdate(steering: [], followUp: ["Next turn"]))
+        try await settleLayout(in: host, description: "incoming queue reduces the transcript viewport") {
+            transcript.documentVisibleRect.height < idleHeight
+        }
+        let queuedHeight = transcript.documentVisibleRect.height
+        await worker.publish(.inbound(.extensionUIRequest(.confirm(id: "confirm", title: "Continue with the plan?", message: "", timeout: nil))))
+        try await settleLayout(in: host, description: "incoming dialog reduces the transcript viewport further") {
+            transcript.documentVisibleRect.height < queuedHeight
+        }
+        #expect(window.firstResponder === editor)
+        #expect(editor.selectedRange() == selection)
+
+        let dialog = try #require(session.controls.blockingDialogs.first)
+        session.cancelDialog(dialog.id)
+        await worker.emit(.queueUpdate(steering: [], followUp: []))
+        try await settleLayout(in: host, description: "clearing activity restores the transcript viewport") {
+            transcript.documentVisibleRect.height == idleHeight
+        }
+        #expect(composer() === editor)
+        #expect(window.firstResponder === editor)
+        #expect(editor.selectedRange() == selection)
+        #expect(state.draftText == draft)
+        #expect(!window.isVisible)
+        await registry.shutdownAllWorkers()
+    }
+
+    @Test(arguments: [ComposerStarter.commands, .shell])
+    func sameStarterReopensAndAcceptsTheHighlightedOption(_ starter: ComposerStarter) async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Completion started Pi")
+            throw CancellationError()
+        }
+        let suffix = "🧭 trail"
+        let state = WindowState(draftText: suffix, preferences: .init(showSessionInfo: false), preferencesStore: nil,
+                                sessionRegistry: registry, libraryEnvironment: [:])
+        state.selectProjectFolder(FileManager.default.temporaryDirectory)
+        let session = state.session
+        let interaction = OffscreenCompletion(state: state)
+        let host = NSHostingView(rootView: OffscreenCompletionHost(interaction: interaction))
+        let window = offscreenWindow(host, size: NSSize(width: 720, height: 400))
+        defer { window.contentView = nil }
+
+        let draft = "\(starter.rawValue) \(suffix)"
+        interaction.starterRequest = ComposerStarterRequest(starter: starter)
+        try await settleLayout(in: host, description: "initial starter choices can be navigated") {
+            interaction.popovers.handle(.moveDown)
+        }
+        #expect(state.draftText == draft)
+        #expect(interaction.cursorOffset == 1)
+
+        let firstPresentation = try #require(interaction.popovers.presentedPanel).$isPresented
+        if starter == .commands {
+            firstPresentation.wrappedValue = false
+        } else {
+            try #require(interaction.popovers.dismissCompletion())
+        }
+        render(host)
+        #expect(!interaction.popovers.handle(.accept))
+        #expect(state.draftText == draft)
+        #expect(interaction.cursorOffset == 1)
+
+        interaction.starterRequest = ComposerStarterRequest(starter: starter)
+        try await settleLayout(in: host, description: "same-token choices can be navigated again") {
+            interaction.popovers.handle(.moveDown)
+        }
+        #expect(state.draftText == draft)
+        #expect(interaction.cursorOffset == 1)
+        firstPresentation.wrappedValue = false
+        if starter == .commands {
+            try #require(interaction.popovers.handle(.moveDown))
+            try #require(interaction.popovers.handle(.moveDown))
+            try #require(interaction.popovers.handle(.accept))
+            try await settleLayout(in: host, description: "/session opens Session Info") { state.contextFocusRequest == 1 }
+            #expect(state.draftText == suffix)
+        } else {
+            try #require(interaction.popovers.handle(.accept))
+            try await settleLayout(in: host, description: "shell option inserts the second prefix") {
+                state.draftText == "!! \(suffix)"
+            }
+            #expect(interaction.cursorOffset == 3)
+        }
+        #expect(state.session === session)
+        #expect(session.controls.workerPhase == .dormant)
+        #expect(!window.isVisible)
+    }
+
     @Test func nativeScrollReadingPositionSurvivesSplitChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -377,5 +496,39 @@ struct NativeCompositionTests {
             }
         }
         return elements
+    }
+}
+
+@MainActor
+@Observable
+private final class OffscreenCompletion {
+    let state: WindowState
+    var starterRequest: ComposerStarterRequest?
+    var cursorOffset: Int?
+    var ignoredCompletion: ComposerPopoversView.Completion?
+    var palette: SlashCommandPalette?
+    var controller: CompletionController?
+
+    init(state: WindowState) {
+        self.state = state
+    }
+
+    var popovers: ComposerPopoversView {
+        @Bindable var fixture = self
+        return ComposerPopoversView(window: state, session: state.session, starterRequest: starterRequest,
+                                    cursorOffset: $fixture.cursorOffset, ignoredCompletion: $fixture.ignoredCompletion,
+                                    palette: $fixture.palette, controller: $fixture.controller) { text, cursor in
+            self.state.draftText = text
+            self.cursorOffset = cursor
+        }
+    }
+}
+
+private struct OffscreenCompletionHost: View {
+    let interaction: OffscreenCompletion
+
+    var body: some View {
+        let popovers = interaction.popovers
+        popovers.updating(popovers.presentedPanel)
     }
 }
