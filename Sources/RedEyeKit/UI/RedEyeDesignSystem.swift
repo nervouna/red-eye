@@ -5,10 +5,20 @@ public enum RedEyeBrand {
     public static let accent = adaptive(light: 0xC83E2B, dark: 0xE55A45)
     static let working = adaptive(light: 0x2F855A, dark: 0x48BB78)
     static let needsInput = adaptive(light: 0xC67D1A, dark: 0xE5A03A)
-    static let canvasSurface = adaptive(light: 0xFFFFFF, dark: 0x16171A)
+    static let windowCanvas = adaptive(light: 0xFFFFFF, dark: 0x16171A)
+    static let canvasSurface = windowCanvas
+    static let elevatedSurface = adaptive(light: 0xF8F9FA, dark: 0x1E2024)
+    static let cardSurface = adaptive(light: 0xF4F5F7, dark: 0x222429)
+    static let codeSurface = adaptive(light: 0xF5F6F8, dark: 0x1C1E22)
     static let subtleSurface = adaptive(light: 0x000000, dark: 0xFFFFFF, lightOpacity: 0.05, darkOpacity: 0.06)
-    static let sidebarSelectedCard = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF, darkOpacity: 0.12)
+    static let diffAddedBackground = adaptive(light: 0x2F855A, dark: 0x48BB78, lightOpacity: 0.12, darkOpacity: 0.15)
+    static let diffAddedForeground = adaptive(light: 0x226844, dark: 0x68D391)
+    static let diffRemovedBackground = adaptive(light: 0xC83E2B, dark: 0xE55A45, lightOpacity: 0.11, darkOpacity: 0.16)
+    static let diffRemovedForeground = adaptive(light: 0xA32F20, dark: 0xFC8181)
+    static let subtleBorder = adaptive(light: 0x000000, dark: 0xFFFFFF, lightOpacity: 0.09, darkOpacity: 0.10)
     static let hairline = adaptive(light: 0x000000, dark: 0xFFFFFF, lightOpacity: 0.07, darkOpacity: 0.08)
+    static let sidebarSelection = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF, lightOpacity: 0.85, darkOpacity: 0.12)
+    static let sidebarSelectedCard = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF, darkOpacity: 0.12)
 
     private static func adaptive(
         light: UInt32,
@@ -37,11 +47,13 @@ public enum RedEyeBrand {
 enum RedEyeMetrics {
     static let paperRadius: CGFloat = 11
     static let controlRadius: CGFloat = 8
-    static let controlHeight: CGFloat = 26
+    static let controlHeight: CGFloat = CGFloat(WindowLayoutPolicy.chromeControlWidth)
+    static let chromeControlSpacing: CGFloat = CGFloat(WindowLayoutPolicy.chromeControlSpacing)
+    static let headerHeight: CGFloat = CGFloat(WindowLayoutPolicy.headerHeight)
     static let sendCircle: CGFloat = 28
     static let paperInset: CGFloat = 6
     static let inspectorSectionSpacing: CGFloat = 20
-    static let trafficLightClearance: CGFloat = 76
+    static let trafficLightClearance: CGFloat = CGFloat(WindowLayoutPolicy.trafficLightClearance)
 }
 
 struct VisualEffectSurface: NSViewRepresentable {
@@ -58,55 +70,6 @@ struct VisualEffectSurface: NSViewRepresentable {
         view.material = material
         view.blendingMode = blendingMode
         view.state = .followsWindowActiveState
-    }
-}
-
-struct SplitPaneBounds: PreferenceKey {
-    enum Pane: Hashable {
-        case conversations
-        case paper
-        case sessionInfo
-    }
-
-    static var defaultValue: [Pane: Anchor<CGRect>] { [:] }
-
-    static func reduce(value: inout [Pane: Anchor<CGRect>], nextValue: () -> [Pane: Anchor<CGRect>]) {
-        value.merge(nextValue()) { _, newest in newest }
-    }
-}
-
-extension View {
-    func splitPaneBounds(_ pane: SplitPaneBounds.Pane) -> some View {
-        anchorPreference(key: SplitPaneBounds.self, value: .bounds) { [pane: $0] }
-    }
-}
-
-struct SplitDividerCover: View {
-    let bounds: [SplitPaneBounds.Pane: Anchor<CGRect>]
-
-    var body: some View {
-        GeometryReader { geometry in
-            if let paper = bounds[.paper] {
-                let center = geometry[paper]
-                if let leading = bounds[.conversations] {
-                    cover(from: geometry[leading].maxX, to: center.minX, height: geometry.size.height)
-                }
-                if let trailing = bounds[.sessionInfo] {
-                    cover(from: center.maxX, to: geometry[trailing].minX, height: geometry.size.height)
-                }
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private func cover(from start: CGFloat, to end: CGFloat, height: CGFloat) -> some View {
-        if end > start {
-            VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
-                .frame(width: end - start, height: height)
-                .offset(x: start)
-        }
     }
 }
 
