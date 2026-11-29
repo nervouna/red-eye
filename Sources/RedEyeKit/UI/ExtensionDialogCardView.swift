@@ -30,34 +30,35 @@ struct ExtensionDialogCardView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Extension Needs Input", systemImage: "questionmark.bubble.fill")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if remaining > 0 {
+                    Text("\(remaining) more")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                }
+            }
+
+            requestContent
+
+            bottomActionRow
+        }
+        .padding(.vertical, 12)
+        .padding(.trailing, 12)
+        .padding(.leading, 15)
+        .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .leading) {
             Rectangle()
                 .fill(Color.accentColor)
                 .frame(width: 3)
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Label("Extension Needs Input", systemImage: "questionmark.bubble.fill")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    if remaining > 0 {
-                        Text("\(remaining) more")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: Capsule())
-                    }
-                }
-
-                requestContent
-
-                bottomActionRow
-            }
-            .padding(12)
         }
-        .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(
             RoundedRectangle(cornerRadius: 10)
