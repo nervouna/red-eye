@@ -46,6 +46,7 @@ public final class SessionCoordinator {
     @ObservationIgnored private var refreshID: String?
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var oversizeCommandID: String?
+    @ObservationIgnored private var localHistoryTask: Task<Void, Never>?
 
     public init(state: SessionState = SessionState(), executableURL: URL? = nil, workerFactory: WorkerFactory? = nil) {
         self.state = state
@@ -106,7 +107,7 @@ public final class SessionCoordinator {
     func isEligibleToPark(using policy: WorkerParkingPolicy, isDisplayed: Bool) -> Bool {
         guard worker != nil, !closing, acceptsWork else { return false }
         let pending = launch != nil || !requests.isEmpty || !actionRequests.isEmpty || replacingBinding ||
-            awaitingRunStart || reportedPendingMessages > 0
+            awaitingRunStart || reportedPendingMessages > 0 || localHistoryTask != nil
         return policy.isEligible(live, isDisplayed: isDisplayed, keepLive: keepLive, hasPendingRequests: pending)
     }
     public var canStopRun: Bool { isRunActive && controls.workerPhase == .ready && controls.stopRunState == .idle }
@@ -303,6 +304,8 @@ public final class SessionCoordinator {
         closing = true
         self.parking = parking
         launch?.cancel()
+        localHistoryTask?.cancel()
+        localHistoryTask = nil
         cancelDialogTimers()
         let hasRun = isRunActive || live.tools.values.contains(where: \.isActive)
         let hasQueue = !live.queue.steering.isEmpty || !live.queue.followUp.isEmpty || reportedPendingMessages > 0
@@ -363,6 +366,8 @@ public final class SessionCoordinator {
         let draftAtLaunch = draftRevision
         let pendingGeneration = live.generation.next()
         launchingToSend = initialAction != nil
+        localHistoryTask?.cancel()
+        localHistoryTask = nil
         resetContext()
         live.lastError = nil
         apply(.workerStarting(generation: pendingGeneration))
@@ -468,6 +473,8 @@ public final class SessionCoordinator {
     }
 
     private func resetHistory() {
+        localHistoryTask?.cancel()
+        localHistoryTask = nil
         live.entriesById.removeAll()
         live.authoritativeRows.removeAll()
         live.streamingOverlay.clear()
@@ -527,6 +534,13 @@ public final class SessionCoordinator {
         case .framingError(.recordTooLarge) where live.pendingReconciliationCommandId != nil:
             oversizeCommandID = live.pendingReconciliationCommandId
             apply(.entriesOversize(generation: generation))
+            if let sessionFile = live.sessionFile {
+                startLocalHistoryFallback(
+                    sessionFile: sessionFile,
+                    generation: generation,
+                    workerGeneration: workerGeneration
+                )
+            }
         case .framingError, .decodeError:
             live.lastError = "Pi sent an incompatible RPC record. Disconnect Pi before resuming."
             publish()
@@ -539,6 +553,8 @@ public final class SessionCoordinator {
 
     private func finishWorker(unexpected: Bool, reason: String) {
         worker = nil
+        localHistoryTask?.cancel()
+        localHistoryTask = nil
         if launch == nil && !closing { Self.running[ObjectIdentifier(self)] = nil }
         if awaitingRunStart { live.runPhase = .working }
         awaitingRunStart = false
@@ -642,6 +658,8 @@ public final class SessionCoordinator {
             case .refreshSessionState:
                 break
             case .invalidateAndRehydrate:
+                localHistoryTask?.cancel()
+                localHistoryTask = nil
                 cancelDialogTimers()
                 answeredDialogs.removeAll()
                 let generation = live.generation
@@ -677,6 +695,68 @@ public final class SessionCoordinator {
         _ = SessionReducer.reduce(state: &live, action: .reconciliationCommandSent(generation: live.generation, commandId: id))
         send(.getEntries(since: since), id: id, generation: live.generation)
         publish()
+    }
+
+    private func startLocalHistoryFallback(
+        sessionFile: URL,
+        generation: WorkerGeneration,
+        workerGeneration: WorkerGeneration
+    ) {
+        localHistoryTask?.cancel()
+        let preferredLeafId = live.activeLeafId
+        let startedRevision = live.activityRevision
+        live.isReconcilingHistory = true
+        publish()
+
+        localHistoryTask = Task { [weak self] in
+            do {
+                let result = try await LocalSessionHistoryReader.read(
+                    from: sessionFile,
+                    preferredLeafId: preferredLeafId
+                )
+                guard let self else { return }
+                guard !Task.isCancelled,
+                      !closing,
+                      live.generation == generation,
+                      live.sessionFile == sessionFile,
+                      worker?.generation == workerGeneration else {
+                    return
+                }
+                localHistoryTask = nil
+                live.entriesById = result.entriesById
+                live.activeLeafId = result.leafId
+                if let lastEntryId = result.lastEntryId {
+                    live.lastAppendedEntryId = lastEntryId
+                }
+                live.authoritativeRows = SessionReconciler.projectActiveBranch(
+                    entriesById: result.entriesById,
+                    leafId: result.leafId
+                )
+                if live.activityRevision == startedRevision {
+                    live.streamingOverlay.clear()
+                }
+                live.isReconcilingHistory = false
+                live.historyTruncated = result.truncated
+                live.historyOversizeBlocked = true
+                publish()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard let self else { return }
+                guard !Task.isCancelled,
+                      !closing,
+                      live.generation == generation,
+                      live.sessionFile == sessionFile,
+                      worker?.generation == workerGeneration else {
+                    return
+                }
+                localHistoryTask = nil
+                live.isReconcilingHistory = false
+                live.historyTruncated = true
+                live.historyOversizeBlocked = true
+                publish()
+            }
+        }
     }
 
     private func send(_ command: PiRPCCommand, id: String, generation: WorkerGeneration) {
