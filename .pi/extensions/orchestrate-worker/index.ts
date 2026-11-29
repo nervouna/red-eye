@@ -12,6 +12,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { createMutex } from "./helpers.mjs";
+import { registerPrDelivery, workerMetadata } from "./pr-delivery.ts";
+import { registerPrWatch } from "./pr-watch.ts";
 import {
 	canonicalizePath,
 	DEFAULT_BASE_REF,
@@ -64,6 +67,7 @@ interface WorkerResultDetails {
 	outputPreview: string;
 	stdoutTruncated: boolean;
 	stderrPresent: boolean;
+	metadata?: Awaited<ReturnType<typeof workerMetadata>>;
 }
 
 interface ActiveWorker {
@@ -157,6 +161,13 @@ function createBoundedCapture(): {
 			return capped;
 		},
 	};
+}
+
+function formatMetadata(metadata?: WorkerResultDetails["metadata"]): string {
+	return Object.entries(metadata ?? {})
+		.filter(([, value]) => value !== undefined)
+		.map(([key, value]) => `${key}=${value}`)
+		.join(", ");
 }
 
 function formatWorkerCompletionMessage(
@@ -364,6 +375,11 @@ export default function (pi: ExtensionAPI) {
 	const jobs = new Map<string, WorkerJob>();
 	const activeWorkers = new Map<string, ActiveWorker>();
 	const killedByUser = new Set<string>();
+	const withWorktreeLock = createMutex();
+	const stopPrWatches = registerPrWatch(pi);
+	registerPrDelivery(pi, jobs, withWorktreeLock);
+	const metadataTasks = new Set<Promise<void>>();
+	const metadataController = new AbortController();
 	let activeUiContext: ExtensionContext | undefined;
 	let isShuttingDown = false;
 	let workerSequence = 0;
@@ -550,19 +566,24 @@ export default function (pi: ExtensionAPI) {
 				stdoutCapture.wasCapped(),
 			);
 
-			try {
+			const notifyCompletion = async () => {
+				const metadata = await workerMetadata(pi, job, metadataController.signal).catch(() => ({}));
+				if (isShuttingDown) return;
+				const summary = formatMetadata(metadata);
+				const content = summary ? `Worker metadata: ${summary}\n\n${formatted.content}` : formatted.content;
 				pi.sendMessage(
 					{
 						customType: WORKER_RESULT_CUSTOM_TYPE,
-						content: formatted.content,
+						content,
 						display: true,
-						details: formatted.details,
+						details: { ...formatted.details, metadata },
 					},
 					{ triggerTurn: true, deliverAs: "followUp" },
 				);
-			} catch {
-				// Ignore delivery failures when the session runtime is already tearing down.
-			}
+			};
+			const task = notifyCompletion();
+			metadataTasks.add(task);
+			void task.then(() => metadataTasks.delete(task), () => metadataTasks.delete(task));
 		};
 
 		child.stdout?.on("data", (chunk: Buffer) => {
@@ -613,7 +634,12 @@ export default function (pi: ExtensionAPI) {
 		for (const jobId of runningIds) {
 			killedByUser.add(jobId);
 		}
-		await Promise.all(runningIds.map((jobId) => terminateWorker(jobId, SHUTDOWN_GRACE_MS)));
+		metadataController.abort();
+		await Promise.all([
+			stopPrWatches(),
+			Promise.allSettled(metadataTasks),
+			...runningIds.map((jobId) => terminateWorker(jobId, SHUTDOWN_GRACE_MS)),
+		]);
 	});
 
 	pi.registerMessageRenderer(WORKER_RESULT_CUSTOM_TYPE, (message, { expanded, outputPad }, theme) => {
@@ -640,6 +666,8 @@ export default function (pi: ExtensionAPI) {
 			if (job.errorMessage) {
 				body += `\n${theme.fg("error", job.errorMessage)}`;
 			}
+			const summary = formatMetadata(details.metadata);
+			if (summary) body += `\n${theme.fg("dim", summary)}`;
 			body += `\n${theme.fg("toolOutput", outputPreview)}`;
 			body += `\n${theme.fg("dim", `Log: ${job.logFile}`)}`;
 		}
@@ -662,91 +690,93 @@ export default function (pi: ExtensionAPI) {
 		parameters: DispatchWorkerParams,
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const prompt = params.prompt.trim();
-			if (!prompt) {
-				throw new Error("prompt must not be empty.");
-			}
-
-			const issue = normalizeIssue(params.issue);
-			const model = params.model?.trim() || DEFAULT_MODEL;
-			const thinking = params.thinking;
-			const tools = params.tools?.trim() || undefined;
-
-			const worktree = await ensureWorktree(pi, {
-				cwd: ctx.cwd,
-				branch: params.branch,
-				worktreePath: params.worktreePath,
-				baseRef: params.baseRef ?? DEFAULT_BASE_REF,
-				signal,
-			});
-
-			const existingInWorktree = findRunningWorkerInWorktree(worktree.worktreePath);
-			if (existingInWorktree) {
-				throw new Error(
-					`Worker "${existingInWorktree.jobId}" is already running in worktree ${worktree.worktreePath}.`,
-				);
-			}
-
-			const repoName = sanitizeSegment(path.basename(worktree.repoRoot));
-			let jobId: string;
-			if (params.jobId?.trim()) {
-				jobId = params.jobId.trim();
-				if (jobs.has(jobId)) {
-					throw new Error(`Worker jobId "${jobId}" already exists. Choose a unique jobId or omit it.`);
+			return withWorktreeLock(async () => {
+				const prompt = params.prompt.trim();
+				if (!prompt) {
+					throw new Error("prompt must not be empty.");
 				}
-			} else if (issue) {
-				jobId = makeUniqueJobId(`issue-${issue}-r1`, jobs);
-			} else {
-				workerSequence++;
-				const label = worktree.branch ? sanitizeSegment(worktree.branch) : `worker-${workerSequence}`;
-				jobId = makeUniqueJobId(label, jobs);
-			}
 
-			const defaultSessionBase = issue ? `${repoName}-issue-${issue}-r1` : `${repoName}-${jobId}`;
-			const sessionId = params.sessionId?.trim()
-				? validateSessionId(params.sessionId)
-				: validateSessionId(sanitizeSegment(defaultSessionBase));
+				const issue = normalizeIssue(params.issue);
+				const model = params.model?.trim() || DEFAULT_MODEL;
+				const thinking = params.thinking;
+				const tools = params.tools?.trim() || undefined;
 
-			const existingWithSession = findRunningWorkerWithSession(sessionId);
-			if (existingWithSession) {
-				throw new Error(`Worker "${existingWithSession.jobId}" is already running with sessionId "${sessionId}".`);
-			}
+				const worktree = await ensureWorktree(pi, {
+					cwd: ctx.cwd,
+					branch: params.branch,
+					worktreePath: params.worktreePath,
+					baseRef: params.baseRef ?? DEFAULT_BASE_REF,
+					signal,
+				});
 
-			const piArgs = ["-p", "--model", model, "--session-id", sessionId];
-			if (thinking) piArgs.push("--thinking", thinking);
-			if (tools) piArgs.push("--tools", tools);
+				const existingInWorktree = findRunningWorkerInWorktree(worktree.worktreePath);
+				if (existingInWorktree) {
+					throw new Error(
+						`Worker "${existingInWorktree.jobId}" is already running in worktree ${worktree.worktreePath}.`,
+					);
+				}
 
-			const job: WorkerJob = {
-				jobId,
-				issue,
-				branch: worktree.branch,
-				model,
-				thinking,
-				sessionId,
-				worktreePath: worktree.worktreePath,
-				status: "running",
-				startedAt: Date.now(),
-				exitCode: null,
-				terminationSignal: null,
-				logFile: createLogFilePath(jobId),
-			};
+				const repoName = sanitizeSegment(path.basename(worktree.repoRoot));
+				let jobId: string;
+				if (params.jobId?.trim()) {
+					jobId = params.jobId.trim();
+					if (jobs.has(jobId)) {
+						throw new Error(`Worker jobId "${jobId}" already exists. Choose a unique jobId or omit it.`);
+					}
+				} else if (issue) {
+					jobId = makeUniqueJobId(`issue-${issue}-r1`, jobs);
+				} else {
+					workerSequence++;
+					const label = worktree.branch ? sanitizeSegment(worktree.branch) : `worker-${workerSequence}`;
+					jobId = makeUniqueJobId(label, jobs);
+				}
 
-			spawnWorkerProcess(job, piArgs, prompt, ctx);
+				const defaultSessionBase = issue ? `${repoName}-issue-${issue}-r1` : `${repoName}-${jobId}`;
+				const sessionId = params.sessionId?.trim()
+					? validateSessionId(params.sessionId)
+					: validateSessionId(sanitizeSegment(defaultSessionBase));
 
-			const summaryLines = [
-				`Dispatched worker ${job.jobId} (status: running, pid: ${job.pid ?? "unknown"})`,
-				`Model: ${job.model}${job.thinking ? ` (thinking: ${job.thinking})` : ""}`,
-				`Session: ${job.sessionId}`,
-				...(job.branch ? [`Branch: ${job.branch}`] : []),
-				`Worktree: ${job.worktreePath}${worktree.created ? " (created)" : " (reused)"}`,
-				`Log: ${job.logFile}`,
-				"A worker-result message will wake up this session automatically when the worker finishes.",
-			];
+				const existingWithSession = findRunningWorkerWithSession(sessionId);
+				if (existingWithSession) {
+					throw new Error(`Worker "${existingWithSession.jobId}" is already running with sessionId "${sessionId}".`);
+				}
 
-			return {
-				content: [{ type: "text", text: summaryLines.join("\n") }],
-				details: { job: { ...job }, worktreeCreated: worktree.created },
-			};
+				const piArgs = ["-p", "--model", model, "--session-id", sessionId];
+				if (thinking) piArgs.push("--thinking", thinking);
+				if (tools) piArgs.push("--tools", tools);
+
+				const job: WorkerJob = {
+					jobId,
+					issue,
+					branch: worktree.branch,
+					model,
+					thinking,
+					sessionId,
+					worktreePath: worktree.worktreePath,
+					status: "running",
+					startedAt: Date.now(),
+					exitCode: null,
+					terminationSignal: null,
+					logFile: createLogFilePath(jobId),
+				};
+
+				spawnWorkerProcess(job, piArgs, prompt, ctx);
+
+				const summaryLines = [
+					`Dispatched worker ${job.jobId} (status: running, pid: ${job.pid ?? "unknown"})`,
+					`Model: ${job.model}${job.thinking ? ` (thinking: ${job.thinking})` : ""}`,
+					`Session: ${job.sessionId}`,
+					...(job.branch ? [`Branch: ${job.branch}`] : []),
+					`Worktree: ${job.worktreePath}${worktree.created ? " (created)" : " (reused)"}`,
+					`Log: ${job.logFile}`,
+					"A worker-result message will wake up this session automatically when the worker finishes.",
+				];
+
+				return {
+					content: [{ type: "text", text: summaryLines.join("\n") }],
+					details: { job: { ...job }, worktreeCreated: worktree.created },
+				};
+			});
 		},
 
 		renderCall(args, theme) {
@@ -789,95 +819,97 @@ export default function (pi: ExtensionAPI) {
 		parameters: ResumeWorkerParams,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const message = params.message.trim();
-			if (!message) {
-				throw new Error("message must not be empty.");
-			}
-
-			const priorJob = params.jobId?.trim() ? jobs.get(params.jobId.trim()) : undefined;
-			if (params.jobId?.trim() && !priorJob && !params.sessionId?.trim()) {
-				throw new Error(
-					`Unknown jobId "${params.jobId}". Provide sessionId and worktreePath directly to resume a session from outside this runtime.`,
-				);
-			}
-
-			const sessionId = params.sessionId?.trim() || priorJob?.sessionId;
-			if (!sessionId) {
-				throw new Error("Provide jobId or sessionId to identify the worker session to resume.");
-			}
-
-			const rawWorktreePath = params.worktreePath?.trim()
-				? path.resolve(ctx.cwd, stripLeadingAt(params.worktreePath.trim()))
-				: priorJob?.worktreePath;
-			if (!rawWorktreePath) {
-				throw new Error("Provide worktreePath (or a known jobId) for the resumed worker.");
-			}
-			if (!fs.existsSync(rawWorktreePath) || !fs.statSync(rawWorktreePath).isDirectory()) {
-				throw new Error(`Worktree directory does not exist: ${rawWorktreePath}`);
-			}
-
-			const worktreePath = canonicalizePath(rawWorktreePath);
-			const existingInWorktree = findRunningWorkerInWorktree(worktreePath);
-			if (existingInWorktree) {
-				throw new Error(`Worker "${existingInWorktree.jobId}" is already running in worktree ${worktreePath}.`);
-			}
-
-			const existingWithSession = findRunningWorkerWithSession(sessionId);
-			if (existingWithSession) {
-				throw new Error(`Worker "${existingWithSession.jobId}" is already running with sessionId "${sessionId}".`);
-			}
-
-			let jobId: string;
-			if (params.newJobId?.trim()) {
-				jobId = params.newJobId.trim();
-				if (jobs.has(jobId)) {
-					throw new Error(`Worker jobId "${jobId}" already exists. Choose a unique newJobId or omit it.`);
+			return withWorktreeLock(async () => {
+				const message = params.message.trim();
+				if (!message) {
+					throw new Error("message must not be empty.");
 				}
-			} else if (priorJob) {
-				jobId = nextResumeJobId(priorJob.jobId, jobs);
-			} else {
-				workerSequence++;
-				jobId = makeUniqueJobId(`resume-${sanitizeSegment(sessionId)}-${workerSequence}`, jobs);
-			}
 
-			const modelOverride = params.model?.trim() || undefined;
-			const thinking = params.thinking;
-			const piArgs = ["--session", sessionId, "-p"];
-			if (modelOverride) piArgs.push("--model", modelOverride);
-			if (thinking) piArgs.push("--thinking", thinking);
+				const priorJob = params.jobId?.trim() ? jobs.get(params.jobId.trim()) : undefined;
+				if (params.jobId?.trim() && !priorJob && !params.sessionId?.trim()) {
+					throw new Error(
+						`Unknown jobId "${params.jobId}". Provide sessionId and worktreePath directly to resume a session from outside this runtime.`,
+					);
+				}
 
-			const job: WorkerJob = {
-				jobId,
-				issue: priorJob?.issue,
-				branch: priorJob?.branch,
-				model: modelOverride ?? priorJob?.model ?? "(session default)",
-				thinking: thinking ?? priorJob?.thinking,
-				sessionId,
-				worktreePath,
-				status: "running",
-				startedAt: Date.now(),
-				exitCode: null,
-				terminationSignal: null,
-				logFile: createLogFilePath(jobId),
-				resumedFrom: priorJob?.jobId,
-			};
+				const sessionId = params.sessionId?.trim() || priorJob?.sessionId;
+				if (!sessionId) {
+					throw new Error("Provide jobId or sessionId to identify the worker session to resume.");
+				}
 
-			spawnWorkerProcess(job, piArgs, message, ctx);
+				const rawWorktreePath = params.worktreePath?.trim()
+					? path.resolve(ctx.cwd, stripLeadingAt(params.worktreePath.trim()))
+					: priorJob?.worktreePath;
+				if (!rawWorktreePath) {
+					throw new Error("Provide worktreePath (or a known jobId) for the resumed worker.");
+				}
+				if (!fs.existsSync(rawWorktreePath) || !fs.statSync(rawWorktreePath).isDirectory()) {
+					throw new Error(`Worktree directory does not exist: ${rawWorktreePath}`);
+				}
 
-			const summaryLines = [
-				`Resumed worker ${job.jobId} (status: running, pid: ${job.pid ?? "unknown"})`,
-				`Session: ${job.sessionId}`,
-				`Model: ${job.model}${job.thinking ? ` (thinking: ${job.thinking})` : ""}`,
-				...(job.branch ? [`Branch: ${job.branch}`] : []),
-				`Worktree: ${job.worktreePath}`,
-				`Log: ${job.logFile}`,
-				"A worker-result message will wake up this session automatically when the worker finishes.",
-			];
+				const worktreePath = canonicalizePath(rawWorktreePath);
+				const existingInWorktree = findRunningWorkerInWorktree(worktreePath);
+				if (existingInWorktree) {
+					throw new Error(`Worker "${existingInWorktree.jobId}" is already running in worktree ${worktreePath}.`);
+				}
 
-			return {
-				content: [{ type: "text", text: summaryLines.join("\n") }],
-				details: { job: { ...job } },
-			};
+				const existingWithSession = findRunningWorkerWithSession(sessionId);
+				if (existingWithSession) {
+					throw new Error(`Worker "${existingWithSession.jobId}" is already running with sessionId "${sessionId}".`);
+				}
+
+				let jobId: string;
+				if (params.newJobId?.trim()) {
+					jobId = params.newJobId.trim();
+					if (jobs.has(jobId)) {
+						throw new Error(`Worker jobId "${jobId}" already exists. Choose a unique newJobId or omit it.`);
+					}
+				} else if (priorJob) {
+					jobId = nextResumeJobId(priorJob.jobId, jobs);
+				} else {
+					workerSequence++;
+					jobId = makeUniqueJobId(`resume-${sanitizeSegment(sessionId)}-${workerSequence}`, jobs);
+				}
+
+				const modelOverride = params.model?.trim() || undefined;
+				const thinking = params.thinking;
+				const piArgs = ["--session", sessionId, "-p"];
+				if (modelOverride) piArgs.push("--model", modelOverride);
+				if (thinking) piArgs.push("--thinking", thinking);
+
+				const job: WorkerJob = {
+					jobId,
+					issue: priorJob?.issue,
+					branch: priorJob?.branch,
+					model: modelOverride ?? priorJob?.model ?? "(session default)",
+					thinking: thinking ?? priorJob?.thinking,
+					sessionId,
+					worktreePath,
+					status: "running",
+					startedAt: Date.now(),
+					exitCode: null,
+					terminationSignal: null,
+					logFile: createLogFilePath(jobId),
+					resumedFrom: priorJob?.jobId,
+				};
+
+				spawnWorkerProcess(job, piArgs, message, ctx);
+
+				const summaryLines = [
+					`Resumed worker ${job.jobId} (status: running, pid: ${job.pid ?? "unknown"})`,
+					`Session: ${job.sessionId}`,
+					`Model: ${job.model}${job.thinking ? ` (thinking: ${job.thinking})` : ""}`,
+					...(job.branch ? [`Branch: ${job.branch}`] : []),
+					`Worktree: ${job.worktreePath}`,
+					`Log: ${job.logFile}`,
+					"A worker-result message will wake up this session automatically when the worker finishes.",
+				];
+
+				return {
+					content: [{ type: "text", text: summaryLines.join("\n") }],
+					details: { job: { ...job } },
+				};
+			});
 		},
 
 		renderCall(args, theme) {
@@ -990,45 +1022,47 @@ export default function (pi: ExtensionAPI) {
 		parameters: CleanupWorktreeParams,
 
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const job = params.jobId?.trim() ? jobs.get(params.jobId.trim()) : undefined;
-			if (params.jobId?.trim() && !job && !params.worktreePath?.trim()) {
-				throw new Error(`Unknown jobId "${params.jobId}". Provide worktreePath directly.`);
-			}
+			return withWorktreeLock(async () => {
+				const job = params.jobId?.trim() ? jobs.get(params.jobId.trim()) : undefined;
+				if (params.jobId?.trim() && !job && !params.worktreePath?.trim()) {
+					throw new Error(`Unknown jobId "${params.jobId}". Provide worktreePath directly.`);
+				}
 
-			const rawPath = params.worktreePath?.trim() || job?.worktreePath;
-			if (!rawPath) {
-				throw new Error("Provide worktreePath or a known jobId.");
-			}
+				const rawPath = params.worktreePath?.trim() || job?.worktreePath;
+				if (!rawPath) {
+					throw new Error("Provide worktreePath or a known jobId.");
+				}
 
-			const resolved = canonicalizePath(path.resolve(ctx.cwd, stripLeadingAt(rawPath)));
-			const running = findRunningWorkerInWorktree(resolved);
-			if (running) {
-				throw new Error(
-					`Worker "${running.jobId}" is still running in ${resolved}. Call kill_worker first.`,
-				);
-			}
+				const resolved = canonicalizePath(path.resolve(ctx.cwd, stripLeadingAt(rawPath)));
+				const running = findRunningWorkerInWorktree(resolved);
+				if (running) {
+					throw new Error(
+						`Worker "${running.jobId}" is still running in ${resolved}. Call kill_worker first.`,
+					);
+				}
 
-			const repoRoot = await findRepoRoot(pi, ctx.cwd, signal);
-			const result = await removeWorktree(pi, {
-				cwd: repoRoot,
-				worktreePath: resolved,
-				force: params.force ?? false,
-				deleteBranch: params.deleteBranch ?? false,
-				knownBranch: job?.branch,
-				signal,
+				const repoRoot = await findRepoRoot(pi, ctx.cwd, signal);
+				const result = await removeWorktree(pi, {
+					cwd: repoRoot,
+					worktreePath: resolved,
+					force: params.force ?? false,
+					deleteBranch: params.deleteBranch ?? false,
+					knownBranch: job?.branch,
+					signal,
+				});
+
+				const lines = [`Removed worktree: ${result.worktreePath}`];
+				if (result.deletedBranch) {
+					lines.push(`Deleted local branch: ${result.deletedBranch}`);
+				} else if (result.branchNote) {
+					lines.push(result.branchNote);
+				}
+
+				return {
+					content: [{ type: "text", text: lines.join("\n") }],
+					details: result,
+				};
 			});
-
-			const lines = [`Removed worktree: ${result.worktreePath}`];
-			if (result.deletedBranch) {
-				lines.push(`Deleted local branch: ${result.deletedBranch}`);
-			} else if (result.branchNote) {
-				lines.push(result.branchNote);
-			}
-
-			return {
-				content: [{ type: "text", text: lines.join("\n") }],
-				details: result,
-			};
 		},
 	});
 }
