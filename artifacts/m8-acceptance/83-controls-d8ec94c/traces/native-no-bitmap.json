@@ -1,0 +1,247 @@
+[
+  {
+    "t_s": 0.0,
+    "footprint_mib": 23.81,
+    "children": 0
+  },
+  {
+    "t_s": 0.504,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 1.009,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 1.509,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 2.002,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 3.043,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 3.043,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 3.51,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 4.002,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 4.509,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 5.008,
+    "footprint_mib": 24.05,
+    "children": 0
+  },
+  {
+    "t_s": 5.508,
+    "footprint_mib": 23.91,
+    "children": 0
+  },
+  {
+    "t_s": 6.01,
+    "footprint_mib": 23.91,
+    "children": 0
+  },
+  {
+    "t_s": 6.505,
+    "footprint_mib": 23.91,
+    "children": 0
+  },
+  {
+    "t_s": 7.008,
+    "footprint_mib": 23.91,
+    "children": 0
+  },
+  {
+    "t_s": 7.51,
+    "footprint_mib": 23.91,
+    "children": 0
+  },
+  {
+    "t_s": 8.008,
+    "footprint_mib": 23.91,
+    "children": 0
+  },
+  {
+    "t_s": 8.509,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 9.008,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 9.509,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 10.009,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 10.509,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 11.003,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 11.509,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 12.009,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 12.51,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 13.003,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 13.508,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 14.01,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 14.506,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 15.01,
+    "footprint_mib": 23.97,
+    "children": 0
+  },
+  {
+    "t_s": 15.514,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 16.018,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 16.508,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 17.004,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 17.508,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 18.007,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 18.507,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 19.008,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 19.508,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 20.01,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 20.508,
+    "footprint_mib": 24.06,
+    "children": 0
+  },
+  {
+    "t_s": 21.006,
+    "footprint_mib": 24.0,
+    "children": 0
+  },
+  {
+    "t_s": 21.508,
+    "footprint_mib": 24.02,
+    "children": 0
+  },
+  {
+    "t_s": 22.003,
+    "footprint_mib": 24.02,
+    "children": 0
+  },
+  {
+    "t_s": 22.507,
+    "footprint_mib": 24.02,
+    "children": 0
+  },
+  {
+    "t_s": 23.008,
+    "footprint_mib": 24.02,
+    "children": 0
+  },
+  {
+    "t_s": 23.502,
+    "footprint_mib": 24.02,
+    "children": 0
+  },
+  {
+    "t_s": 24.006,
+    "footprint_mib": 24.02,
+    "children": 0
+  }
+]
