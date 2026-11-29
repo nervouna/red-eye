@@ -9,6 +9,7 @@ final class TranscriptReadingState: Equatable {
         case tool(String)
         case historyNotice
         case shell
+        case bottom
     }
 
     @ObservationIgnored var anchor: Target?

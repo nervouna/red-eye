@@ -238,7 +238,9 @@ struct NativeCompositionTests {
         }
         let beforeAppend = anchorContext()
         try await reload(through: 47)
-        try await settleViewport("tail follows new row, \(beforeAppend)") { $0.contains("Trail entry 47") }
+        try await settleViewport("tail follows new row, before growing \(beforeGrow), before appending \(beforeAppend)") {
+            $0.contains("Trail entry 47")
+        }
         #expect(state.isSelected(row))
         #expect(!window.isVisible)
     }

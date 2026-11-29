@@ -9,7 +9,6 @@ struct TranscriptTimelineView: View {
         case timeline
     }
 
-    private static let bottomAnchorID = "transcript-bottom-anchor"
     private typealias Target = TranscriptReadingState.Target
 
     let session: SessionCoordinator
@@ -103,7 +102,7 @@ struct TranscriptTimelineView: View {
                     }
                     Color.clear
                         .frame(height: 1)
-                        .id(Self.bottomAnchorID)
+                        .id(Target.bottom)
                 }
                 .scrollTargetLayout()
                 .frame(maxWidth: 760)
@@ -121,7 +120,7 @@ struct TranscriptTimelineView: View {
                 if let anchor = reading.anchor, query.isEmpty {
                     restore(anchor)
                 } else if followsTail {
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                    proxy.scrollTo(Target.bottom, anchor: .bottom)
                 }
             }
             .onChange(of: query) {
@@ -132,7 +131,7 @@ struct TranscriptTimelineView: View {
             }
             .onChange(of: rows.last?.id) {
                 guard !rows.isEmpty, followsTail, !userScrolling else { return }
-                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                proxy.scrollTo(Target.bottom, anchor: .bottom)
             }
             .onScrollPhaseChange { _, phase, context in
                 if phase == .idle, userScrolling {
@@ -144,10 +143,13 @@ struct TranscriptTimelineView: View {
                 }
             }
             .onScrollTargetVisibilityChange(idType: Target.self, threshold: 0.01) { ids in
-                guard let first = ids.first else { return }
+                guard let first = ids.first(where: { $0 != .bottom }) else { return }
                 if let restoring = viewport.restoringTarget {
                     guard ids.contains(restoring) else { return }
                     viewport.restoringTarget = nil
+                } else if !followsTail, ids.contains(.bottom),
+                          let previous = viewport.firstVisible, previous != first {
+                    resumeFollowing()
                 }
                 viewport.firstVisible = first
                 if query.isEmpty, !followsTail { reading.anchor = first }
@@ -161,7 +163,7 @@ struct TranscriptTimelineView: View {
                             || (old.height == new.height && (old.isNearBottom || !followsTail)) {
                     remember(new)
                 } else if old.height != new.height || old.size != new.size {
-                    if followsTail, !userScrolling { proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom) }
+                    if followsTail, !userScrolling { proxy.scrollTo(Target.bottom, anchor: .bottom) }
                 }
             }
             .overlay(alignment: .bottom) {
@@ -199,26 +201,30 @@ struct TranscriptTimelineView: View {
     }
 
     private func remember(_ extent: ScrollExtent) {
-        let nearBottom = extent.isNearBottom
-        if followsTail != nearBottom {
-            followsTail = nearBottom
-            if nearBottom { position = ScrollPosition(idType: Target.self) }
-        }
-        if query.isEmpty {
-            reading.anchor = followsTail ? nil : viewport.firstVisible
+        if extent.isNearBottom {
+            resumeFollowing()
+        } else {
+            if followsTail { followsTail = false }
+            if query.isEmpty { reading.anchor = viewport.firstVisible }
         }
     }
 
-    private func jumpToLatest(_ proxy: ScrollViewProxy) {
-        followsTail = true
-        position = ScrollPosition(idType: Target.self)
+    private func resumeFollowing() {
+        if !followsTail {
+            followsTail = true
+            position = ScrollPosition(idType: Target.self)
+        }
         viewport.restoringTarget = nil
         if query.isEmpty { reading.anchor = nil }
+    }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        resumeFollowing()
         if reduceMotion {
-            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            proxy.scrollTo(Target.bottom, anchor: .bottom)
         } else {
             withAnimation(.easeInOut(duration: 0.2)) {
-                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                proxy.scrollTo(Target.bottom, anchor: .bottom)
             }
         }
     }
