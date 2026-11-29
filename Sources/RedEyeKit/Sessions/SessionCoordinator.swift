@@ -536,13 +536,18 @@ public final class SessionCoordinator {
             }
         case .framingError(.recordTooLarge) where live.pendingReconciliationCommandId != nil:
             oversizeCommandID = live.pendingReconciliationCommandId
-            apply(.entriesOversize(generation: generation))
-            if let sessionFile = live.sessionFile {
+            if let sessionFile = live.sessionFile,
+               FileManager.default.isReadableFile(atPath: sessionFile.path) {
+                live.pendingReconciliationCommandId = nil
+                live.reconciliationStartedRevision = nil
+                live.historyOversizeBlocked = true
                 startLocalHistoryFallback(
                     sessionFile: sessionFile,
                     generation: generation,
                     workerGeneration: workerGeneration
                 )
+            } else {
+                apply(.entriesOversize(generation: generation))
             }
         case .framingError, .decodeError:
             live.lastError = "Pi sent an incompatible RPC record. Disconnect Pi before resuming."
