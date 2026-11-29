@@ -44,7 +44,7 @@ public struct HeaderChromeMetrics: Sendable, Equatable {
 
 public enum WindowLayoutPolicy {
     public static let minimumCenterWidth: Double = 480
-    private static let splitDividerWidth: Double = 1
+    static let splitDividerWidth: Double = 1
     public static let headerHeight: Double = 40
     public static let trafficLightClearance: Double = 76
     public static let chromeControlWidth: Double = 26

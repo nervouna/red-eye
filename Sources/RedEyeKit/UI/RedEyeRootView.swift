@@ -1,5 +1,13 @@
 import SwiftUI
 
+private struct ConversationPaneBoundsKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        if let bounds = nextValue() { value = bounds }
+    }
+}
+
 public struct RedEyeRootView: View {
     @State private var windowState: WindowState
     @State private var libraryWasActivated = false
@@ -28,88 +36,25 @@ public struct RedEyeRootView: View {
                 hasNeedsInputBadge: hasBackgroundNeedsInput
             )
             ZStack {
-                HSplitView {
-                    if layout.conversations == .inline {
-                        conversationsSidebar
-                            .padding(.top, headerMetrics.height)
-                            .background(alignment: .top) {
-                                dragRegion.frame(height: headerMetrics.height)
-                            }
-                            .frame(
-                                minWidth: AppPreferences.conversationsWidthRange.lowerBound,
-                                idealWidth: layout.conversationsWidth,
-                                maxWidth: AppPreferences.conversationsWidthRange.upperBound
-                            )
-                            .onGeometryChange(for: CGFloat.self) { proxy in
-                                proxy.size.width
-                            } action: { newWidth in
-                                guard newWidth > 0 else { return }
-                                windowState.updatePanelWidth(panel: .conversations, width: Double(newWidth))
-                            }
-                            .ignoresSafeArea(.container, edges: .top)
-                    }
-
-                    conversationContent(layout: layout, headerMetrics: headerMetrics)
-                        .ignoresSafeArea(.container, edges: .top)
-
-                    if layout.sessionInfo == .inline {
-                        sessionInfoInspector
-                            .padding(.top, RedEyeMetrics.paperInset)
-                            .background(alignment: .top) {
-                                dragRegion.frame(height: headerMetrics.height)
-                            }
-                            .frame(
-                                minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
-                                idealWidth: layout.sessionInfoWidth,
-                                maxWidth: AppPreferences.sessionInfoWidthRange.upperBound
-                            )
-                            .background(RedEyeBrand.windowCanvas)
-                            .onGeometryChange(for: CGFloat.self) { proxy in
-                                proxy.size.width
-                            } action: { newWidth in
-                                guard newWidth > 0 else { return }
-                                windowState.updatePanelWidth(panel: .sessionInfo, width: Double(newWidth))
-                            }
-                            .ignoresSafeArea(.container, edges: .top)
+                ZStack {
+                    nativeSplit(layout: layout, headerMetrics: headerMetrics)
+                        .id(WindowLayoutPolicy.splitSizingKey(for: geometry.size.width))
+                        .transition(.identity)
+                        .animation(panelAnimation, value: layout.conversations)
+                        .animation(panelAnimation, value: layout.sessionInfo)
+                }
+                .overlayPreferenceValue(ConversationPaneBoundsKey.self) { bounds in
+                    GeometryReader { proxy in
+                        let frame = conversationPaneFrame(bounds.map { proxy[$0] }, in: proxy.size, layout: layout)
+                        conversationContent(layout: layout, headerMetrics: headerMetrics)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
                     }
                 }
-                .id(WindowLayoutPolicy.splitSizingKey(for: geometry.size.width))
-                .transition(.identity)
 
-                if layout.conversations == .overlay {
-                    overlayContainer(alignment: .leading) {
-                        conversationsSidebar
-                            .padding(.top, headerMetrics.height)
-                            .frame(width: layout.conversationsWidth)
-                            .background(.regularMaterial)
-                            .overlay(alignment: .trailing) {
-                                Rectangle()
-                                    .fill(RedEyeBrand.subtleBorder)
-                                    .frame(width: 1)
-                                    .ignoresSafeArea()
-                            }
-                    } onDismiss: {
-                        windowState.dismissOverlay(.conversations)
-                    }
-                    .transition(reduceMotion ? .identity : .opacity)
-                }
-
-                if layout.sessionInfo == .overlay {
-                    overlayContainer(alignment: .trailing) {
-                        sessionInfoInspector
-                            .frame(width: layout.sessionInfoWidth)
-                            .background(RedEyeBrand.windowCanvas)
-                            .overlay(alignment: .leading) {
-                                Rectangle()
-                                    .fill(RedEyeBrand.subtleBorder)
-                                    .frame(width: 1)
-                            }
-                    } onDismiss: {
-                        windowState.dismissOverlay(.sessionInfo)
-                    }
-                    .padding(.top, headerMetrics.height)
-                    .transition(reduceMotion ? .identity : .opacity)
-                }
+                panelOverlays(layout: layout, headerMetrics: headerMetrics)
+                    .animation(panelAnimation, value: layout.conversations)
+                    .animation(panelAnimation, value: layout.sessionInfo)
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 0) {
@@ -118,8 +63,6 @@ public struct RedEyeRootView: View {
                 }
                 .frame(height: headerMetrics.height)
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.conversations)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: layout.sessionInfo)
             .onAppear {
                 windowState.windowWidth = geometry.size.width
             }
@@ -163,6 +106,97 @@ public struct RedEyeRootView: View {
         .focusedSceneValue(\.windowState, windowState)
     }
 
+    private var panelAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.2)
+    }
+
+    private func nativeSplit(layout: WindowLayoutResult, headerMetrics: HeaderChromeMetrics) -> some View {
+        HSplitView {
+            if layout.conversations == .inline {
+                conversationsSidebar
+                    .padding(.top, headerMetrics.height)
+                    .background(alignment: .top) {
+                        dragRegion.frame(height: headerMetrics.height)
+                    }
+                    .frame(
+                        minWidth: AppPreferences.conversationsWidthRange.lowerBound,
+                        idealWidth: layout.conversationsWidth,
+                        maxWidth: AppPreferences.conversationsWidthRange.upperBound
+                    )
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.width
+                    } action: { newWidth in
+                        guard newWidth > 0 else { return }
+                        windowState.updatePanelWidth(panel: .conversations, width: Double(newWidth))
+                    }
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+
+            Color.clear
+                .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
+                .anchorPreference(key: ConversationPaneBoundsKey.self, value: .bounds) { $0 }
+                .ignoresSafeArea(.container, edges: .top)
+
+            if layout.sessionInfo == .inline {
+                sessionInfoInspector
+                    .padding(.top, RedEyeMetrics.paperInset)
+                    .background(alignment: .top) {
+                        dragRegion.frame(height: headerMetrics.height)
+                    }
+                    .frame(
+                        minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
+                        idealWidth: layout.sessionInfoWidth,
+                        maxWidth: AppPreferences.sessionInfoWidthRange.upperBound
+                    )
+                    .background(RedEyeBrand.windowCanvas)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.width
+                    } action: { newWidth in
+                        guard newWidth > 0 else { return }
+                        windowState.updatePanelWidth(panel: .sessionInfo, width: Double(newWidth))
+                    }
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        }
+    }
+
+    @ViewBuilder private func panelOverlays(layout: WindowLayoutResult, headerMetrics: HeaderChromeMetrics) -> some View {
+        if layout.conversations == .overlay {
+            overlayContainer(alignment: .leading) {
+                conversationsSidebar
+                    .padding(.top, headerMetrics.height)
+                    .frame(width: layout.conversationsWidth)
+                    .background(.regularMaterial)
+                    .overlay(alignment: .trailing) {
+                        Rectangle()
+                            .fill(RedEyeBrand.subtleBorder)
+                            .frame(width: 1)
+                            .ignoresSafeArea()
+                    }
+            } onDismiss: {
+                windowState.dismissOverlay(.conversations)
+            }
+            .transition(reduceMotion ? .identity : .opacity)
+        }
+
+        if layout.sessionInfo == .overlay {
+            overlayContainer(alignment: .trailing) {
+                sessionInfoInspector
+                    .frame(width: layout.sessionInfoWidth)
+                    .background(RedEyeBrand.windowCanvas)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(RedEyeBrand.subtleBorder)
+                            .frame(width: 1)
+                    }
+            } onDismiss: {
+                windowState.dismissOverlay(.sessionInfo)
+            }
+            .padding(.top, headerMetrics.height)
+            .transition(reduceMotion ? .identity : .opacity)
+        }
+    }
+
     private func leadingControls(showAttention: Bool) -> some View {
         let needsInputCount = showAttention ? windowState.backgroundNeedsInput.count : 0
         return HStack(spacing: RedEyeMetrics.chromeControlSpacing) {
@@ -195,6 +229,19 @@ public struct RedEyeRootView: View {
                 .help("Jump to the next conversation needing input")
             }
         }
+    }
+
+    private func conversationPaneFrame(_ measured: CGRect?, in size: CGSize, layout: WindowLayoutResult) -> CGRect {
+        let divider = WindowLayoutPolicy.splitDividerWidth
+        let leading = layout.conversations == .inline ? layout.conversationsWidth + divider : 0
+        let trailing = layout.sessionInfo == .inline ? layout.sessionInfoWidth + divider : 0
+        let windowBounds = CGRect(origin: .zero, size: size)
+        if leading == 0, trailing == 0 { return windowBounds }
+        if let measured, windowBounds.contains(measured), measured.height == size.height,
+           (measured.minX > 0) == (leading > 0), (measured.maxX < size.width) == (trailing > 0) {
+            return measured
+        }
+        return CGRect(x: leading, y: 0, width: max(0, size.width - leading - trailing), height: size.height)
     }
 
     private func conversationContent(
@@ -244,6 +291,7 @@ public struct RedEyeRootView: View {
             .layoutPriority(2)
         }
         .padding(.leading, headerMetrics.leadingClearance + 16)
+        .animation(panelAnimation, value: layout.conversations)
         .padding(.trailing, 12)
         .frame(height: headerMetrics.height)
         .background { dragRegion }

@@ -51,7 +51,7 @@ Prefer layout, micro-charts, tabular numbers, and SF Symbols with text alternati
 | Conversation | Takes remaining width; protect 480 pt minimum for reading and typing. Cap prose line length on a wide display; code can scroll horizontally. The transcript scrolls independently of the bottom-anchored composer. |
 | Session Info | Collapsed on first launch; when opened, start at 290 pt and allow roughly 240–400 pt. Scrolls independently and is not a second transcript. |
 
-On narrowing, give up the inspector first, then the library, before squeezing the editor. This temporary collapse does not overwrite the user's visibility choices. Explicitly showing a panel takes priority over the other side; if even one panel will not fit beside the editor, present that panel as a dismissible overlay on its own edge. Growing the window restores the requested layout. A toggle does not change conversation, draft, transcript anchor, or live session state. If focus was inside a panel being hidden, return it to the composer.
+On narrowing, give up the inspector first, then the library, before squeezing the editor. This temporary collapse does not overwrite the user's visibility choices. Explicitly showing a panel takes priority over the other side; if even one panel will not fit beside the editor, present that panel as a dismissible overlay on its own edge. Growing the window restores the requested layout. A toggle does not change conversation, draft, transcript anchor, or live session state. Resizing keeps a focused composer focused and preserves its insertion point or selection, even when both panels are hidden. If focus was inside a panel being hidden, return it to the composer.
 
 ## 2. Window chrome and conversation header
 

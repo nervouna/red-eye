@@ -124,6 +124,77 @@ struct NativeCompositionTests {
         #expect(!window.isVisible)
     }
 
+    @Test func nativeComposerKeepsEditingPositionThroughSplitResize() async throws {
+        let draft = "A🧭 north trail"
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Offscreen draft started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(draftText: draft, preferences: .init(showConversations: false, showSessionInfo: false),
+                                preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let handle = state.activeDraftHandle
+        let host = NSHostingView(rootView: RedEyeRootView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 1280, height: 660))
+        defer { window.contentView = nil }
+
+        func composer() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
+        }
+
+        func resize(to width: CGFloat, paneCount: Int = 1, text: String? = nil) async throws -> NSTextView {
+            window.setContentSize(NSSize(width: width, height: 660))
+            try await settleLayout(in: host, description: "composer at \(width) pt, \(paneCount) panes") {
+                guard let editor = composer(), let split = splitView(in: host) else { return false }
+                return state.windowWidth == width && split.arrangedSubviews.count == paneCount
+                    && host.convert(split.bounds, from: split).maxX <= width
+                    && host.convert(editor.bounds, from: editor).maxX <= width && (text == nil || editor.string == text)
+            }
+            return try #require(composer())
+        }
+
+        let cases = [
+            (width: CGFloat(700), selection: NSRange(location: 4, length: 5), insertion: "south", expected: "A🧭 south trail"),
+            (width: CGFloat(1280), selection: NSRange(location: 12, length: 0), insertion: "-", expected: "A🧭 north tr-ail")
+        ]
+        var editor = try await resize(to: 1280, text: draft)
+        for item in cases {
+            state.draftText = draft
+            try await settleLayout(in: host, description: "original draft") { editor.string == draft }
+            try #require(window.makeFirstResponder(editor))
+            try #require(window.firstResponder === editor)
+            editor.setSelectedRange(item.selection)
+            try #require(editor.selectedRange() == item.selection)
+
+            editor = try await resize(to: item.width, text: draft)
+            #expect(window.firstResponder === editor)
+            #expect(editor.selectedRange() == item.selection)
+            editor.insertText(item.insertion, replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(editor.string == item.expected)
+            #expect(state.draftText == item.expected)
+            #expect(state.activeDraftHandle == handle)
+        }
+
+        state.draftText = draft
+        state.preferences.showConversations = true
+        editor = try await resize(to: 1280, paneCount: 2, text: draft)
+        try #require(window.makeFirstResponder(editor))
+        editor.setMarkedText("候補", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: 4, length: 5))
+        try #require(editor.hasMarkedText())
+        editor = try await resize(to: 480)
+        #expect(window.firstResponder === editor)
+        #expect(editor.hasMarkedText())
+        #expect(editor.markedRange() == NSRange(location: 4, length: 2))
+        #expect(editor.string == "A🧭 候補 trail")
+        #expect(state.draftText == draft)
+        editor.insertText("南", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!editor.hasMarkedText())
+        #expect(editor.string == "A🧭 南 trail")
+        #expect(state.draftText == "A🧭 南 trail")
+        #expect(state.activeDraftHandle == handle)
+        #expect(!window.isVisible)
+    }
+
     @Test func nativeScrollReadingPositionSurvivesSplitChanges() async throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)
