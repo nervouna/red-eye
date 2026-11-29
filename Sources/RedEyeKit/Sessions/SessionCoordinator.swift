@@ -637,6 +637,7 @@ public final class SessionCoordinator {
         execute(effects)
         if live.historyOversizeBlocked,
            live.needsDeferredReconciliation,
+           !(live.historyTruncated && !live.authoritativeRows.isEmpty),
            live.workerPhase == .ready,
            live.runPhase == .idle,
            !live.isReconcilingHistory,
@@ -739,30 +740,44 @@ public final class SessionCoordinator {
                 }
                 localHistoryTask = nil
                 if live.activityRevision != startedRevision {
-                    if live.workerPhase == .ready && live.runPhase == .idle {
-                        live.needsDeferredReconciliation = false
-                        startLocalHistoryFallback(
-                            sessionFile: sessionFile,
-                            generation: generation,
-                            workerGeneration: workerGeneration
-                        )
-                    } else {
-                        live.isReconcilingHistory = false
-                        live.needsDeferredReconciliation = true
-                        publish()
+                    let skipBecauseAlreadyTruncated = result.truncated
+                        && live.historyTruncated
+                        && !live.authoritativeRows.isEmpty
+                    if !skipBecauseAlreadyTruncated {
+                        if live.workerPhase == .ready && live.runPhase == .idle {
+                            live.needsDeferredReconciliation = false
+                            startLocalHistoryFallback(
+                                sessionFile: sessionFile,
+                                generation: generation,
+                                workerGeneration: workerGeneration
+                            )
+                        } else {
+                            live.isReconcilingHistory = false
+                            live.needsDeferredReconciliation = true
+                            publish()
+                        }
+                        return
                     }
-                    return
                 }
-                live.entriesById = result.entriesById
-                live.activeLeafId = result.leafId
-                if let lastEntryId = result.lastEntryId {
-                    live.lastAppendedEntryId = lastEntryId
+                let coversActiveLeaf = live.activeLeafId.map { result.entriesById[$0] != nil } ?? false
+                let shouldAdoptSnapshot = !result.truncated
+                    || live.authoritativeRows.isEmpty
+                    || result.entriesById.count > live.entriesById.count
+                    || coversActiveLeaf
+                if shouldAdoptSnapshot {
+                    live.entriesById = result.entriesById
+                    live.activeLeafId = result.leafId
+                    if let lastEntryId = result.lastEntryId {
+                        live.lastAppendedEntryId = lastEntryId
+                    }
+                    live.authoritativeRows = SessionReconciler.projectActiveBranch(
+                        entriesById: result.entriesById,
+                        leafId: result.leafId
+                    )
                 }
-                live.authoritativeRows = SessionReconciler.projectActiveBranch(
-                    entriesById: result.entriesById,
-                    leafId: result.leafId
-                )
-                live.streamingOverlay.clear()
+                if !result.truncated {
+                    live.streamingOverlay.clear()
+                }
                 live.isReconcilingHistory = false
                 live.needsDeferredReconciliation = false
                 live.historyTruncated = result.truncated

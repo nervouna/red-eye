@@ -489,6 +489,85 @@ struct SessionCoordinatorTests {
         await session.shutdown()
     }
 
+    @Test func truncatedLocalFallbackPreservesStreamingOverlayAndSkipsRepeatedReads() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        let workspace = root.appending(path: "workspace")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sessionFile = root.appending(path: "truncated-local.jsonl")
+        let timestamp = "2026-01-01T00:00:00.000Z"
+        var body = try JSONSerialization.data(withJSONObject: [
+            "type": "session", "version": 3, "id": "sess-truncated", "timestamp": timestamp, "cwd": workspace.path
+        ])
+        body.append(10)
+        for (id, parent, text) in [
+            ("seed-0", NSNull() as Any, "First prefix message"),
+            ("seed-1", "seed-0" as Any, "Second message past cap")
+        ] {
+            let line = try JSONSerialization.data(withJSONObject: [
+                "type": "message",
+                "id": id,
+                "parentId": parent,
+                "message": ["role": "user", "content": text]
+            ])
+            body.append(line)
+            body.append(10)
+        }
+        try body.write(to: sessionFile)
+
+        actor ReadCounter {
+            private(set) var count = 0
+            func increment() { count += 1 }
+        }
+
+        let counter = ReadCounter()
+        let canonicalFile = SessionRegistry.canonicalSessionFileURL(sessionFile)
+        let worker = ConversationWorker(generation: 1, sessionFile: canonicalFile, holdGetEntries: true)
+        let session = SessionCoordinator { _, _ in worker }
+        session.localHistoryReader = { url in
+            await counter.increment()
+            return try await LocalSessionHistoryReader.read(from: url, maxEntries: 1)
+        }
+
+        session.resumeSavedSession(sessionFile: sessionFile, workingDirectory: workspace)
+        try await eventually {
+            await worker.getEntriesCount == 1 && session.state.pendingReconciliationCommandId != nil
+        }
+
+        await worker.emit(.agentStart)
+        await worker.emit(.messageEnd(message: .object([
+            "role": .string("assistant"),
+            "content": .array([.object(["type": .string("text"), "text": .string("Live tail message")])])
+        ])))
+        try await eventually {
+            session.state.streamingOverlay.rows.count == 1 && session.state.runPhase == .working
+        }
+
+        await worker.emitFramingError(.recordTooLarge(byteCount: 20_000_000, limit: JSONLFramer.defaultMaxRecordBytes))
+        try await eventually {
+            session.state.historyTruncated && !session.state.isReconcilingHistory
+        }
+
+        #expect(session.state.authoritativeRows.map(\.id) == [.entry("seed-0")])
+        #expect(session.state.streamingOverlay.rows.count == 1)
+        #expect(session.state.timelineRows.count == 2)
+        #expect(session.state.historyOversizeBlocked == true)
+
+        await worker.emit(.agentSettled(aborted: false))
+        await worker.emit(.entryAppended(entry: .object(["id": .string("live-1")])))
+        try await eventually {
+            session.state.runPhase == .idle
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(await counter.count == 1)
+        #expect(session.state.streamingOverlay.rows.count == 1)
+        #expect(session.state.timelineRows.count == 2)
+
+        await session.shutdown()
+    }
+
     private func savedConversation(in root: URL, workspace: URL) throws -> URL {
         let timestamp = "2026-01-01T00:00:00.000Z"
         let records: [[String: Any]] = [
