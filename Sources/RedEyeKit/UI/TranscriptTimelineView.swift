@@ -9,24 +9,22 @@ struct TranscriptTimelineView: View {
         case timeline
     }
 
-    private static let bottomAnchorID = "transcript-bottom-anchor"
+    private typealias Target = TranscriptReadingState.Target
 
     let session: SessionCoordinator
     let query: String
-    let restoredOffset: CGFloat?
+    let reading: TranscriptReadingState
     let showThinking: Bool
-    let toolExpansion: ToolExpansion
     let navigation: TranscriptNavigation?
     @Binding var selection: TimelineRowIdentity?
     let inspect: () -> Void
     let window: WindowState
     let insertStarter: (ComposerStarter) -> Void
-    let saveOffset: (CGFloat?) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var didRestoreOffset = false
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition(idType: Target.self)
     @State private var followsTail = true
     @State private var userScrolling = false
+    @State private var viewport = TranscriptViewport()
 
     static func displayMode(for state: SessionTranscript, isReconcilingHistory: Bool) -> DisplayMode {
         if state.rows.isEmpty && state.tools.isEmpty && !state.historyTruncated && state.directShellCommandId == nil {
@@ -51,7 +49,11 @@ struct TranscriptTimelineView: View {
                 insertStarter: insertStarter
             )
         case .timeline:
-            timeline(state, rows: rows)
+            GeometryReader { geometry in
+                if geometry.size.height > 0 {
+                    timeline(state, rows: rows)
+                }
+            }
         }
     }
 
@@ -65,13 +67,14 @@ struct TranscriptTimelineView: View {
                             title: "Older History Unavailable",
                             text: "This history exceeds the RPC record limit. Open the session in Pi to see the complete history."
                         )
+                        .id(Target.historyNotice)
                     }
                     ForEach(rows) { row in
                         if !projection.isJoinedResult(row), state.rowMatches(row, query: query) {
                             let tools = projection.cards(for: row)
-                            TranscriptRowView(row: row, tools: tools, showThinking: showThinking, toolExpansion: toolExpansion)
+                            TranscriptRowView(row: row, tools: tools, showThinking: showThinking, reading: reading)
                                 .equatable()
-                                .id(row.id)
+                                .id(Target.row(row.id))
                                 .background(selection == row.id ? RedEyeBrand.accent.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
                                 .simultaneousGesture(TapGesture().onEnded { selection = row.id })
                                 .contextMenu {
@@ -84,8 +87,9 @@ struct TranscriptTimelineView: View {
                         }
                     }
                     ForEach(projection.standalone) { tool in
-                        ToolStepCardView(card: tool, expansion: toolExpansion)
+                        ToolStepCardView(card: tool, reading: reading)
                             .equatable()
+                            .id(Target.tool(tool.id))
                     }
                     if state.directShellCommandId != nil {
                         ShellExecutionCardView(
@@ -98,100 +102,145 @@ struct TranscriptTimelineView: View {
                             isRunning: true
                         )
                         .frame(maxWidth: 720, alignment: .leading)
+                        .id(Target.shell)
                     }
                     Color.clear
                         .frame(height: 1)
-                        .id(Self.bottomAnchorID)
+                        .id(Target.bottom)
                 }
                 .scrollTargetLayout()
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
                 .padding(16)
             }
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .scrollPosition($position)
+            .defaultScrollAnchor(query.isEmpty && reading.anchor != nil ? nil : .bottom, for: .initialOffset)
+            .scrollPosition($position, anchor: .top)
             .onChange(of: navigation) {
                 guard let navigation else { return }
-                navigate(navigation.destination, state: state, rows: rows, projection: projection)
+                navigate(navigation.destination, state: state, rows: rows, projection: projection, proxy: proxy)
             }
-            .onChange(of: rows.isEmpty, initial: true) {
-                if !didRestoreOffset, !rows.isEmpty, let restoredOffset {
-                    didRestoreOffset = true
-                    followsTail = false
-                    position.scrollTo(y: restoredOffset)
-                    return
+            .onAppear {
+                viewport.firstVisible = nil
+                if let anchor = reading.anchor, query.isEmpty {
+                    restore(anchor)
+                } else if followsTail {
+                    proxy.scrollTo(Target.bottom, anchor: .bottom)
                 }
-                if !rows.isEmpty, followsTail, restoredOffset == nil {
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+            }
+            .onChange(of: query) {
+                viewport.restoringTarget = nil
+                if query.isEmpty, let anchor = reading.anchor {
+                    restore(anchor)
                 }
             }
             .onChange(of: rows.last?.id) {
                 guard !rows.isEmpty, followsTail, !userScrolling else { return }
-                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                proxy.scrollTo(Target.bottom, anchor: .bottom)
             }
             .onScrollPhaseChange { _, phase, context in
                 if phase == .idle, userScrolling {
-                    followsTail = Self.isNearBottom(context.geometry)
                     userScrolling = false
-                    if query.isEmpty { saveOffset(followsTail ? nil : context.geometry.visibleRect.minY) }
+                    remember(ScrollExtent(context.geometry))
                 } else if phase == .interacting || phase == .decelerating {
                     userScrolling = true
+                    viewport.restoringTarget = nil
                 }
             }
-            .onScrollGeometryChange(for: ScrollExtent.self) { geometry in
-                ScrollExtent(height: geometry.contentSize.height, bottom: geometry.visibleRect.maxY)
-            } action: { old, new in
-                if old.height != new.height {
-                    if followsTail, !userScrolling { position.scrollTo(edge: .bottom) }
-                } else if old.bottom != new.bottom, position.isPositionedByUser {
-                    followsTail = new.height - new.bottom <= 36
+            .onScrollTargetVisibilityChange(idType: Target.self, threshold: 0.01) { ids in
+                guard let first = ids.first(where: { $0 != .bottom }) else { return }
+                if let restoring = viewport.restoringTarget {
+                    guard ids.contains(restoring) else { return }
+                    viewport.restoringTarget = nil
+                } else if !followsTail, ids.contains(.bottom),
+                          let previous = viewport.firstVisible, previous != first {
+                    resumeFollowing()
+                }
+                viewport.firstVisible = first
+                if query.isEmpty, !followsTail { reading.anchor = first }
+            }
+            .onScrollGeometryChange(for: ScrollExtent.self, of: ScrollExtent.init) { old, new in
+                if old.size.width != new.size.width, !followsTail, !userScrolling,
+                   query.isEmpty, let anchor = reading.anchor {
+                    if position.viewID(type: Target.self) != anchor { restore(anchor) }
+                } else if old.size == new.size, viewport.restoringTarget == nil, old.top != new.top,
+                          userScrolling || (!followsTail && new.isNearBottom && new.top > old.top)
+                            || (old.height == new.height && (old.isNearBottom || !followsTail)) {
+                    remember(new)
+                } else if old.height != new.height || old.size != new.size {
+                    if followsTail, !userScrolling { proxy.scrollTo(Target.bottom, anchor: .bottom) }
                 }
             }
             .overlay(alignment: .bottom) {
-                if !followsTail {
-                    Button {
-                        jumpToLatest()
-                    } label: {
-                        Label("Jump to Latest", systemImage: "arrow.down")
-                            .font(.callout.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
-                            }
-                            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                ZStack {
+                    if !followsTail {
+                        Button { jumpToLatest(proxy) } label: {
+                            Label("Jump to Latest", systemImage: "arrow.down")
+                                .font(.callout.weight(.medium))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+                                }
+                                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 12)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
                     }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 12)
-                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .bottom)))
                 }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: followsTail)
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: followsTail)
         }
     }
 
-    private func jumpToLatest() {
-        followsTail = true
-        if query.isEmpty { saveOffset(nil) }
+    private func restore(_ anchor: Target) {
+        followsTail = false
+        viewport.restoringTarget = viewport.firstVisible == anchor ? nil : anchor
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            position.scrollTo(id: anchor, anchor: .top)
+        }
+    }
+
+    private func remember(_ extent: ScrollExtent) {
+        if extent.isNearBottom {
+            resumeFollowing()
+        } else {
+            if followsTail { followsTail = false }
+            if query.isEmpty { reading.anchor = viewport.firstVisible }
+        }
+    }
+
+    private func resumeFollowing() {
+        if !followsTail {
+            followsTail = true
+            position = ScrollPosition(idType: Target.self)
+        }
+        viewport.restoringTarget = nil
+        if query.isEmpty { reading.anchor = nil }
+    }
+
+    private func jumpToLatest(_ proxy: ScrollViewProxy) {
+        resumeFollowing()
         if reduceMotion {
-            position.scrollTo(edge: .bottom)
+            proxy.scrollTo(Target.bottom, anchor: .bottom)
         } else {
             withAnimation(.easeInOut(duration: 0.2)) {
-                position.scrollTo(edge: .bottom)
+                proxy.scrollTo(Target.bottom, anchor: .bottom)
             }
         }
     }
 
-    private func navigate(_ destination: TranscriptDestination, state: SessionTranscript, rows: [TimelineRow], projection: ToolProjection) {
+    private func navigate(_ destination: TranscriptDestination, state: SessionTranscript, rows: [TimelineRow], projection: ToolProjection, proxy: ScrollViewProxy) {
         if destination == .latest {
-            jumpToLatest()
+            jumpToLatest(proxy)
             return
         }
         let promptsOnly = destination == .nextPrompt || destination == .previousPrompt
         let backward = destination == .previousPrompt || destination == .previousMatch
-        let current = position.viewID(type: TimelineRowIdentity.self)
-        let currentIndex = current.flatMap { anchor in rows.firstIndex { $0.id == anchor } }
+        let currentIndex = rows.firstIndex { Target.row($0.id) == viewport.firstVisible }
         let matching = rows.indices.filter { index in
             let row = rows[index]
             if promptsOnly && row.role != .user { return false }
@@ -201,12 +250,9 @@ struct TranscriptTimelineView: View {
         if backward { target = matching.last { $0 < (currentIndex ?? rows.count) } ?? matching.last }
         else { target = matching.first { $0 > (currentIndex ?? -1) } ?? matching.first }
         guard let target else { return }
-        followsTail = false
-        position.scrollTo(id: rows[target].id, anchor: .top)
-    }
-
-    private static func isNearBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY <= 36
+        let anchor = Target.row(rows[target].id)
+        if query.isEmpty { reading.anchor = anchor }
+        restore(anchor)
     }
 }
 
@@ -226,7 +272,21 @@ extension TimelineRow {
 
 private struct ScrollExtent: Equatable {
     let height: CGFloat
-    let bottom: CGFloat
+    let top: CGFloat
+    let size: CGSize
+
+    init(_ geometry: ScrollGeometry) {
+        height = geometry.contentSize.height
+        top = geometry.visibleRect.minY
+        size = geometry.containerSize
+    }
+
+    var isNearBottom: Bool { height - top - size.height <= 36 }
+}
+
+private final class TranscriptViewport {
+    var firstVisible: TranscriptReadingState.Target?
+    var restoringTarget: TranscriptReadingState.Target?
 }
 
 enum ToolLogTarget {
@@ -331,7 +391,7 @@ private struct TranscriptRowView: View, Equatable {
     let row: TimelineRow
     let tools: [String: ToolCardModel]
     let showThinking: Bool
-    let toolExpansion: ToolExpansion
+    let reading: TranscriptReadingState
 
     var body: some View {
         switch row.content {
@@ -368,7 +428,7 @@ private struct TranscriptRowView: View, Equatable {
                     status: failed ? .failed : .finished,
                     presentation: ToolStepPresentation.build(toolName: name, arguments: nil, argumentsText: "")
                 ),
-                expansion: toolExpansion
+                reading: reading
             )
             .frame(maxWidth: 720, alignment: .leading)
         case let .bashExecution(command, output, exitCode, cancelled, truncated, excluded):
@@ -389,10 +449,10 @@ private struct TranscriptRowView: View, Equatable {
             TimelineNoticeBanner(title: ToolStepPresentation.humanizeIdentifier(type), text: text)
                 .frame(maxWidth: 720, alignment: .leading)
         case let .branchSummary(text, _):
-            EditorialSummaryDivider(title: "Branched from earlier message", summary: text)
+            EditorialSummaryDivider(title: "Branched from earlier message", summary: text, row: row.id, reading: reading)
                 .frame(maxWidth: 720, alignment: .leading)
         case let .compactionSummary(text, _):
-            EditorialSummaryDivider(title: "Earlier conversation summarized", summary: text)
+            EditorialSummaryDivider(title: "Earlier conversation summarized", summary: text, row: row.id, reading: reading)
                 .frame(maxWidth: 720, alignment: .leading)
         case let .errorBanner(message, aborted):
             if aborted {
@@ -412,11 +472,11 @@ private struct TranscriptRowView: View, Equatable {
                 return true
             }) { block in
                 if let card = tools[block.id] {
-                    ToolStepCardView(card: card, expansion: toolExpansion)
+                    ToolStepCardView(card: card, reading: reading)
                         .equatable()
                         .frame(maxWidth: 720, alignment: .leading)
                 } else {
-                    TranscriptBlockView(block: block, streaming: streaming).equatable()
+                    TranscriptBlockView(block: block, streaming: streaming, reading: reading).equatable()
                 }
             }
         }
@@ -497,13 +557,14 @@ private struct TurnContainerView<Content: View>: View {
 private struct TranscriptBlockView: View, Equatable {
     let block: ContentBlock
     let streaming: Bool
+    let reading: TranscriptReadingState
 
     var body: some View {
         switch block {
         case let .text(_, text):
             MarkdownBlockView(text: text, isStreaming: streaming).equatable()
-        case let .thinking(_, thinking):
-            ThinkingDisclosureView(thinking: thinking, isStreaming: streaming)
+        case let .thinking(id, thinking):
+            ThinkingDisclosureView(id: id, thinking: thinking, isStreaming: streaming, reading: reading)
         case let .image(_, data, mimeType):
             BoundedImagePreview(data: data, mimeType: mimeType)
         case .toolCall:
@@ -513,11 +574,14 @@ private struct TranscriptBlockView: View, Equatable {
 }
 
 private struct ThinkingDisclosureView: View {
+    let id: String
     let thinking: String
     let isStreaming: Bool
+    let reading: TranscriptReadingState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
-    @State private var isExpanded = false
+
+    private var isExpanded: Bool { reading.expandedThoughts.contains(id) }
 
     private var label: String {
         isStreaming ? "Thinking…" : "Thought"
@@ -527,10 +591,10 @@ private struct ThinkingDisclosureView: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 if reduceMotion {
-                    isExpanded.toggle()
+                    reading.toggleThought(id)
                 } else {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        isExpanded.toggle()
+                        reading.toggleThought(id)
                     }
                 }
             } label: {
@@ -573,8 +637,11 @@ private struct ThinkingDisclosureView: View {
 private struct EditorialSummaryDivider: View {
     let title: String
     let summary: String
+    let row: TimelineRowIdentity
+    let reading: TranscriptReadingState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = false
+
+    private var isExpanded: Bool { reading.expandedSummaries.contains(row) }
 
     private var hasSummary: Bool {
         !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -590,10 +657,10 @@ private struct EditorialSummaryDivider: View {
                 if hasSummary {
                     Button {
                         if reduceMotion {
-                            isExpanded.toggle()
+                            reading.toggleSummary(row)
                         } else {
                             withAnimation(.easeInOut(duration: 0.16)) {
-                                isExpanded.toggle()
+                                reading.toggleSummary(row)
                             }
                         }
                     } label: {

@@ -27,11 +27,6 @@ struct ContextRefreshKey: Equatable {
     }
 }
 
-struct ToolExpansion: Equatable {
-    var revision = 0
-    var expanded = false
-}
-
 enum TranscriptDestination {
     case latest, nextPrompt, previousPrompt, nextMatch, previousMatch
 }
@@ -251,7 +246,7 @@ extension WindowState {
     }
 
     func setAllToolResultsExpanded(_ expanded: Bool) {
-        toolExpansion = ToolExpansion(revision: toolExpansion.revision + 1, expanded: expanded)
+        transcriptReading.setToolsExpanded(expanded)
     }
 
     func showReleaseNotes() async {

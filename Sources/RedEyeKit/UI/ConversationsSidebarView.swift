@@ -169,7 +169,7 @@ public struct ConversationsSidebarView: View {
             }
             if windowState.pendingOpen != nil {
                 ProgressView().controlSize(.mini).accessibilityLabel("Opening conversation…")
-            } else if !windowState.libraryDiscoveryComplete {
+            } else if windowState.activeLibraryScans > 0 && !windowState.libraryDiscoveryComplete {
                 ProgressView().controlSize(.mini).accessibilityLabel("Loading history…")
             }
             if let error = windowState.libraryError {

@@ -21,14 +21,11 @@ public struct ConversationWorkspaceView: View {
                 workspaceHeader(session)
             }
             TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
-                                   restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle],
-                                   showThinking: windowState.showThinking, toolExpansion: windowState.toolExpansion,
+                                   reading: windowState.transcriptReading, showThinking: windowState.showThinking,
                                    navigation: windowState.transcriptNavigation, selection: $windowState.transcriptSelection,
                                    inspect: { windowState.presentation = .transcriptOutput },
                                    window: windowState,
-                                   insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) }) {
-                windowState.transcriptAnchors[session.librarySummary.handle] = $0
-            }
+                                   insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) })
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             ConversationInputView(windowState: windowState, session: session, starterRequest: starterRequest) {
@@ -428,6 +425,7 @@ private struct ConversationInputView: View {
     private func composerFooter(_ state: SessionControls) -> some View {
         let shell = state.draftText.hasPrefix("!")
         let showsThinking = state.workerPhase != .ready || session.selectedModel?["reasoning"]?.boolValue != false
+        let usage = session.contextUsage
         return HStack(spacing: 4) {
             attachmentMenu
             modelPicker(showsThinking: showsThinking)
@@ -436,13 +434,8 @@ private struct ConversationInputView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             Spacer(minLength: 4)
-            if state.workerPhase == .ready || session.contextUsage.isAvailable || session.contextUsage.lifetimeUsage != nil {
-                ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
-            } else {
-                Button("Show Context Details", systemImage: "sidebar.right") { windowState.showSessionInfo(atContext: true) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(ComposerControlStyle())
-                    .help("Show Context Details")
+            if usage.hasUsageMetrics {
+                ContextRing(snapshot: usage) { windowState.showSessionInfo(atContext: true) }
             }
             if state.directShellCommandId != nil {
                 Button { session.stopDirectShell() } label: {

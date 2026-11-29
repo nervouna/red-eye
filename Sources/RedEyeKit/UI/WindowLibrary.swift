@@ -13,6 +13,8 @@ extension WindowState {
 
     func discoverLibrary() async {
         guard canDiscoverLibrary, !libraryDiscoveryComplete, !Task.isCancelled else { return }
+        activeLibraryScans += 1
+        defer { activeLibraryScans -= 1 }
         let revision = libraryScanRevision
         do {
             try await Task.sleep(for: .milliseconds(120))
@@ -100,7 +102,7 @@ extension WindowState {
         }
         for path in pins.union(preferences.recentReferences).subtracting(removedLibraryPaths) where saved[path] == nil {
             if libraryDiscoveryComplete && !pins.contains(path) { continue }
-            let file = URL(fileURLWithPath: path)
+            let file = URL(filePath: path, directoryHint: .notDirectory)
             let identity = LibrarySessionIdentity.saved(profileRoot: file.deletingLastPathComponent().path, canonicalFilePath: path)
             saved[path] = LibraryConversationRow(identity: identity, sessionFile: file, title: file.lastPathComponent,
                                                  isPinned: pins.contains(path), status: .saved, lastUpdated: .distantPast,
@@ -177,14 +179,51 @@ extension WindowState {
         let selection = librarySelectionRevision
         await coordinator.waitForParking()
         guard !Task.isCancelled, selection == librarySelectionRevision else { return }
+        let aliases = await savedReferenceAliases(for: canonicalFile.path)
+        guard !Task.isCancelled, selection == librarySelectionRevision else { return }
+        coalesceSavedReferences(aliases, into: canonicalFile.path)
         coordinator.previewSavedSession(sessionFile: canonicalFile, workingDirectory: directory)
         await coordinator.waitForPreviewLoad()
         guard !Task.isCancelled, selection == librarySelectionRevision else { return }
+        explicitlyOpenedWorkspace = workspaceExists ? coordinator.librarySummary.handle : nil
+        presentedInspector?.select(inspectorContext)
         if let error = coordinator.controls.lastError, coordinator.transcript.rows.isEmpty {
             libraryError = error
         } else {
             rememberRecent(canonicalFile.path)
         }
+    }
+
+    private func savedReferenceAliases(for path: String) async -> Set<String> {
+        let otherReferences = Set(preferences.pinnedReferences + preferences.recentReferences).subtracting([path])
+        guard !otherReferences.isEmpty else { return [] }
+        let resolution = Task.detached(priority: .userInitiated) {
+            otherReferences.filter { reference in
+                !Task.isCancelled && reference.hasPrefix("/")
+                    && LibrarySessionIdentity.canonicalPath(for: URL(fileURLWithPath: reference)) == path
+            }
+        }
+        return await withTaskCancellationHandler {
+            await resolution.value
+        } onCancel: {
+            resolution.cancel()
+        }
+    }
+
+    private func coalesceSavedReferences(_ aliases: Set<String>, into path: String) {
+        guard !aliases.isEmpty else { return }
+        func coalesce(_ references: [String]) -> [String] {
+            var seenCanonical = false
+            return references.compactMap { reference in
+                guard aliases.contains(reference) || reference == path else { return reference }
+                guard !seenCanonical else { return nil }
+                seenCanonical = true
+                return path
+            }
+        }
+        preferences.pinnedReferences = coalesce(preferences.pinnedReferences)
+        preferences.recentReferences = coalesce(preferences.recentReferences)
+        persistPreferences()
     }
 
     func togglePin(_ row: LibraryConversationRow) {

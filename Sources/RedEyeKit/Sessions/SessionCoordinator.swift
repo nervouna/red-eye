@@ -1307,8 +1307,11 @@ public final class SessionCoordinator {
     }
 
     private func publishLibrarySummary() {
+        let fileModifiedAt = previewFileStamp?.canonicalPath == live.sessionFile?.path
+            ? previewFileStamp?.modificationDate : nil
         let summary = LibrarySessionSummary(live, createdAt: createdAt, lastActivity: lastLibraryActivity,
-                                            hasWorker: ownsWorker || live.workerPhase == .starting)
+                                            hasWorker: ownsWorker || live.workerPhase == .starting,
+                                            fileModifiedAt: fileModifiedAt)
         if librarySummary != summary { librarySummary = summary }
     }
 

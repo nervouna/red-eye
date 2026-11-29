@@ -71,7 +71,7 @@ struct InspectorAndMenuTests {
             throw CancellationError()
         }
         let handle = SessionHandle()
-        _ = registry.coordinator(for: handle, workingDirectory: URL(fileURLWithPath: "/dormant"))
+        _ = registry.coordinator(for: handle, workingDirectory: FileManager.default.temporaryDirectory)
         let window = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
         let inspector = WindowInspector(loadGit: { _, _ in
             Issue.record("Dormant inspector started Git")
@@ -83,10 +83,44 @@ struct InspectorAndMenuTests {
             Issue.record("Dormant inspector started gh")
             throw CancellationError()
         })
+        #expect(window.workspaceExists)
+        #expect(window.inspectorContext == nil)
         await inspector.refreshGit(for: window.inspectorContext)?.value
         await inspector.lookupPullRequests(for: window.inspectorContext)?.value
         #expect(window.session.controls.workerPhase == .dormant)
         #expect(!window.canInspectPi)
+    }
+
+    @Test(arguments: [true, false])
+    func activatingSavedPreviewEnablesInspectorOnlyForExistingWorkspace(workspaceExists: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = workspaceExists ? root : root.appending(path: "missing", directoryHint: .isDirectory)
+        let file = root.appending(path: "saved.jsonl")
+        let header = try JSONEncoder().encode(["type": "session", "id": "saved", "cwd": directory.path])
+        try (header + Data("\n".utf8)).write(to: file)
+        let row = LibraryConversationRow(
+            identity: .saved(profileRoot: root.path, canonicalFilePath: file.path),
+            sessionFile: file, title: "Saved Preview", status: .saved, lastUpdated: .distantPast
+        )
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Activating a saved preview started Pi")
+            throw CancellationError()
+        }
+        let window = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        #expect(window.inspectorContext == nil)
+
+        await window.activateLibraryRow(row)
+
+        #expect(window.isSelected(row))
+        #expect(window.session.controls.workingDirectory?.path == directory.path)
+        #expect(window.session.controls.workerPhase == .dormant)
+        #expect(!window.session.ownsWorker)
+        let expectedContext = WorkspaceLookupContext(
+            sessionHandle: window.activeDraftHandle, directoryPath: directory.path, sessionID: "saved"
+        )
+        #expect(window.inspectorContext == (workspaceExists ? expectedContext : nil))
     }
 
     @Test func treeFiltersSearchAndRetainsFoldBoundaries() throws {

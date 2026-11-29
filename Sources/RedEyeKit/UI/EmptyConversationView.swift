@@ -18,6 +18,7 @@ struct EmptyConversationView: View {
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
                     Button("Choose Project Folder…") { window.chooseWorkspace() }
+                        .controlSize(.large)
                         .buttonStyle(.borderedProminent)
                         .tint(RedEyeBrand.accent)
                     RecentFoldersView(window: window)

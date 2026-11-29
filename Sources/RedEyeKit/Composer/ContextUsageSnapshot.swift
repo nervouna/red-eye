@@ -89,6 +89,10 @@ public struct ContextUsageSnapshot: Equatable, Hashable, Sendable {
         percent != nil
     }
 
+    var hasUsageMetrics: Bool {
+        percent != nil || usedTokens != nil || lifetimeUsage != nil
+    }
+
     public var ringDisplayText: String {
         guard let percent else {
             return "-"

@@ -651,24 +651,24 @@ struct ToolCardModel: Equatable, Identifiable {
 
 struct ToolStepCardView: View, Equatable {
     let card: ToolCardModel
-    let expansion: ToolExpansion
+    let reading: TranscriptReadingState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.displayScale) private var displayScale
-    @State private var expanded = false
+    private var expanded: Bool { reading.isToolExpanded(card.id) }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.card == rhs.card && lhs.expansion == rhs.expansion
+        lhs.card == rhs.card && lhs.reading == rhs.reading
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Button {
                 if reduceMotion {
-                    expanded.toggle()
+                    reading.toggleTool(card.id)
                 } else {
                     withAnimation(.easeInOut(duration: 0.16)) {
-                        expanded.toggle()
+                        reading.toggleTool(card.id)
                     }
                 }
             } label: {
@@ -727,9 +727,6 @@ struct ToolStepCardView: View, Equatable {
                         .modifier(ToolStepGuide(lineWidth: 1 / displayScale))
                 }
             }
-        }
-        .onChange(of: expansion, initial: true) {
-            expanded = expansion.expanded
         }
     }
 
@@ -967,43 +964,33 @@ private struct ToolPathHeader: View {
 
 private struct InlineDiffCardView: View {
     let edits: [ToolEditChange]
-    @State private var cachedEdits: [ToolEditChange]?
-    @State private var hunks: [DiffHunk] = []
-
     var body: some View {
-        Group {
-            if !hunks.isEmpty {
-                ScrollView(.horizontal) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(hunks.indices, id: \.self) { hunkIndex in
-                            if hunkIndex > 0 {
-                                Rectangle()
-                                    .fill(RedEyeBrand.hairline)
-                                    .frame(height: 1)
-                                    .padding(.vertical, 4)
-                            }
-                            ForEach(hunks[hunkIndex].lines.indices, id: \.self) { lineIndex in
-                                let line = hunks[hunkIndex].lines[lineIndex]
-                                diffLineRow(line)
-                            }
+        let hunks = InlineDiffBuilder.buildHunks(for: edits)
+        if !hunks.isEmpty {
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(hunks.indices, id: \.self) { hunkIndex in
+                        if hunkIndex > 0 {
+                            Rectangle()
+                                .fill(RedEyeBrand.hairline)
+                                .frame(height: 1)
+                                .padding(.vertical, 4)
+                        }
+                        ForEach(hunks[hunkIndex].lines.indices, id: \.self) { lineIndex in
+                            diffLineRow(hunks[hunkIndex].lines[lineIndex])
                         }
                     }
-                    .padding(.vertical, 4)
-                    .frame(minWidth: 420, alignment: .leading)
                 }
-                .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 7))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7)
-                        .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .textSelection(.enabled)
+                .padding(.vertical, 4)
+                .frame(minWidth: 420, alignment: .leading)
             }
-        }
-        .onChange(of: edits, initial: true) { _, newEdits in
-            guard cachedEdits != newEdits else { return }
-            cachedEdits = newEdits
-            hunks = InlineDiffBuilder.buildHunks(for: newEdits)
+            .background(RedEyeBrand.canvasSurface, in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(RedEyeBrand.hairline, lineWidth: 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 7))
+            .textSelection(.enabled)
         }
     }
 

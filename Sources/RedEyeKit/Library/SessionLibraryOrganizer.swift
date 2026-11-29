@@ -242,13 +242,18 @@ public enum SessionLibraryOrganizer {
         formatter.timeStyle = .none
 
         var buckets: [Date: [(row: LibraryConversationRow, score: Int)]] = [:]
+        var undated: [(row: LibraryConversationRow, score: Int)] = []
         for item in items {
+            guard item.row.lastUpdated != .distantPast else {
+                undated.append(item)
+                continue
+            }
             let dayStart = calendar.startOfDay(for: item.row.lastUpdated)
             buckets[dayStart, default: []].append(item)
         }
 
         let sortedDays = buckets.keys.sorted(by: >)
-        return sortedDays.map { dayStart in
+        var sections = sortedDays.map { dayStart in
             let title: String
             let id: String
             if dayStart == todayStart {
@@ -264,6 +269,10 @@ public enum SessionLibraryOrganizer {
             let rows = sortItems(buckets[dayStart] ?? [], sortOrder: sortOrder)
             return LibrarySection(id: id, title: title, rows: rows)
         }
+        if !undated.isEmpty {
+            sections.append(LibrarySection(id: "day:unknown", title: "Date Unknown", rows: sortItems(undated, sortOrder: sortOrder)))
+        }
+        return sections
     }
 
     private static func groupByWorkingDirectory(

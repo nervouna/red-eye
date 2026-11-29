@@ -578,20 +578,29 @@ private struct InspectorContents: View {
     private var context: some View {
         let session = windowState.session
         let snapshot = session.contextUsage
+        let isCompacting = switch session.controls.runPhase {
+        case .compacting: true
+        default: false
+        }
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                ContextGauge(snapshot: snapshot)
-                if case .compacting = session.controls.runPhase {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityLabel("Summarizing context")
-                        .help("Summarizing context")
+            if snapshot.hasUsageMetrics || isCompacting {
+                HStack(spacing: 6) {
+                    if snapshot.hasUsageMetrics {
+                        ContextGauge(snapshot: snapshot)
+                    }
+                    if isCompacting {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .accessibilityLabel("Summarizing context")
+                            .help("Summarizing context")
+                    }
                 }
             }
             HStack(spacing: 5) {
                 Text(verbatim: session.presentedModelLabel)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .accessibilityLabel("Selected Model: \(session.presentedModelLabel)")
                 if let answering = session.answeringModel ?? snapshot.answeringModel,
                    answering != session.selectedModelLabel {
@@ -603,6 +612,13 @@ private struct InspectorContents: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+
+            if !snapshot.hasUsageMetrics {
+                Text("Context usage appears once this conversation is active.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if windowState.showsAutoSummarizeToggle {
                 Toggle("Auto-Summarize Context", isOn: autoCompaction)
