@@ -5,6 +5,7 @@ public enum SessionAction: Equatable, Sendable {
     case steer(message: String, images: [PiImageContent] = [], commandId: String)
     case followUp(message: String, images: [PiImageContent] = [], commandId: String)
     case updateDraft(String)
+    case resolveRecoveredQueue(restore: Bool)
     case dismissPrefill(accept: Bool)
     case stopRun(clearQueueCommandId: String, abortCommandId: String)
     case answerDialog(generation: WorkerGeneration, requestId: String, response: ExtensionUIResponse)
@@ -72,6 +73,16 @@ public enum SessionReducer {
 
         case let .updateDraft(text):
             state.draftText = text
+            return []
+
+        case let .resolveRecoveredQueue(restore):
+            guard !state.queue.recoveredQueueText.isEmpty else { return [] }
+            if restore {
+                let recovered = state.queue.recoveredQueueText.joined(separator: "\n\n")
+                if state.draftText.isEmpty { state.draftText = recovered }
+                else { state.draftText += "\n\n" + recovered }
+            }
+            state.queue.recoveredQueueText.removeAll()
             return []
 
         case let .dismissPrefill(accept):

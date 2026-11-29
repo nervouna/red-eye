@@ -61,7 +61,7 @@ private final class RedEyeAppDelegate: NSObject, NSApplicationDelegate {
         if summary.activeRuns > 0 || summary.unsentDrafts > 0 {
             let alert = NSAlert()
             alert.messageText = "Quit Red Eye?"
-            alert.informativeText = "Active conversations: \(summary.activeRuns). Unsent drafts: \(summary.unsentDrafts). Quitting stops Pi workers and discards unsent drafts."
+            alert.informativeText = "Active conversations: \(summary.activeRuns). Unsent drafts: \(summary.unsentDrafts). Quitting stops active conversations and discards unsent drafts."
             alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
             alert.addButton(withTitle: "Quit").keyEquivalent = ""
             guard alert.runModal() == .alertSecondButtonReturn else {

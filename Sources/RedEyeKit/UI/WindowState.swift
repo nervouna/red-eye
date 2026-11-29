@@ -505,13 +505,60 @@ public final class WindowState {
 
     public func chooseWorkspace() {
         guard canChooseWorkspace, let directory = pickWorkspace() else { return }
+        selectProjectFolder(directory)
+    }
+
+    func selectProjectFolder(_ directory: URL) {
+        guard canChooseWorkspace, workspaceDirectoryExists(directory) else { return }
         explicitlyOpenedWorkspace = activeDraftHandle
         selectedWorkspacePath = directory.path
+        focusComposer()
+    }
+
+    nonisolated static func recentWorkspaceFolders(
+        discoveredRows: [LibraryConversationRow],
+        sessions: [LibrarySessionSummary],
+        recentReferences: [String],
+        existingDirectory: (URL) -> URL?
+    ) -> [URL] {
+        var foldersBySession: [String: URL] = [:]
+        var candidates: [(directory: URL, activity: Date)] = []
+        for row in discoveredRows where !row.hasMissingWorkspace {
+            guard let directory = row.workingDirectory else { continue }
+            if let file = row.sessionFile { foldersBySession[file.path] = directory }
+            candidates.append((directory, row.lastUpdated))
+        }
+        for session in sessions {
+            guard let directory = session.directory else { continue }
+            if let file = session.file { foldersBySession[file.path] = directory }
+            candidates.append((directory, session.lastActivity ?? session.createdAt))
+        }
+        let orderedCandidates = candidates.sorted {
+            if $0.activity != $1.activity { return $0.activity > $1.activity }
+            return $0.directory.path < $1.directory.path
+        }
+        let ranked = recentReferences.compactMap { foldersBySession[$0] } + orderedCandidates.map(\.directory)
+
+        var checkedPaths: Set<String> = []
+        var uniqueFolders: Set<String> = []
+        var folders: [URL] = []
+        for directory in ranked {
+            guard checkedPaths.insert(directory.path).inserted else { continue }
+            guard let canonical = existingDirectory(directory), uniqueFolders.insert(canonical.path).inserted else { continue }
+            folders.append(canonical)
+            if folders.count == 4 { break }
+        }
+        return folders
+    }
+
+    nonisolated static func existingWorkspaceFolder(_ directory: URL) -> URL? {
+        let canonical = directory.standardizedFileURL.resolvingSymlinksInPath()
+        return workspaceDirectoryExists(canonical) ? canonical : nil
     }
 
     private func pickWorkspace() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "Choose Workspace"
+        panel.title = "Choose Project Folder"
         panel.prompt = "Choose"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

@@ -4,6 +4,7 @@ import SwiftUI
 public struct ConversationWorkspaceView: View {
     @Bindable private var windowState: WindowState
     @FocusState private var findFocused: Bool
+    @State private var starterRequest: ComposerStarterRequest?
     @MainActor private static var hasReportedLaunchReady = false
 
     public init(windowState: WindowState) {
@@ -24,12 +25,13 @@ public struct ConversationWorkspaceView: View {
                                    showThinking: windowState.showThinking, toolExpansion: windowState.toolExpansion,
                                    navigation: windowState.transcriptNavigation, selection: $windowState.transcriptSelection,
                                    inspect: { windowState.presentation = .transcriptOutput },
-                                   chooseWorkspace: windowState.canChooseWorkspace ? { windowState.chooseWorkspace() } : nil) {
+                                   window: windowState,
+                                   insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) }) {
                 windowState.transcriptAnchors[session.librarySummary.handle] = $0
             }
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            ConversationInputView(windowState: windowState, session: session) {
+            ConversationInputView(windowState: windowState, session: session, starterRequest: starterRequest) {
                 reportLaunchReadyIfNeeded()
                 windowState.composerDidPresent()
             }
@@ -151,6 +153,7 @@ public struct ConversationWorkspaceView: View {
 private struct ConversationInputView: View {
     @Bindable var windowState: WindowState
     let session: SessionCoordinator
+    let starterRequest: ComposerStarterRequest?
     let editorPresented: () -> Void
     @State private var cursorOffset: Int?
     @State private var selectionRequest: EditorSelection?
@@ -167,14 +170,13 @@ private struct ConversationInputView: View {
     var body: some View {
         let state = session.controls
         VStack(alignment: .leading, spacing: 8) {
-            if let error = errorMessage(state) {
+            if let error = ComposerDeliveryCopy.error(submission: state.submission, lastError: state.lastError) {
                 HStack(alignment: .top) {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                    noticeLabel(error, icon: "exclamationmark.triangle", tint: RedEyeBrand.needsInput)
                         .textSelection(.enabled)
                     Spacer(minLength: 4)
                     if state.workerPhase == .ready || state.workerPhase == .starting {
-                        Button("Disconnect Pi") { Task { await session.shutdown() } }
+                        Button("Reset Session") { Task { await session.shutdown() } }
                     } else if case .failed = state.workerPhase, state.sessionFile == nil {
                         Button("Choose Pi…") { windowState.choosePiExecutable() }
                     }
@@ -182,16 +184,12 @@ private struct ConversationInputView: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                 }
+                .modifier(ComposerNoticeSurface())
             }
             deliveryStrip(state)
-            let notices = Array(state.notices.suffix(3))
-            ForEach(notices) { notice in
-                Label(notice.message, systemImage: noticeIcon(notice.notifyType))
-                    .font(.callout)
-                    .padding(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(noticeColor(notice.notifyType).opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                    .foregroundStyle(noticeColor(notice.notifyType))
+            ForEach(state.notices.suffix(3)) { notice in
+                noticeLabel(notice.message, icon: noticeIcon(notice.notifyType), tint: noticeColor(notice.notifyType))
+                    .modifier(ComposerNoticeSurface())
             }
             composerFeedback
             widgets(state.widgetsAbove)
@@ -222,6 +220,7 @@ private struct ConversationInputView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 12)
+        .task(id: state.workingDirectory) { await session.refreshOfflineOptions() }
         .alert("Rename Conversation", isPresented: $windowState.composerRenamePresented) {
             TextField("Name", text: $renameText)
             Button("Rename") {
@@ -246,29 +245,39 @@ private struct ConversationInputView: View {
     @ViewBuilder private var composerFeedback: some View {
         if let error = windowState.composerError {
             HStack {
-                Label(error, systemImage: "info.circle").foregroundStyle(.secondary)
-                Spacer()
+                noticeLabel(error, icon: "info.circle", tint: RedEyeBrand.needsInput)
+                Spacer(minLength: 4)
                 Button("Dismiss") { windowState.composerError = nil }
             }
+            .modifier(ComposerNoticeSurface())
         }
         if let handoff = windowState.terminalHandoff {
             HStack {
-                Label(handoff, systemImage: "terminal")
-                Spacer()
+                noticeLabel(handoff, icon: "terminal", tint: .secondary)
+                Spacer(minLength: 4)
                 Button("Dismiss") { windowState.terminalHandoff = nil }
             }
+            .modifier(ComposerNoticeSurface())
         }
         if let pending = windowState.concurrentSubmission, pending.handle == session.librarySummary.handle {
             VStack(alignment: .leading, spacing: 6) {
-                Label("Another run is active in \(pending.directory.path). Both runs can change the same files.",
-                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                noticeLabel("Another conversation is working in this folder. Both can change the same files.",
+                            icon: "exclamationmark.triangle", tint: RedEyeBrand.needsInput)
+                    .help(pending.directory.path)
                 HStack {
                     Button("Cancel") { windowState.concurrentSubmission = nil }
                     Button("Run Anyway") { windowState.confirmConcurrentSubmission(pending) }
                 }
             }
-            .padding(6)
-            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            .modifier(ComposerNoticeSurface())
+        }
+    }
+
+    private func noticeLabel(_ message: String, icon: String, tint: Color) -> some View {
+        Label {
+            Text(verbatim: message).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: icon).foregroundStyle(tint)
         }
     }
 
@@ -282,8 +291,8 @@ private struct ConversationInputView: View {
 
     private func noticeColor(_ severity: ExtensionUINotifyType?) -> Color {
         switch severity {
-        case .some(.warning): .orange
-        case .some(.error): .red
+        case .some(.warning): RedEyeBrand.needsInput
+        case .some(.error): RedEyeBrand.accent
         default: .secondary
         }
     }
@@ -296,18 +305,49 @@ private struct ConversationInputView: View {
             Label("Reading Conversation…", systemImage: "clock").font(.caption)
         }
         queue("Steering", state.queue.steering)
-        queue("After Run", state.queue.followUp)
-        queue("Recovered Queue (Not Sent)", state.queue.recoveredQueueText)
+        queue("Send Next", state.queue.followUp)
+        let unsent = state.queue.recoveredQueueText
+        if !unsent.isEmpty { recoveryCard(unsent) }
         if let prefill = state.pendingPrefill {
-            HStack {
-                Text(verbatim: prefill).lineLimit(2)
-                Spacer()
-                Button("Insert") { session.acceptPrefill(true) }
-                Button("Replace") { session.replaceWithPrefill() }
-                Button("Dismiss") { session.acceptPrefill(false) }
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Suggested Input", systemImage: "text.insert")
+                    .font(.callout.weight(.semibold))
+                Text(verbatim: prefill).lineLimit(2).foregroundStyle(.secondary)
+                HStack {
+                    Button("Insert") { session.acceptPrefill(true) }
+                    Button("Replace") { session.replaceWithPrefill() }
+                    Button("Dismiss") { session.acceptPrefill(false) }
+                }
             }
-            .font(.caption)
+            .modifier(ComposerNoticeSurface())
         }
+    }
+
+    private func recoveryCard(_ messages: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Label("Unsent Messages", systemImage: "tray")
+                    .font(.callout.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(messages.count, format: .number)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RedEyeBrand.subtleSurface, in: Capsule())
+            }
+            Text(verbatim: messages[0]).lineLimit(2).foregroundStyle(.secondary)
+            HStack {
+                Button("Restore to Input") {
+                    windowState.resolveRecoveredQueue(restore: true)
+                    let offset = session.draftText.utf16.count
+                    selectionRequest = EditorSelection(offset: offset)
+                    cursorOffset = offset
+                }
+                Button("Dismiss") { windowState.resolveRecoveredQueue(restore: false) }
+            }
+        }
+        .modifier(ComposerNoticeSurface())
     }
 
     @ViewBuilder private func queue(_ title: String, _ items: [String]) -> some View {
@@ -332,6 +372,7 @@ private struct ConversationInputView: View {
         return VStack(alignment: .leading, spacing: 8) {
             ComposerEditor(
                 text: $windowState.draftText,
+                placeholder: composerPlaceholder(state),
                 focusRequest: windowState.focusTarget == .composer ? windowState.focusRequestCounter : nil,
                 selectionRequest: selectionRequest,
                 cursorChanged: { cursorOffset = $0 },
@@ -364,6 +405,12 @@ private struct ConversationInputView: View {
                 .allowsHitTesting(false)
         }
         .onChange(of: windowState.insertPathRequest) { insertPaths() }
+        .onChange(of: starterRequest) {
+            guard let starterRequest else { return }
+            ignoredCompletion = nil
+            let edit = starterRequest.starter.inserting(into: session.draftText, cursorOffset: cursorOffset)
+            replaceDraft(edit.text, cursor: edit.cursor)
+        }
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
             Task { await windowState.attachComposerFiles(urls, to: session) }
@@ -373,18 +420,30 @@ private struct ConversationInputView: View {
         }
     }
 
+    private func composerPlaceholder(_ state: SessionControls) -> String {
+        if let directory = state.workingDirectory { return "Ask about \(directory.lastPathComponent)…" }
+        return "Choose a folder or start typing…"
+    }
+
     private func composerFooter(_ state: SessionControls) -> some View {
         let shell = state.draftText.hasPrefix("!")
-        let showsThinking = state.workerPhase == .ready && session.selectedModel?["reasoning"]?.boolValue != false
+        let showsThinking = state.workerPhase != .ready || session.selectedModel?["reasoning"]?.boolValue != false
         return HStack(spacing: 4) {
             attachmentMenu
             modelPicker(showsThinking: showsThinking)
             if showsThinking {
-                thinkingPicker(state)
+                thinkingPicker
                     .fixedSize(horizontal: true, vertical: false)
             }
             Spacer(minLength: 4)
-            ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
+            if state.workerPhase == .ready || session.contextUsage.isAvailable || session.contextUsage.lifetimeUsage != nil {
+                ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
+            } else {
+                Button("Show Context Details", systemImage: "sidebar.right") { windowState.showSessionInfo(atContext: true) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(ComposerControlStyle())
+                    .help("Show Context Details")
+            }
             if state.directShellCommandId != nil {
                 Button { session.stopDirectShell() } label: {
                     Text("Stop Shell").padding(.horizontal, 10)
@@ -396,7 +455,7 @@ private struct ConversationInputView: View {
                     Button("Steer") { windowState.routeComposerSubmission(steering: true, palette: palette) }
                         .buttonStyle(ComposerSendStyle(prominent: false))
                         .disabled(!windowState.canSendComposer)
-                        .help("Steer Next Turn")
+                        .help("Guide the current response after its active step")
                 }
                 sendButton(shell: shell)
             }
@@ -410,7 +469,7 @@ private struct ConversationInputView: View {
             if shell {
                 Text("Run Shell").padding(.horizontal, 10)
             } else if session.isRunActive {
-                Text("Queue").padding(.horizontal, 10)
+                Text("Send Next").padding(.horizontal, 10)
             } else {
                 Label("Send", systemImage: "arrow.up")
                     .labelStyle(.iconOnly)
@@ -471,9 +530,9 @@ private struct ConversationInputView: View {
     }
 
     private func modelPicker(showsThinking: Bool) -> some View {
-        let selected = session.selectedModelLabel ?? "Pi default"
+        let selected = session.presentedModelLabel
         let answeringLabel: String
-        if let answering = session.answeringModel, answering != selected {
+        if let answering = session.answeringModel, answering != session.selectedModelLabel {
             answeringLabel = "Answering: \(answering)"
         } else {
             answeringLabel = ""
@@ -485,6 +544,7 @@ private struct ConversationInputView: View {
                 .truncationMode(.middle)
         }
         .buttonStyle(ComposerControlStyle())
+        .disabled(!session.canChooseModelAndThinking)
         .help(answeringLabel.isEmpty ? "Model: \(selected)" : "Model: \(selected)\n\(answeringLabel)")
         .accessibilityLabel("Model: \(selected)")
         .accessibilityValue(answeringLabel)
@@ -493,12 +553,13 @@ private struct ConversationInputView: View {
         }
     }
 
-    private func thinkingPicker(_ state: SessionControls) -> some View {
-        let level = state.thinkingLevel?.rawValue ?? "Pi default"
+    private var thinkingPicker: some View {
+        let level = session.presentedThinkingLevel.rawValue.capitalized
         return Button { windowState.composerPicker = .thinking } label: {
             Label(level, systemImage: "brain").lineLimit(1).font(.caption)
         }
         .buttonStyle(ComposerControlStyle())
+        .disabled(!session.canChooseModelAndThinking)
         .accessibilityLabel("Thinking: \(level)")
         .popover(item: pickerBinding(for: [.thinking])) { picker in
             ComposerPickerPanel(picker: picker, session: session)
@@ -544,7 +605,7 @@ private struct ConversationInputView: View {
 
     private func primaryTitle(shell: Bool) -> String {
         if shell { return "Run Shell Command" }
-        return session.isRunActive ? "Queue after Run" : "Send"
+        return session.isRunActive ? "Send after current response finishes" : "Send"
     }
 
     @ViewBuilder private func widgets(_ widgets: [String: [String]]) -> some View {
@@ -553,18 +614,23 @@ private struct ConversationInputView: View {
         }
     }
 
-    private func errorMessage(_ state: SessionControls) -> String? {
-        switch state.submission {
-        case let .unknownOutcome(reason):
-            return "Unknown outcome. \(reason) The draft was not automatically resent."
-        case let .rejected(message):
-            if message.localizedCaseInsensitiveContains("no model") || message.localizedCaseInsensitiveContains("api key") {
-                return "\(message) Configure a model and provider in Pi in Terminal, then try again."
+}
+
+private struct ComposerNoticeSurface: ViewModifier {
+    @Environment(\.displayScale) private var displayScale
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+        content
+            .font(.callout)
+            .controlSize(.small)
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RedEyeBrand.elevatedSurface, in: shape)
+            .overlay {
+                shape.strokeBorder(RedEyeBrand.hairline, lineWidth: 1 / displayScale)
+                    .allowsHitTesting(false)
             }
-            return message
-        default:
-            return state.lastError
-        }
     }
 }
 
@@ -613,6 +679,7 @@ private struct EditorSelection: Equatable {
 
 private struct ComposerEditor: NSViewRepresentable {
     @Binding var text: String
+    let placeholder: String
     let focusRequest: Int?
     let selectionRequest: EditorSelection?
     let cursorChanged: (Int) -> Void
@@ -664,6 +731,11 @@ private struct ComposerEditor: NSViewRepresentable {
         guard let editor = scroll.documentView as? ComposerTextView else { return }
         let coordinator = context.coordinator
         coordinator.parent = self
+        if editor.placeholder != placeholder {
+            editor.placeholder = placeholder
+            editor.setAccessibilityHelp(placeholder)
+            editor.needsDisplay = true
+        }
         if editor.string != text, !editor.hasMarkedText() {
             editor.string = text
             coordinator.scheduleHeightUpdate(for: editor)
@@ -749,6 +821,7 @@ private struct ComposerEditor: NSViewRepresentable {
 
 private final class ComposerTextView: NSTextView {
     private(set) var receivesCompositionReturn = false
+    var placeholder = ""
     var pasteImage: (() -> Bool)?
     var focusChanged: ((Bool) -> Void)?
     var boundsChanged: (() -> Void)?
@@ -759,7 +832,7 @@ private final class ComposerTextView: NSTextView {
         guard string.isEmpty, !hasMarkedText(), let font, let textContainer else { return }
         var origin = textContainerOrigin
         origin.x += textContainer.lineFragmentPadding
-        ("Message Pi…" as NSString).draw(at: origin, withAttributes: [
+        (placeholder as NSString).draw(at: origin, withAttributes: [
             .font: font,
             .foregroundColor: NSColor.placeholderTextColor
         ])

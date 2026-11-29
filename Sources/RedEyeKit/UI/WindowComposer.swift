@@ -7,6 +7,62 @@ enum ComposerPicker: String, Identifiable {
     var id: String { rawValue }
 }
 
+enum ComposerDeliveryCopy {
+    static func error(submission: SubmissionState, lastError: String?) -> String? {
+        switch submission {
+        case .unknownOutcome:
+            return "Connection interrupted before delivery was confirmed. Your message is still in the box so you can review before sending again."
+        case let .rejected(message):
+            if message.localizedCaseInsensitiveContains("no model") || message.localizedCaseInsensitiveContains("api key") {
+                return "Your message wasn’t sent. Set up a model and provider in Pi, then try again. Your draft is still in the box."
+            }
+            return "Your message wasn’t sent. Your draft is still in the box so you can review it and try again."
+        default:
+            return lastError
+        }
+    }
+}
+
+enum ComposerStarter: String, CaseIterable {
+    case files = "@"
+    case commands = "/"
+    case shell = "!"
+
+    var title: String {
+        switch self {
+        case .files: "Browse files"
+        case .commands: "Commands"
+        case .shell: "Run shell"
+        }
+    }
+
+    func inserting(into draft: String, cursorOffset: Int?) -> (text: String, cursor: Int) {
+        if self != .files {
+            let token = draft.prefix { !$0.isWhitespace }
+            if self == .commands, token.hasPrefix("/") { return (draft, token.utf16.count) }
+            if self == .shell, token == "!" || token == "!!" { return (draft, token.utf16.count) }
+            if token == "/" || token == "!" || token == "!!" {
+                return ("\(rawValue)\(draft.dropFirst(token.count))", rawValue.utf16.count)
+            }
+            let text = draft.isEmpty ? rawValue : "\(rawValue) \(draft)"
+            return (text, rawValue.utf16.count)
+        }
+        let offset = min(max(cursorOffset ?? draft.utf16.count, 0), draft.utf16.count)
+        let index = Range(NSRange(location: offset, length: 0), in: draft)?.lowerBound ?? draft.endIndex
+        let before = draft[..<index]
+        let after = draft[index...]
+        let prefix = before.last?.isWhitespace == false ? " " : ""
+        let suffix = after.first?.isWhitespace == false ? " " : ""
+        let insertion = "\(prefix)\(rawValue)"
+        return ("\(before)\(insertion)\(suffix)\(after)", before.utf16.count + insertion.utf16.count)
+    }
+}
+
+struct ComposerStarterRequest: Equatable {
+    let id = UUID()
+    let starter: ComposerStarter
+}
+
 struct ConcurrentSubmission: Identifiable {
     let id = UUID()
     let handle: SessionHandle
@@ -52,12 +108,15 @@ extension WindowState {
         }
     }
 
-    func selectSlashEntry(_ entry: SlashCommandEntry, replacingDraft: Bool = true) {
+    func selectSlashEntry(_ entry: SlashCommandEntry, replacingDraft: Bool = true, preservingSuffix suffix: String? = nil) {
         if let action = entry.nativeAction {
-            runNativeSlash(action, arguments: nil, consumeDraft: replacingDraft)
+            if let suffix { draftText = suffix }
+            runNativeSlash(action, arguments: nil, consumeDraft: replacingDraft && suffix == nil)
         } else if let handoff = entry.handoffAction {
+            if let suffix { draftText = suffix }
             presentHandoff(handoff.operation)
         } else if requiresTerminal(entry.slashName) {
+            if let suffix { draftText = suffix }
             presentHandoff(.open)
         } else {
             guard replacingDraft || draftText.isEmpty else {
@@ -65,7 +124,7 @@ extension WindowState {
                 return
             }
             explicitPiSlash = entry.slashName
-            draftText = entry.slashName + " "
+            draftText = "\(entry.slashName) \(suffix ?? "")"
             focusComposer()
         }
     }
@@ -102,6 +161,11 @@ extension WindowState {
         LaunchIntent.$temporary.withValue(temporaryDrafts.contains(activeDraftHandle)) {
             session.submitComposerDraft(steering: steering, text: prompt)
         }
+    }
+
+    func resolveRecoveredQueue(restore: Bool) {
+        session.resolveRecoveredQueue(restore: restore)
+        if restore { focusComposer() }
     }
 
     func showSessionInfo(atContext: Bool = false) {

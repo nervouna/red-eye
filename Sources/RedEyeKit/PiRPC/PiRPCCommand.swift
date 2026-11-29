@@ -22,7 +22,7 @@ public enum QueueDeliveryMode: String, Codable, Equatable, Hashable, Sendable {
     case oneAtATime = "one-at-a-time"
 }
 
-public enum ThinkingLevel: String, Codable, Equatable, Hashable, Sendable {
+public enum ThinkingLevel: String, Codable, Equatable, Hashable, Sendable, CaseIterable {
     case off
     case minimal
     case low

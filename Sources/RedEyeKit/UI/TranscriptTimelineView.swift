@@ -19,7 +19,8 @@ struct TranscriptTimelineView: View {
     let navigation: TranscriptNavigation?
     @Binding var selection: TimelineRowIdentity?
     let inspect: () -> Void
-    let chooseWorkspace: (() -> Void)?
+    let window: WindowState
+    let insertStarter: (ComposerStarter) -> Void
     let saveOffset: (CGFloat?) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didRestoreOffset = false
@@ -45,8 +46,9 @@ struct TranscriptTimelineView: View {
                 .accessibilityLabel("Loading conversation")
         case .empty:
             EmptyConversationView(
+                window: window,
                 directory: session.librarySummary.directory ?? session.controls.workingDirectory,
-                chooseWorkspace: chooseWorkspace
+                insertStarter: insertStarter
             )
         case .timeline:
             timeline(state, rows: rows)
@@ -839,44 +841,6 @@ private struct BoundedImagePreview: View {
                 kCGImageSourceThumbnailMaxPixelSize: 960
             ] as CFDictionary)
         }
-    }
-}
-
-private struct EmptyConversationView: View {
-    let directory: URL?
-    let chooseWorkspace: (() -> Void)?
-
-    var body: some View {
-        VStack(spacing: 16) {
-            if let directory {
-                Label(directory.lastPathComponent, systemImage: "folder")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(.secondary)
-                    .help(directory.path)
-            } else if let chooseWorkspace {
-                Button("Choose Workspace…", systemImage: "folder.badge.plus", action: { chooseWorkspace() })
-                    .buttonStyle(ComposerControlStyle())
-            }
-            HStack(spacing: 8) {
-                hintBadge("/", label: "Commands")
-                hintBadge("@", label: "Files")
-                hintBadge("!", label: "Shell")
-            }
-        }
-        .font(.system(size: 14, weight: .medium))
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func hintBadge(_ key: String, label: String) -> some View {
-        Text(key)
-            .font(.caption.monospaced().weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(width: 22, height: 20)
-            .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 4))
-            .accessibilityLabel("\(key), \(label)")
-            .help(label)
     }
 }
 
