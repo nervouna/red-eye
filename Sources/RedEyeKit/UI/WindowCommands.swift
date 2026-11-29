@@ -50,10 +50,6 @@ extension WindowState {
 
     var canBrowseTree: Bool { canInspectPi }
     var canResume: Bool { session.needsExplicitResume && workspaceExists }
-    var canResumeFromMenu: Bool {
-        if let row = menuLibraryRow, !isSelected(row) { return !row.isMissingFile }
-        return canResume
-    }
     var canRestartIdleWorker: Bool { canModifyBinding && session.controls.sessionFile != nil }
 
     var selectedTranscriptRow: TimelineRow? {
@@ -183,6 +179,8 @@ extension WindowState {
         target.resumeSavedSession(sessionFile: file, workingDirectory: directory)
     }
 
+    var menuWorker: SessionCoordinator? { menuLibraryRow.flatMap(libraryCoordinator) }
+
     func endWorker() async {
         guard let row = menuLibraryRow, let target = libraryCoordinator(row), target.ownsWorker else { return }
         let generation = target.state.generation
@@ -191,8 +189,7 @@ extension WindowState {
         await target.shutdown()
     }
 
-    func renameMenuConversation() async {
-        guard let row = menuLibraryRow else { return }
+    func renameMenuConversation(_ row: LibraryConversationRow) async {
         let field = NSTextField(string: row.hasExplicitName ? row.title : "")
         field.frame.size.width = 280
         let alert = NSAlert()
@@ -210,8 +207,8 @@ extension WindowState {
         await runComposerAction(on: target) { try await target.renameSession(name) }
     }
 
-    func trashMenuConversation() {
-        guard let row = menuLibraryRow, let file = row.sessionFile, !row.hasActiveWorker,
+    func trashMenuConversation(_ row: LibraryConversationRow) {
+        guard let file = row.sessionFile, !row.hasActiveWorker,
               confirm("Move Conversation to Trash?", detail: "Move \(row.title) (\(file.lastPathComponent)) to Trash?",
                       button: "Move to Trash") else { return }
         trashLibraryFile(row)

@@ -12,6 +12,7 @@ public struct RedEyeCommands: Commands {
     public init() {}
 
     public var body: some Commands {
+        let showSettings = settingsAction
         CommandGroup(replacing: .appTermination) {
             Button("Quit Red Eye") { Self.requestQuit() }.keyboardShortcut("q")
         }
@@ -22,9 +23,9 @@ public struct RedEyeCommands: Commands {
         }
         CommandGroup(after: .textEditing) { editMenu }
         CommandGroup(after: .sidebar) { viewMenu }
-        CommandMenu("Conversation") { conversationMenu }
-        CommandMenu("Workspace") { workspaceMenu }
-        CommandMenu("Pi") { piMenu }
+        CommandMenu("Conversation") { ConversationMenu(window: windowState, showSettings: showSettings) }
+        CommandMenu("Workspace") { WorkspaceMenu(window: windowState) }
+        CommandMenu("Pi") { PiMenu(window: windowState, showSettings: showSettings) }
         CommandGroup(replacing: .help) { helpMenu }
     }
 
@@ -137,200 +138,6 @@ public struct RedEyeCommands: Commands {
         }
     }
 
-    private var conversationMenu: some View {
-        Group {
-            item("Resume Conversation", enabled: windowState?.canResumeFromMenu == true) { window in
-                if let row = window.menuLibraryRow, !window.isSelected(row) {
-                    Task { await window.activateLibraryRow(row) }
-                } else { window.resumeDisplayedConversation() }
-            }
-            item("Rename…", enabled: windowState?.menuLibraryRow.map { $0.sessionFile != nil || $0.hasActiveWorker } == true) { window in
-                Task { await window.renameMenuConversation() }
-            }
-            item(windowState?.menuLibraryRow?.isPinned == true ? "Unpin" : "Pin", enabled: windowState?.menuLibraryRow != nil) { window in
-                if let row = window.menuLibraryRow { window.togglePin(row) }
-            }
-            item("Move to Trash…", enabled: windowState?.menuLibraryRow?.hasActiveWorker == false && windowState?.menuLibraryRow?.sessionFile != nil) {
-                $0.trashMenuConversation()
-            }
-            Divider()
-            item("Stop", enabled: windowState?.session.canStopRun == true) { $0.session.stopRun() }
-            item("Cancel Retry", enabled: retrying) { $0.runSessionAction { try await $0.abortRetry() } }
-            Divider()
-            Menu("Send & Queue") { sendMenu }
-            Menu("Requests") { requestsMenu }
-            Menu("Model & Context") { modelMenu }
-            Menu("Branches & Forking") { historyMenu }
-        }
-    }
-
-    private var sendMenu: some View {
-        Group {
-            item("Send", enabled: canSend && !activeRun) { $0.submitDraft() }
-            item("Send After Current Turn", enabled: canSend && activeRun) { $0.submitDraft() }
-            item("Send Next Turn", enabled: canSend && activeRun) { $0.routeComposerSubmission(steering: true) }
-            item("Retrieve Queued Messages", enabled: ready) { window in
-                window.runSessionAction { _ = try await $0.retrieveQueuedText() }
-            }
-            Divider()
-            item("Run Shell Command…", enabled: ready && !activeRun) { $0.presentation = .shell }
-            item("Stop Shell Command", enabled: windowState?.session.controls.directShellCommandId != nil) { $0.session.stopDirectShell() }
-        }
-    }
-
-    private func queueModes(steering: Bool) -> some View {
-        ForEach([QueueDeliveryMode.oneAtATime, .all], id: \.self) { mode in
-            toggle(QueueDeliveryOption.displayLabel(for: mode.rawValue), enabled: ready, value: { window in
-                let state = window.session.state
-                return (steering ? state.steeringMode : state.followUpMode) == mode
-            }, set: { window, _ in
-                window.runSessionAction { target in
-                    if steering { try await target.setSteeringMode(mode) }
-                    else { try await target.setFollowUpMode(mode) }
-                }
-            })
-        }
-    }
-
-    private var requestsMenu: some View {
-        Group {
-            item("Go to Next Needing Input", enabled: (windowState?.backgroundNeedsInput.count ?? 0) > 0) { $0.jumpToNeedsInput() }
-            item("Focus Current Request", enabled: hasRequest) { $0.requestFocusRevision += 1 }
-            item("Cancel Current Request", enabled: hasRequest) { window in
-                if let dialog = window.session.controls.blockingDialogs.first { window.session.cancelDialog(dialog.id) }
-            }
-        }
-    }
-
-    private var modelMenu: some View {
-        Group {
-            item("Choose Model…", enabled: ready) { $0.composerPicker = .model }
-            item("Cycle Model", enabled: ready) { $0.runSessionAction { _ = try await $0.cycleModel() } }
-            item("Choose Thinking Level…", enabled: ready) { $0.composerPicker = .thinking }
-            item("Cycle Thinking Level", enabled: ready) { $0.runSessionAction { _ = try await $0.cycleThinkingLevel() } }
-            Button("Manage Defaults & Scoped Models…") { showSettings(.defaults) }
-            Divider()
-            item("Refresh Context", enabled: windowState?.session.canRefreshContext == true) { $0.refreshContext() }
-            item("Summarize Context…", enabled: idle) { $0.presentation = .compact }
-            toggle("Auto-Summarize Context", enabled: ready, value: { $0.session.state.autoCompactionEnabled }, set: { $0.setAutoCompaction($1) })
-            item("Show Context & Usage") { $0.revealInspector(.context) }
-        }
-    }
-
-    private var historyMenu: some View {
-        Group {
-            item("Fork from Message…", enabled: idle) { $0.presentation = .fork }
-            item("Browse Branches…", enabled: ready) { $0.browseTree() }
-            item("Clone Current Branch", enabled: idle) { $0.runSessionAction { try await $0.cloneCurrentBranch() } }
-            item("Open Parent Conversation", enabled: windowState?.session.controls.sessionFile != nil) { window in
-                Task { await window.openParentConversation() }
-            }
-            item("Fork in Another Folder…", enabled: windowState?.session.controls.sessionFile != nil) { window in
-                if let file = window.session.controls.sessionFile { window.forkInAnotherDirectory(file: file) }
-            }
-        }
-    }
-
-    private var workspaceMenu: some View {
-        Group {
-            item("Choose Folder…", enabled: windowState?.canChooseWorkspace == true) { $0.chooseWorkspace() }
-            item("Locate Missing Folder…", enabled: hasWorkspace && windowState?.workspaceExists == false && windowState?.session.controls.sessionFile != nil) {
-                if let file = $0.session.controls.sessionFile { $0.forkInAnotherDirectory(file: file, locating: true) }
-            }
-            item("Copy Path", enabled: hasWorkspace) {
-                if let path = $0.selectedWorkspacePath { copyToPasteboard(path) }
-            }
-            item("Reveal in Finder", enabled: windowState?.workspaceExists == true) {
-                if let directory = $0.session.controls.workingDirectory { NSWorkspace.shared.activateFileViewerSelecting([directory]) }
-            }
-            item("Open Repository", enabled: windowState?.presentedInspector?.repository != nil) { $0.openRepository() }
-            Divider()
-            Menu("Git Commits") {
-                item("Show Recent Commits") { $0.revealInspector(.git) }
-                item("Refresh Git Commits", enabled: canInspectWorkspace) { $0.refreshGitFromMenu() }
-                item("Load More", enabled: windowState?.presentedInspector?.canLoadMore == true) { $0.refreshGitFromMenu(more: true) }
-                item("Copy Selected SHA", enabled: windowState?.presentedInspector?.selectedCommit != nil) {
-                    if let commit = $0.presentedInspector?.selectedCommit { copyToPasteboard(commit.sha) }
-                }
-                item("Open Selected Commit", enabled: windowState?.presentedInspector?.selectedCommit?.commitURL != nil) {
-                    if let url = $0.presentedInspector?.selectedCommit?.commitURL { openSafeHTTPS(url) }
-                }
-            }
-            Menu("Pull Requests") {
-                item("Show Pull Requests") { $0.revealInspector(.pullRequests) }
-                item("Look Up Pull Requests", enabled: canInspectWorkspace) { $0.lookupPullRequestsFromMenu() }
-                item("Open Selected Pull Request", enabled: windowState?.presentedInspector?.selectedPR?.url?.scheme == "https") {
-                    if let url = $0.presentedInspector?.selectedPR?.url { openSafeHTTPS(url) }
-                }
-            }
-        }
-    }
-
-    private var piMenu: some View {
-        Group {
-            item("Run Command…") { $0.presentation = .commands }
-            item("Account & Sign-In Status…") { $0.presentation = .auth }
-            handoff("Open in Terminal…", .open)
-            Button("Models & Behavior Settings…") { showSettings(.defaults) }
-            Divider()
-            Menu("Advanced") { piAdvancedMenu }
-        }
-    }
-
-    private var piAdvancedMenu: some View {
-        Group {
-            item("Reload Session…", enabled: windowState?.canRestartIdleWorker == true) { window in Task { await window.restartIdleWorker() } }
-            toggle("Keep Session Warm", enabled: menuTarget?.ownsWorker == true, value: { window in
-                window.menuLibraryRow.flatMap { window.libraryCoordinator($0) }?.keepLive == true
-            }, set: { window, enabled in
-                if let row = window.menuLibraryRow { window.libraryCoordinator(row)?.keepLive = enabled }
-            })
-            item("End Background Session…", enabled: menuTarget?.ownsWorker == true) { window in Task { await window.endWorker() } }
-            item("Replace Session…", enabled: idle) { $0.replaceSession() }
-            Divider()
-            Menu("Auto-Retry on Error") {
-                toggle("Enable", enabled: ready, value: { window in
-                    let application = window.application ?? RedEyeApplicationState.shared
-                    return application.autoRetryEnabled(for: window.session.state.generation) == true
-                }, set: { window, _ in
-                    window.setAutoRetry(true)
-                })
-                toggle("Disable", enabled: ready, value: { window in
-                    let application = window.application ?? RedEyeApplicationState.shared
-                    return application.autoRetryEnabled(for: window.session.state.generation) == false
-                }, set: { window, _ in
-                    window.setAutoRetry(false)
-                })
-            }
-            Menu("Queue Delivery Modes") {
-                Menu("Send Next Turn Delivery") { queueModes(steering: true) }
-                Menu("Send After Turn Delivery") { queueModes(steering: false) }
-            }
-            Menu("Suggested Draft") {
-                item("Insert Suggested Draft", enabled: hasPrefill) { $0.session.acceptPrefill(true) }
-                item("Dismiss Suggested Draft", enabled: hasPrefill) { $0.session.acceptPrefill(false) }
-            }
-            item("Inspect Context Messages", enabled: ready) { $0.presentation = .messages }
-            item("Diagnostics…") { $0.presentation = .diagnostics }
-            Divider()
-            item("New Temporary Conversation") { $0.newTemporaryConversation() }
-            item("Add History Folder…") { $0.addHistoryFolder() }
-            item("Locate Missing Conversation…", enabled: windowState?.menuLibraryRow?.isMissingFile == true) { window in
-                if let row = window.menuLibraryRow { window.locateMissingPin(row) }
-            }
-            handoff("Import Conversation in Terminal…", .importSession)
-            handoff("Share Conversation in Terminal…", .share)
-            Divider()
-            handoff("Provider Sign-In…", .login)
-            handoff("Provider Sign-Out…", .logout)
-            handoff("Manage MCP Servers in Terminal…", .mcpManager)
-            handoff("Manage Local Models in Terminal…", .llamaManager)
-            handoff("Pi Resource Configuration…", .configuration)
-            handoff("Reload Session in Terminal…", .reload)
-            Button("Trust, Packages & Updates…") { showSettings(.trust) }
-        }
-    }
-
     private var helpMenu: some View {
         Group {
             Button("Keyboard Shortcuts…") { openWindow(id: Self.shortcutsWindowID) }
@@ -347,18 +154,7 @@ public struct RedEyeCommands: Commands {
 
     private var ready: Bool { windowState?.canInspectPi == true }
     private var idle: Bool { windowState?.canModifyBinding == true }
-    private var activeRun: Bool { windowState?.session.isRunActive == true }
-    private var canSend: Bool { windowState?.canSendComposer == true }
-    private var canInspectWorkspace: Bool { windowState?.inspectorContext != nil }
-    private var hasWorkspace: Bool { windowState?.selectedWorkspacePath != nil }
     private var hasTranscriptQuery: Bool { windowState?.transcriptSearchQuery.isEmpty == false }
-    private var hasPrefill: Bool { windowState?.session.controls.pendingPrefill != nil }
-    private var hasRequest: Bool { windowState?.session.controls.blockingDialogs.isEmpty == false }
-    private var menuTarget: SessionCoordinator? { windowState?.menuLibraryRow.flatMap { windowState?.libraryCoordinator($0) } }
-    private var retrying: Bool {
-        if case .retrying = windowState?.session.controls.runPhase { return true }
-        return false
-    }
 
     private func item(_ title: String, enabled: Bool = true, action: @escaping (WindowState) -> Void) -> some View {
         Button(title) { if let windowState { action(windowState) } }.disabled(!enabled || windowState == nil)
@@ -372,13 +168,12 @@ public struct RedEyeCommands: Commands {
         .disabled(!enabled || windowState == nil)
     }
 
-    private func handoff(_ title: String, _ operation: TerminalHandoffOperation) -> some View {
-        item(title, enabled: hasWorkspace) { $0.presentHandoff(operation) }
-    }
-
-    private func showSettings(_ tab: SettingsTab) {
-        RedEyeApplicationState.shared.settingsTab = tab
-        openSettings()
+    private var settingsAction: (SettingsTab) -> Void {
+        let openSettings = openSettings
+        return { tab in
+            RedEyeApplicationState.shared.settingsTab = tab
+            openSettings()
+        }
     }
 
     @MainActor static func requestQuit() { NSApplication.shared.terminate(nil) }
