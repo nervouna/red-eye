@@ -115,6 +115,7 @@ struct TranscriptTimelineView: View {
                 navigate(navigation.destination, state: state, rows: rows, projection: projection, proxy: proxy)
             }
             .onAppear {
+                viewport.firstVisible = nil
                 if let anchor = reading.anchor, query.isEmpty {
                     restore(anchor, proxy: proxy)
                 } else if followsTail {
@@ -186,8 +187,12 @@ struct TranscriptTimelineView: View {
 
     private func restore(_ anchor: Target, proxy: ScrollViewProxy) {
         followsTail = false
-        viewport.restoringTarget = anchor
-        proxy.scrollTo(anchor, anchor: .top)
+        viewport.restoringTarget = viewport.firstVisible == anchor ? nil : anchor
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(anchor, anchor: .top)
+        }
     }
 
     private func remember(_ extent: ScrollExtent) {

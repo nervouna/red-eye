@@ -35,6 +35,12 @@ struct NativeCompositionTests {
         #expect(host.fittingSize.height > collapsedHeight)
         #expect(expandedText.contains(oldText))
         #expect(expandedText.contains(newText))
+        for line in [oldText, newText] {
+            let element = try #require(accessibilityElements(in: host).first { $0.accessibilityValue() as? String == line })
+            let range = NSRange(location: 0, length: line.utf16.count)
+            element.setAccessibilitySelectedTextRange(range)
+            #expect(element.accessibilitySelectedText() == line)
+        }
         #expect(!window.isVisible)
     }
 
@@ -149,22 +155,21 @@ struct NativeCompositionTests {
         defer { window.contentView = nil }
 
         func transcript() -> NSScrollView? {
-            for view in descendants(of: host) {
-                guard let text = view.accessibilityValue() as? String, text.hasPrefix("Trail entry ") else { continue }
-                if let scroll = view.enclosingScrollView { return scroll }
+            descendants(of: host).compactMap { $0 as? NSScrollView }.first {
+                ($0.documentView?.bounds.height ?? 0) > 2 * $0.documentVisibleRect.height && $0.verticalScroller != nil
             }
-            return nil
         }
         func visibleRows() -> [String] {
             guard let scroll = transcript() else { return [] }
             let clip = scroll.contentView
-            let rows: [(text: String, top: CGFloat)] = descendants(of: scroll).compactMap { view in
-                guard let text = view.accessibilityValue() as? String, text.hasPrefix("Trail entry ") else { return nil }
-                let frame = clip.convert(view.bounds, from: view)
-                guard frame.intersection(clip.bounds).height > 1 else { return nil }
-                return (text, clip.isFlipped ? frame.minY : -frame.maxY)
+            let viewport = window.convertToScreen(clip.convert(clip.bounds, to: nil))
+            let rows: [(text: String, top: CGFloat)] = accessibilityElements(in: host).compactMap { element in
+                guard let text = element.accessibilityValue() as? String, text.hasPrefix("Trail entry ") else { return nil }
+                let frame = element.accessibilityFrame()
+                guard frame.intersection(viewport).height > 1 else { return nil }
+                return (text, frame.maxY)
             }
-            return rows.sorted { $0.top < $1.top }.map(\.text)
+            return rows.sorted { $0.top > $1.top }.map(\.text)
         }
 
         try await settleLayout(in: host, description: "initial tail") { visibleRows().contains("Trail entry 45") }
@@ -242,7 +247,11 @@ struct NativeCompositionTests {
         let scrollViews = descendants(of: host).compactMap { $0 as? NSScrollView }.map {
             "\($0.bounds.size)/\($0.documentVisibleRect), vertical scroller: \($0.verticalScroller != nil)"
         }
-        let detail = "\(description): host \(host.bounds), split panes \(splitView(in: host)?.arrangedSubviews.count ?? 0), scroll views \(scrollViews), text \(selectableText(in: host))"
+        let textFrames = accessibilityElements(in: host).compactMap { element -> String? in
+            guard let value = element.accessibilityValue() as? String else { return nil }
+            return "\(value): \(element.accessibilityFrame())"
+        }
+        let detail = "\(description): host \(host.bounds), split panes \(splitView(in: host)?.arrangedSubviews.count ?? 0), scroll views \(scrollViews), text \(textFrames)"
         try #require(ready(), Comment(rawValue: detail))
     }
 
