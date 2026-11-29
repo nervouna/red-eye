@@ -1,0 +1,21 @@
+{
+  "mode": "smoke",
+  "app_path": "/tmp/red-eye-86-review-ucJIGW/paired/candidate/Red Eye.app",
+  "bundle_bytes": 6735117,
+  "bundle_mib": 6.42,
+  "launch_runs": 3,
+  "launch_samples_ms": [
+    278.68,
+    276.09,
+    282.27
+  ],
+  "launch_p50_ms": 278.68,
+  "launch_p95_ms": 281.91,
+  "idle_duration_seconds": 3,
+  "idle_samples": 7,
+  "idle_phys_footprint_bytes": 33129432,
+  "idle_phys_footprint_mib": 31.59,
+  "idle_avg_cpu_percent": 0.0245,
+  "child_count": 0,
+  "budgets_passed": true
+}

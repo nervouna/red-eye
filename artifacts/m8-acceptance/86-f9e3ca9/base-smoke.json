@@ -1,0 +1,21 @@
+{
+  "mode": "smoke",
+  "app_path": "/tmp/red-eye-86-review-ucJIGW/paired/base/Red Eye.app",
+  "bundle_bytes": 6736429,
+  "bundle_mib": 6.42,
+  "launch_runs": 3,
+  "launch_samples_ms": [
+    277.73,
+    280.59,
+    276.9
+  ],
+  "launch_p50_ms": 277.73,
+  "launch_p95_ms": 280.3,
+  "idle_duration_seconds": 3,
+  "idle_samples": 7,
+  "idle_phys_footprint_bytes": 33506240,
+  "idle_phys_footprint_mib": 31.95,
+  "idle_avg_cpu_percent": 0.0373,
+  "child_count": 0,
+  "budgets_passed": true
+}
