@@ -15,17 +15,16 @@ public struct ConversationWorkspaceView: View {
         VStack(spacing: 0) {
             if windowState.isTranscriptSearchPresented {
                 findBar(session)
-                Divider()
             }
             if windowState.shouldShowWorkspaceBanner {
                 workspaceHeader(session)
-                Divider()
             }
             TranscriptTimelineView(session: session, query: windowState.transcriptSearchQuery,
                                    restoredOffset: windowState.transcriptAnchors[session.librarySummary.handle],
                                    showThinking: windowState.showThinking, toolExpansion: windowState.toolExpansion,
                                    navigation: windowState.transcriptNavigation, selection: $windowState.transcriptSelection,
-                                   inspect: { windowState.presentation = .transcriptOutput }) {
+                                   inspect: { windowState.presentation = .transcriptOutput },
+                                   chooseWorkspace: windowState.canChooseWorkspace ? { windowState.chooseWorkspace() } : nil) {
                 windowState.transcriptAnchors[session.librarySummary.handle] = $0
             }
                 .id(windowState.activeDraftHandle)
@@ -45,7 +44,7 @@ public struct ConversationWorkspaceView: View {
         let matchCount = query.isEmpty ? 0 : session.transcript.matchCount(for: query)
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Find in conversation...", text: $windowState.transcriptSearchQuery)
+            TextField("Find in Conversation…", text: $windowState.transcriptSearchQuery)
                 .focused($findFocused)
                 .onChange(of: windowState.findRequest, initial: true) { findFocused = true }
                 .onSubmit {
@@ -75,14 +74,16 @@ public struct ConversationWorkspaceView: View {
             .buttonStyle(.borderless)
             .disabled(matchCount == 0)
             .help("Next Match")
-            Button("Done") {
+            Button("Close Find", systemImage: "xmark") {
                 dismissFindBar()
             }
+            .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
+            .help("Close Find (Esc)")
         }
-        .padding(.horizontal, 12)
+        .font(.callout)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.bar)
         .onExitCommand {
             dismissFindBar()
         }
@@ -97,16 +98,7 @@ public struct ConversationWorkspaceView: View {
     private func workspaceHeader(_ session: SessionCoordinator) -> some View {
         let state = session.controls
         return HStack(spacing: 8) {
-            if windowState.canChooseWorkspace && windowState.selectedWorkspacePath == nil {
-                Button {
-                    windowState.chooseWorkspace()
-                } label: {
-                    Label("Choose Workspace…", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.link)
-                .accessibilityLabel("Choose Workspace")
-                .disabled(state.workerPhase == .starting || state.workerPhase == .stopping)
-            } else if let path = windowState.selectedWorkspacePath {
+            if let path = windowState.selectedWorkspacePath {
                 Label(NSString(string: path).abbreviatingWithTildeInPath, systemImage: "folder")
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -117,7 +109,7 @@ public struct ConversationWorkspaceView: View {
             Spacer(minLength: 8)
 
             if windowState.temporaryDrafts.contains(windowState.activeDraftHandle) {
-                Text("Temporary")
+                Label("Temporary", systemImage: "clock")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -126,16 +118,17 @@ public struct ConversationWorkspaceView: View {
                 Button("Resume Conversation") {
                     windowState.resumeDisplayedConversation()
                 }
-                .controlSize(.small)
+                .buttonStyle(ComposerControlStyle())
             } else if windowState.hasMissingWorkspace, let file = state.sessionFile {
-                Button("Locate Missing Workspace…") {
+                Button("Locate Missing Workspace…", systemImage: "exclamationmark.triangle") {
                     windowState.forkInAnotherDirectory(file: file, locating: true)
                 }
-                .controlSize(.small)
+                .buttonStyle(ComposerControlStyle(foreground: RedEyeBrand.needsInput))
             } else if state.workerPhase == .starting {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
+                        .tint(RedEyeBrand.working)
                     Text("Starting…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -146,7 +139,6 @@ public struct ConversationWorkspaceView: View {
         .font(.callout)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(.bar)
     }
 
     private func reportLaunchReadyIfNeeded() {
@@ -173,6 +165,8 @@ private struct ConversationInputView: View {
     @State private var editorFocused = false
     @State private var renameText = ""
     @State private var isDropTarget = false
+    @State private var isAttachmentMenuHovered = false
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let state = session.controls
@@ -228,6 +222,7 @@ private struct ConversationInputView: View {
                 .scrollIndicators(.hidden)
             }
         }
+        .frame(maxWidth: 760)
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 12)
@@ -330,75 +325,40 @@ private struct ConversationInputView: View {
     }
 
     private func composer(_ state: SessionControls) -> some View {
-        let shell = state.draftText.hasPrefix("!")
+        let outline = editorFocused || isDropTarget ? RedEyeBrand.accent.opacity(0.45) : RedEyeBrand.hairline
         return VStack(alignment: .leading, spacing: 8) {
-            ZStack(alignment: .topLeading) {
-                ComposerEditor(
-                    text: $windowState.draftText,
-                    focusRequest: windowState.focusTarget == .composer ? windowState.focusRequestCounter : nil,
-                    selectionRequest: selectionRequest,
-                    cursorChanged: { cursorOffset = $0 },
-                    heightChanged: { newHeight in
-                        if abs(editorHeight - newHeight) > 0.5 {
-                            editorHeight = newHeight
-                        }
-                    },
-                    focusChanged: { editorFocused = $0 },
-                    editorPresented: editorPresented,
-                    submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
-                    pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
-                    completionKey: { completionController.handle($0) },
-                    dismissCompletion: dismissCompletion
-                )
-                .focusSection()
-                if state.draftText.isEmpty {
-                    Text("Message Pi…")
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 6)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
+            ComposerEditor(
+                text: $windowState.draftText,
+                focusRequest: windowState.focusTarget == .composer ? windowState.focusRequestCounter : nil,
+                selectionRequest: selectionRequest,
+                cursorChanged: { cursorOffset = $0 },
+                heightChanged: { newHeight in
+                    if abs(editorHeight - newHeight) > 0.5 {
+                        editorHeight = newHeight
+                    }
+                },
+                focusChanged: { editorFocused = $0 },
+                editorPresented: editorPresented,
+                submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
+                pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
+                completionKey: { completionController.handle($0) },
+                dismissCompletion: dismissCompletion
+            )
+            .focusSection()
             .frame(height: editorHeight)
             .modifier(ComposerPopoversView(window: windowState, session: session, cursorOffset: cursorOffset,
                                            ignoredCompletion: $ignoredCompletion, palette: $palette,
                                            controller: completionController, replaceDraft: replaceDraft))
             attachmentChips
-            HStack(spacing: 6) {
-                attachmentMenu
-                ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
-                modelPicker
-                thinkingPicker(state)
-                Spacer(minLength: 0)
-                if state.directShellCommandId != nil {
-                    Button("Stop Shell Command") { session.stopDirectShell() }
-                } else {
-                    if session.isRunActive && !shell {
-                        Button("Steer Next Turn") { windowState.routeComposerSubmission(steering: true, palette: palette) }
-                            .disabled(!windowState.canSendComposer)
-                    }
-                    Button(primaryTitle(shell: shell)) { windowState.routeComposerSubmission(steering: false, palette: palette) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
-                        .disabled(!windowState.canSendComposer)
-                }
-            }
+            composerFooter(state)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.quaternary.opacity(0.22))
-        }
+        .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(editorFocused ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.22), lineWidth: 1)
-        }
-        .background {
-            if isDropTarget {
-                RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.1))
-            }
+                .strokeBorder(outline, lineWidth: 1 / displayScale)
+                .allowsHitTesting(false)
         }
         .onChange(of: windowState.insertPathRequest) { insertPaths() }
         .dropDestination(for: URL.self) { urls, _ in
@@ -410,21 +370,76 @@ private struct ConversationInputView: View {
         }
     }
 
+    private func composerFooter(_ state: SessionControls) -> some View {
+        let shell = state.draftText.hasPrefix("!")
+        let showsThinking = state.workerPhase == .ready && session.selectedModel?["reasoning"]?.boolValue != false
+        return HStack(spacing: 4) {
+            attachmentMenu
+            modelPicker(showsThinking: showsThinking)
+            if showsThinking {
+                thinkingPicker(state)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            Spacer(minLength: 4)
+            ContextRing(snapshot: session.contextUsage) { windowState.showSessionInfo(atContext: true) }
+            if state.directShellCommandId != nil {
+                Button { session.stopDirectShell() } label: {
+                    Text("Stop Shell").padding(.horizontal, 10)
+                }
+                .buttonStyle(ComposerSendStyle())
+                .help("Stop Shell Command")
+            } else {
+                if session.isRunActive && !shell {
+                    Button("Steer") { windowState.routeComposerSubmission(steering: true, palette: palette) }
+                        .buttonStyle(ComposerSendStyle(prominent: false))
+                        .disabled(!windowState.canSendComposer)
+                        .help("Steer Next Turn")
+                }
+                sendButton(shell: shell)
+            }
+        }
+    }
+
+    private func sendButton(shell: Bool) -> some View {
+        Button {
+            windowState.routeComposerSubmission(steering: false, palette: palette)
+        } label: {
+            if shell {
+                Text("Run Shell").padding(.horizontal, 10)
+            } else if session.isRunActive {
+                Text("Queue").padding(.horizontal, 10)
+            } else {
+                Label("Send", systemImage: "arrow.up")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 13, weight: .semibold))
+            }
+        }
+        .buttonStyle(ComposerSendStyle())
+        .disabled(!windowState.canSendComposer)
+        .help(primaryTitle(shell: shell))
+    }
+
     private var attachmentMenu: some View {
-        Menu("Attachments", systemImage: "paperclip") {
+        Menu {
             Button("Attach File…") {
                 let urls = windowState.chooseComposerFiles(insertPaths: false)
                 Task { await windowState.attachComposerFiles(urls, to: session) }
             }
             Button("Insert Path…") { insertPaths() }
             Button("Paste Image") { windowState.pasteComposerImage() }
+        } label: {
+            Label("Attach", systemImage: "paperclip")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .frame(width: RedEyeMetrics.controlHeight, height: RedEyeMetrics.controlHeight)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
-        .labelStyle(.iconOnly)
+        .menuIndicator(.hidden)
         .fixedSize()
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(.quaternary.opacity(0.45), in: Capsule())
+        .background(isAttachmentMenuHovered ? RedEyeBrand.subtleSurface : .clear,
+                    in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
+        .onHover { isAttachmentMenuHovered = $0 }
         .help("Attach or drop files, insert a path, or paste an image")
     }
 
@@ -442,8 +457,9 @@ private struct ConversationInputView: View {
                             .buttonStyle(.borderless)
                         }
                         .font(.caption)
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
                     }
                 }
             }
@@ -451,32 +467,35 @@ private struct ConversationInputView: View {
         }
     }
 
-    private var modelPicker: some View {
+    private func modelPicker(showsThinking: Bool) -> some View {
         let selected = session.selectedModelLabel ?? "Pi default"
-        let answering = session.answeringModel
-        return Button { windowState.composerPicker = .model } label: {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(selected).lineLimit(1).truncationMode(.middle)
-                if let answering, answering != selected {
-                    Text("Answering: \(answering)").lineLimit(1).foregroundStyle(.secondary)
-                }
-            }
-            .font(.caption)
+        let answeringLabel: String
+        if let answering = session.answeringModel, answering != selected {
+            answeringLabel = "Answering: \(answering)"
+        } else {
+            answeringLabel = ""
         }
-        .buttonStyle(ComposerControlCapsuleStyle())
+        return Button { windowState.composerPicker = .model } label: {
+            Label(selected, systemImage: "cpu")
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .buttonStyle(ComposerControlStyle())
+        .help(answeringLabel.isEmpty ? "Model: \(selected)" : "Model: \(selected)\n\(answeringLabel)")
         .accessibilityLabel("Model: \(selected)")
-        .accessibilityValue(answering == selected ? "" : answering.map { "Answering: \($0)" } ?? "")
-        .popover(item: pickerBinding(for: [.model])) { picker in
+        .accessibilityValue(answeringLabel)
+        .popover(item: pickerBinding(for: showsThinking ? [.model] : [.model, .thinking])) { picker in
             ComposerPickerPanel(picker: picker, session: session)
         }
     }
 
     private func thinkingPicker(_ state: SessionControls) -> some View {
-        let level = state.workerPhase == .ready ? (state.thinkingLevel?.rawValue ?? "Pi default") : "Pi default"
+        let level = state.thinkingLevel?.rawValue ?? "Pi default"
         return Button { windowState.composerPicker = .thinking } label: {
             Label(level, systemImage: "brain").lineLimit(1).font(.caption)
         }
-        .buttonStyle(ComposerControlCapsuleStyle())
+        .buttonStyle(ComposerControlStyle())
         .accessibilityLabel("Thinking: \(level)")
         .popover(item: pickerBinding(for: [.thinking])) { picker in
             ComposerPickerPanel(picker: picker, session: session)
@@ -546,23 +565,31 @@ private struct ConversationInputView: View {
     }
 }
 
-private struct ComposerControlCapsuleStyle: ButtonStyle {
+private struct ComposerSendStyle: ButtonStyle {
+    var prominent = true
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(
-                    configuration.isPressed
-                        ? Color.secondary.opacity(0.22)
-                        : (hovering ? Color.secondary.opacity(0.14) : Color.secondary.opacity(0.08))
-                )
-            )
-            .contentShape(Capsule())
+        let shape = Capsule()
+        let highlighted = hovering || configuration.isPressed
+        return configuration.label
+            .font(.caption.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, prominent ? 0 : 8)
+            .frame(minWidth: RedEyeMetrics.sendCircle)
+            .frame(height: RedEyeMetrics.sendCircle)
+            .foregroundStyle(prominent ? .white : RedEyeBrand.accent)
+            .background(background(highlighted: highlighted), in: shape)
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
             .onHover { hovering = $0 }
+    }
+
+    private func background(highlighted: Bool) -> Color {
+        if prominent { return RedEyeBrand.accent.opacity(highlighted ? 0.85 : 1) }
+        return highlighted ? RedEyeBrand.accent.opacity(0.08) : .clear
     }
 }
 
@@ -613,7 +640,7 @@ private struct ComposerEditor: NSViewRepresentable {
         editor.isAutomaticQuoteSubstitutionEnabled = false
         editor.isAutomaticDashSubstitutionEnabled = false
         editor.allowsUndo = true
-        editor.font = .systemFont(ofSize: NSFont.systemFontSize)
+        editor.font = .systemFont(ofSize: 14)
         editor.drawsBackground = false
         editor.textContainerInset = NSSize(width: 2, height: 6)
         editor.isHorizontallyResizable = false
@@ -723,6 +750,17 @@ private final class ComposerTextView: NSTextView {
     var focusChanged: ((Bool) -> Void)?
     var boundsChanged: (() -> Void)?
     private var lastLayoutWidth: CGFloat = 0
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), let font, let textContainer else { return }
+        var origin = textContainerOrigin
+        origin.x += textContainer.lineFragmentPadding
+        ("Message Pi…" as NSString).draw(at: origin, withAttributes: [
+            .font: font,
+            .foregroundColor: NSColor.placeholderTextColor
+        ])
+    }
 
     override func paste(_ sender: Any?) {
         if NSPasteboard.general.string(forType: .string) == nil, pasteImage?() == true { return }

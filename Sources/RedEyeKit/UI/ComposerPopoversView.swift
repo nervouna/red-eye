@@ -196,13 +196,14 @@ private struct AtPathPanel: View {
                                 }
                                 .buttonStyle(.plain)
                                 .help("Insert \(match.relativePath)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                                 Button("Attach \(match.relativePath)", systemImage: "paperclip") { select(match, true) }
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(selected ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                            .modifier(ComposerOptionHighlight(selected: selected))
                             .id(match.id)
                         }
                     }
@@ -274,8 +275,7 @@ private struct SlashPalettePanel: View {
                                         Spacer()
                                         Text(entry.originBadgeText)
                                             .font(.caption)
-                                            .padding(.horizontal, 5)
-                                            .background(.quaternary, in: Capsule())
+                                            .foregroundStyle(.secondary)
                                     }
                                     if let description = entry.description {
                                         Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -284,10 +284,11 @@ private struct SlashPalettePanel: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 5)
-                                .background(selected ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                .modifier(ComposerOptionHighlight(selected: selected))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                             .id(entry.id)
                         }
                     }
@@ -337,23 +338,24 @@ struct ComposerPickerPanel: View {
     @State private var levels: [ThinkingLevel] = []
     @State private var status: String? = "Loading…"
     @State private var busy = false
+    @FocusState private var focusedOption: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     switch picker {
                     case .model:
                         ForEach(models) { model in
-                            option(model.label, selected: session.selectedModelLabel == model.id) {
+                            option(model.label, id: model.id, selected: session.selectedModelLabel == model.id) {
                                 _ = try await session.setModel(provider: model.provider, modelId: model.modelID)
                             }
                         }
                     case .thinking:
                         ForEach(levels, id: \.self) { level in
-                            option(level.rawValue, selected: session.controls.thinkingLevel == level) {
+                            option(level.rawValue, id: level.rawValue, selected: session.controls.thinkingLevel == level) {
                                 try await session.setThinkingLevel(level)
                             }
                         }
@@ -391,7 +393,7 @@ struct ComposerPickerPanel: View {
         }
     }
 
-    private func option(_ title: String, selected: Bool, action: @escaping () async throws -> Void) -> some View {
+    private func option(_ title: String, id: String, selected: Bool, action: @escaping () async throws -> Void) -> some View {
         Button {
             busy = true
             Task {
@@ -405,11 +407,19 @@ struct ComposerPickerPanel: View {
             HStack {
                 Text(title).lineLimit(2)
                 Spacer()
-                if selected { Image(systemName: "checkmark") }
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(RedEyeBrand.accent)
+                        .accessibilityHidden(true)
+                }
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .modifier(ComposerOptionHighlight(selected: selected || focusedOption == id))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($focusedOption, equals: id)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -434,21 +444,55 @@ struct ContextRing: View {
 
     var body: some View {
         Button(action: { activate() }) {
-            ZStack {
-                Circle().strokeBorder(.secondary.opacity(0.35), lineWidth: 2)
-                if let percent = snapshot.percent {
-                    Circle().trim(from: 0, to: percent / 100)
-                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .padding(1)
+            HStack(spacing: 5) {
+                ZStack {
+                    Circle().strokeBorder(.secondary.opacity(0.3), lineWidth: 1.5)
+                    if let percent = snapshot.percent {
+                        Circle().trim(from: 0, to: percent / 100)
+                            .stroke(RedEyeBrand.accent, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .padding(0.75)
+                    }
                 }
-                Text(snapshot.ringDisplayText).font(.system(size: 8, weight: .semibold, design: .monospaced))
+                .frame(width: 16, height: 16)
+                Text(snapshot.percent == nil ? "—" : snapshot.ringDisplayText)
+                    .font(.caption.monospacedDigit())
             }
-            .frame(width: 30, height: 30)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ComposerControlStyle())
+        .fixedSize()
         .help(snapshot.accessibleLabel)
         .accessibilityLabel(snapshot.accessibleLabel)
         .accessibilityHint("Show Context in Session Info")
+    }
+}
+
+struct ComposerControlStyle: ButtonStyle {
+    var foreground: Color = .secondary
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+        let highlighted = isEnabled && (hovering || configuration.isPressed)
+        return configuration.label
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 6)
+            .frame(height: RedEyeMetrics.controlHeight)
+            .background(highlighted ? RedEyeBrand.subtleSurface : .clear, in: shape)
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { hovering = $0 }
+    }
+}
+
+private struct ComposerOptionHighlight: ViewModifier {
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        content.background(
+            selected ? RedEyeBrand.accent.opacity(0.12) : .clear,
+            in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius)
+        )
     }
 }

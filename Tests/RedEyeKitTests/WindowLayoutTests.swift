@@ -388,12 +388,19 @@ struct WindowLayoutTests {
         )
     }
 
-    @Test("On-demand workspace banner is hidden for ready session with valid workspace and shown when attention needed")
+    @MainActor
+    @Test("An unbound draft leaves workspace selection to the empty canvas")
+    func unboundDraftHasNoWorkspaceBanner() {
+        let state = WindowState(preferencesStore: nil, sessionRegistry: SessionRegistry())
+        #expect(state.selectedWorkspacePath == nil)
+        #expect(state.canChooseWorkspace)
+        #expect(!state.shouldShowWorkspaceBanner)
+    }
+
+    @Test("Workspace strip appears only for resume, missing workspace, temporary, or starting states")
     func workspaceBannerVisibilityPredicate() {
         #expect(
             !WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: false,
-                hasWorkspace: true,
                 canResume: false,
                 hasMissingWorkspace: false,
                 isTemporary: false,
@@ -401,29 +408,7 @@ struct WindowLayoutTests {
             )
         )
         #expect(
-            !WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: true,
-                hasWorkspace: true,
-                canResume: false,
-                hasMissingWorkspace: false,
-                isTemporary: false,
-                workerPhase: .dormant
-            )
-        )
-        #expect(
             WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: true,
-                hasWorkspace: false,
-                canResume: false,
-                hasMissingWorkspace: false,
-                isTemporary: false,
-                workerPhase: .dormant
-            )
-        )
-        #expect(
-            WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: false,
-                hasWorkspace: true,
                 canResume: true,
                 hasMissingWorkspace: false,
                 isTemporary: false,
@@ -432,8 +417,6 @@ struct WindowLayoutTests {
         )
         #expect(
             WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: false,
-                hasWorkspace: true,
                 canResume: false,
                 hasMissingWorkspace: true,
                 isTemporary: false,
@@ -442,8 +425,6 @@ struct WindowLayoutTests {
         )
         #expect(
             WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: false,
-                hasWorkspace: true,
                 canResume: false,
                 hasMissingWorkspace: false,
                 isTemporary: true,
@@ -452,8 +433,6 @@ struct WindowLayoutTests {
         )
         #expect(
             WindowState.shouldShowWorkspaceBanner(
-                canChooseWorkspace: false,
-                hasWorkspace: true,
                 canResume: false,
                 hasMissingWorkspace: false,
                 isTemporary: false,
