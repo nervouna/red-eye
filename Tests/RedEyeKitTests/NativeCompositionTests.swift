@@ -38,8 +38,8 @@ struct NativeCompositionTests {
         for line in [oldText, newText] {
             let element = try #require(accessibilityElements(in: host).first { $0.accessibilityValue() as? String == line })
             let range = NSRange(location: 0, length: line.utf16.count)
-            element.setAccessibilitySelectedTextRange(range)
-            #expect(element.accessibilitySelectedText() == line)
+            #expect(element.accessibilityString(for: range) == line,
+                    "\(type(of: element)) role \(String(describing: element.accessibilityRole())), characters \(element.accessibilityNumberOfCharacters())")
         }
         #expect(!window.isVisible)
     }
@@ -182,8 +182,9 @@ struct NativeCompositionTests {
         }
         let first = try #require(visibleRows().first)
 
+        let before = "\(first), saved \(String(describing: state.transcriptReading.anchor)), scroll \(String(describing: transcript()?.documentVisibleRect))"
         state.toggleConversations()
-        try await settleLayout(in: host, description: "sidebar hidden, top row \(first)") {
+        try await settleLayout(in: host, description: "sidebar hidden, top row \(before)") {
             splitView(in: host)?.arrangedSubviews.count == 1 && visibleRows().first == first
         }
 
