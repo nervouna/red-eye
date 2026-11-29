@@ -96,6 +96,17 @@ Measure the first native window before adding agent features, then rerun the sam
 
 **Measured worker baseline.** On an Apple M1 Pro, macOS 27.0.1, npm-installed Pi 1.7.0 with Node 24.22.3, an isolated empty workspace and agent directory were used for one warm-up and ten fresh launches: `pi --mode rpc --offline --no-session --no-approve --no-context-files --no-extensions --no-tools --no-skills --no-prompt-templates --no-themes`. No prompt was sent. Spawn to parsed `get_state` was **205.2 ms median** (201.3 to 209.0); `proc_pid_rusage` one second later gave **77.5 MiB median physical footprint** (76.6 to 80.2, one process in each sampled tree). These are warm-cache worker measurements, not cold app launch numbers or a framework comparison. They are why the first window starts zero workers.
 
+**Measured M4 baseline (`a28ba45`).** Distinct from the initial budgets above, the measured M4 Release baseline at commit `a28ba45` recorded:
+
+| Metric | Measured M4 value (`a28ba45`) | Notes |
+|---|---|---|
+| Release `.app` size | 3.60 MiB (3,773,796 bytes) | Stripped, ad-hoc signed arm64 Release bundle |
+| Empty launch child processes | 0 | Zero `pi --mode rpc` or helper processes |
+| Warm-cache interactive launch | p50 463.13 ms / p95 475.20 ms | 30 runs (`REDEYE_LAUNCH_READY_FILE`) |
+| 60s idle CPU | 0.081% | Averaged over 60s at rest |
+| 60s idle `ri_phys_footprint` | 58.15 MiB | Empty window physical footprint at rest |
+| Release 10,000-row streaming microbenchmark | p95 0.0003 ms | Reducer-only (`StreamingBenchmarkTests`), not GUI event-to-paint |
+
 ## Delivery and acceptance
 
 | Slice | Acceptance at the user boundary |
