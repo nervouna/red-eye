@@ -20,26 +20,25 @@ struct TranscriptTimelineView: View {
         return .timeline
     }
 
-    var body: AnyView {
+    @ViewBuilder
+    var body: some View {
         let state = session.transcript
         switch Self.displayMode(for: state, isReconcilingHistory: session.controls.isReconcilingHistory) {
         case .loading:
-            return AnyView(
+            AnyView(
                 ProgressView()
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Loading conversation")
             )
         case .empty:
-            return AnyView(
-                EmptyConversationView(
-                    window: window,
-                    directory: session.librarySummary.directory ?? session.controls.workingDirectory,
-                    insertStarter: insertStarter
-                )
+            EmptyConversationView(
+                window: window,
+                directory: session.librarySummary.directory ?? session.controls.workingDirectory,
+                insertStarter: insertStarter
             )
         case .timeline:
-            return AnyView(
+            AnyView(
                 RichTranscriptView(
                     state: state,
                     query: window.transcriptSearchQuery,

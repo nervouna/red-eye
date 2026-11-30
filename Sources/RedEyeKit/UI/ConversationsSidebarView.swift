@@ -86,8 +86,7 @@ public struct ConversationsSidebarView: View {
                     cancelContentSearch: { cancelContentSearch() }
                 )
             } label: {
-                Label("Filters and Library Actions", systemImage: "slider.horizontal.3")
-                    .labelStyle(.iconOnly)
+                Image(systemName: "slider.horizontal.3")
                     .frame(width: 20, height: RedEyeMetrics.controlHeight)
                     .contentShape(Rectangle())
                     .modifier(NeutralIconForeground(emphasis: hasActiveFilters ? RedEyeBrand.accent : nil))

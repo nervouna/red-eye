@@ -329,9 +329,13 @@ private struct ConversationInputView: View {
             .focusSection()
             .frame(height: editorHeight)
             .background {
-                popoversHost
+                if let host = popoversHost {
+                    host
+                }
             }
-            attachmentChips
+            if let chips = attachmentChipsView {
+                chips
+            }
             composerFooter(state)
         }
         .padding(.horizontal, 12)
@@ -370,10 +374,10 @@ private struct ConversationInputView: View {
         )
     }
 
-    private var popoversHost: AnyView {
+    private var popoversHost: AnyView? {
         guard !session.draftText.isEmpty || starterRequest != nil || completionController != nil
                 || ignoredCompletion != nil else {
-            return AnyView(EmptyView())
+            return nil
         }
         return AnyView(
             Color.clear
@@ -401,24 +405,51 @@ private struct ConversationInputView: View {
             }
             Spacer(minLength: 4)
             if usage.hasUsageMetrics {
-                ContextRing(snapshot: usage) { windowState.showSessionInfo(atContext: true) }
+                AnyView(
+                    ContextRing(snapshot: usage) { windowState.showSessionInfo(atContext: true) }
+                )
             }
-            if state.directShellCommandId != nil {
-                Button { session.stopDirectShell() } label: {
-                    Text("Stop Shell").padding(.horizontal, 10)
-                }
-                .buttonStyle(ComposerSendStyle())
-                .help("Stop Shell Command")
+            if state.directShellCommandId != nil || shell || session.isRunActive {
+                activeSubmitControls(state, shell: shell)
             } else {
-                if session.isRunActive && !shell {
-                    Button("Steer") { windowState.routeComposerSubmission(steering: true, palette: palette) }
-                        .buttonStyle(ComposerSendStyle(prominent: false))
-                        .disabled(!windowState.canSendComposer)
-                        .help("Guide the current response after its active step")
-                }
-                sendButton(shell: shell)
+                idleSendButton
             }
         }
+    }
+
+    private var idleSendButton: some View {
+        Button {
+            windowState.routeComposerSubmission(steering: false, palette: palette)
+        } label: {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .semibold))
+        }
+        .buttonStyle(ComposerSendStyle())
+        .disabled(!windowState.canSendComposer)
+        .accessibilityLabel("Send")
+        .help("Send")
+    }
+
+    private func activeSubmitControls(_ state: SessionControls, shell: Bool) -> AnyView {
+        AnyView(
+            HStack(spacing: 4) {
+                if state.directShellCommandId != nil {
+                    Button { session.stopDirectShell() } label: {
+                        Text("Stop Shell").padding(.horizontal, 10)
+                    }
+                    .buttonStyle(ComposerSendStyle())
+                    .help("Stop Shell Command")
+                } else {
+                    if session.isRunActive && !shell {
+                        Button("Steer") { windowState.routeComposerSubmission(steering: true, palette: palette) }
+                            .buttonStyle(ComposerSendStyle(prominent: false))
+                            .disabled(!windowState.canSendComposer)
+                            .help("Guide the current response after its active step")
+                    }
+                    sendButton(shell: shell)
+                }
+            }
+        )
     }
 
     private func sendButton(shell: Bool) -> some View {
@@ -430,8 +461,7 @@ private struct ConversationInputView: View {
             } else if session.isRunActive {
                 Text("Send Next").padding(.horizontal, 10)
             } else {
-                Label("Send", systemImage: "arrow.up")
-                    .labelStyle(.iconOnly)
+                Image(systemName: "arrow.up")
                     .font(.system(size: 13, weight: .semibold))
             }
         }
@@ -451,11 +481,10 @@ private struct ConversationInputView: View {
                 pasteImage: { _ = windowState.pasteComposerImage() }
             )
         } label: {
-            Label("Attach", systemImage: "paperclip")
-                .labelStyle(.iconOnly)
+            Image(systemName: "paperclip")
                 .frame(width: RedEyeMetrics.controlHeight, height: RedEyeMetrics.controlHeight)
                 .contentShape(Rectangle())
-                .modifier(NeutralIconForeground())
+                .foregroundStyle(isAttachmentMenuHovered ? Color.primary : Color.secondary)
         }
         .fixedSize()
         .background(isAttachmentMenuHovered ? RedEyeBrand.subtleSurface : .clear,
@@ -465,8 +494,9 @@ private struct ConversationInputView: View {
         .accessibilityLabel("Attach")
     }
 
-    @ViewBuilder private var attachmentChips: some View {
-        if !session.attachments.isEmpty {
+    private var attachmentChipsView: AnyView? {
+        guard !session.attachments.isEmpty else { return nil }
+        return AnyView(
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(session.attachments) { attachment in
@@ -486,7 +516,7 @@ private struct ConversationInputView: View {
                 }
             }
             .scrollIndicators(.hidden)
-        }
+        )
     }
 
     private func modelPicker(showsThinking: Bool) -> some View {
@@ -498,10 +528,13 @@ private struct ConversationInputView: View {
             answeringLabel = ""
         }
         return Button { windowState.composerPicker = .model } label: {
-            Label(selected, systemImage: "cpu")
-                .font(.caption)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            HStack(spacing: 4) {
+                Image(systemName: "cpu")
+                Text(verbatim: selected)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .font(.caption)
         }
         .buttonStyle(ComposerControlStyle())
         .disabled(!session.canChooseModelAndThinking)
@@ -509,26 +542,35 @@ private struct ConversationInputView: View {
         .accessibilityLabel("Model: \(selected)")
         .accessibilityValue(answeringLabel)
         .background {
-            pickerPopoverHost(for: .model)
+            if let host = pickerPopoverHost(for: .model) {
+                host
+            }
         }
     }
 
     private var thinkingPicker: some View {
         let level = session.presentedThinkingLevel.rawValue.capitalized
         return Button { windowState.composerPicker = .thinking } label: {
-            Label(level, systemImage: "brain").lineLimit(1).font(.caption)
+            HStack(spacing: 4) {
+                Image(systemName: "brain")
+                Text(verbatim: level)
+                    .lineLimit(1)
+            }
+            .font(.caption)
         }
         .buttonStyle(ComposerControlStyle())
         .disabled(!session.canChooseModelAndThinking)
         .accessibilityLabel("Thinking: \(level)")
         .background {
-            pickerPopoverHost(for: .thinking)
+            if let host = pickerPopoverHost(for: .thinking) {
+                host
+            }
         }
     }
 
-    private func pickerPopoverHost(for anchor: ComposerPickerAnchor) -> AnyView {
+    private func pickerPopoverHost(for anchor: ComposerPickerAnchor) -> AnyView? {
         guard let request = pickerPresentation.current, request.anchor == anchor else {
-            return AnyView(EmptyView())
+            return nil
         }
         return AnyView(
             Color.clear
@@ -912,7 +954,9 @@ final class ComposerPickerPresentation {
         trackingToken &+= 1
         isObserving = false
         windowState = nil
-        current = nil
+        if current != nil {
+            current = nil
+        }
     }
 
     func dismiss(id: UUID) {
@@ -940,7 +984,9 @@ final class ComposerPickerPresentation {
 
     private func reconcile() {
         guard isObserving, let windowState else {
-            current = nil
+            if current != nil {
+                current = nil
+            }
             return
         }
         trackingToken &+= 1
@@ -958,7 +1004,9 @@ final class ComposerPickerPresentation {
 
     private func apply(picker: ComposerPicker?, draftHandle: SessionHandle, showsThinking: Bool) {
         guard let picker else {
-            current = nil
+            if current != nil {
+                current = nil
+            }
             return
         }
         let anchor = ComposerPickerAnchor.resolve(for: picker, showsThinking: showsThinking)
