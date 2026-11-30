@@ -16,11 +16,12 @@ extension NativeCommandMenus {
             excluded.insert(ObjectIdentifier(fileMenu))
             populateFileMenu(fileMenu)
         }
-        if let editMenu = locateMenu(in: mainMenu, excluding: excluded, fallbackTitle: "Edit", matching: isEditMenuItem) {
+        let editMenu = locateMenu(in: mainMenu, excluding: excluded, fallbackTitle: "Edit", matching: isEditMenuItem)
+        if let editMenu {
             excluded.insert(ObjectIdentifier(editMenu))
             populateEditMenu(editMenu)
         }
-        if let viewMenu = locateMenu(in: mainMenu, excluding: excluded, fallbackTitle: "View", matching: isViewMenuItem) {
+        if let viewMenu = locateViewMenu(in: mainMenu, editMenu: editMenu, windowsMenu: windowsMenu, excluding: excluded) {
             excluded.insert(ObjectIdentifier(viewMenu))
             populateViewMenu(viewMenu)
         }
@@ -56,6 +57,24 @@ extension NativeCommandMenus {
             return match.submenu
         }
         return candidates.first { $0.submenu.title == fallbackTitle || $0.item.title == fallbackTitle }?.submenu
+    }
+
+    private func locateViewMenu(
+        in mainMenu: NSMenu,
+        editMenu: NSMenu?,
+        windowsMenu: NSMenu,
+        excluding excluded: Set<ObjectIdentifier>
+    ) -> NSMenu? {
+        if let matched = locateMenu(in: mainMenu, excluding: excluded, fallbackTitle: "View", matching: isViewMenuItem) {
+            return matched
+        }
+        guard let editMenu else { return nil }
+        let editIndex = mainMenu.indexOfItem(withSubmenu: editMenu)
+        let windowsIndex = mainMenu.indexOfItem(withSubmenu: windowsMenu)
+        guard editIndex >= 0, windowsIndex > editIndex + 1 else { return nil }
+        return mainMenu.items[(editIndex + 1)..<windowsIndex].compactMap(\.submenu).first {
+            !excluded.contains(ObjectIdentifier($0))
+        }
     }
 
     private func locateHelpMenu(
@@ -190,39 +209,65 @@ extension NativeCommandMenus {
 
     private func populateEditMenu(_ menu: NSMenu) {
         clearConflictingEditShortcuts(in: menu)
-        menu.addItem(.separator())
-        add("Find in Conversation", to: menu, keyEquivalent: "f") { $0.findInConversation() }
-        add(
-            "Find Next",
-            to: menu,
-            keyEquivalent: "g",
-            enabled: { !$0.transcriptSearchQuery.isEmpty }
-        ) { $0.transcriptNavigation = TranscriptNavigation(destination: .nextMatch) }
-        add(
-            "Find Previous",
-            to: menu,
-            keyEquivalent: "g",
-            modifiers: [.shift, .command],
-            enabled: { !$0.transcriptSearchQuery.isEmpty }
-        ) { $0.transcriptNavigation = TranscriptNavigation(destination: .previousMatch) }
-        add("Search Conversations", to: menu, keyEquivalent: "f", modifiers: [.shift, .command]) { $0.searchConversations() }
-        menu.addItem(.separator())
-        add("Copy Selected Message", to: menu, enabled: { $0.selectedTranscriptRow != nil }) { window in
-            if let row = window.selectedTranscriptRow { copyToPasteboard(row.copyableText) }
+        let insertionIndex = editInsertionIndex(in: menu)
+        var items: [NSMenuItem] = []
+        if insertionIndex > 0, !menu.items[insertionIndex - 1].isSeparatorItem {
+            items.append(.separator())
         }
-        add(
-            "Copy Last Reply",
-            to: menu,
-            enabled: { $0.canInspectPi || !$0.session.transcript.authoritativeRows.isEmpty }
-        ) { [weak self] window in
-            self?.performAsync(in: window) { await $0.copyLastReply() }
+        items.append(contentsOf: [
+            makeItem("Find in Conversation", keyEquivalent: "f") { $0.findInConversation() },
+            makeItem(
+                "Find Next",
+                keyEquivalent: "g",
+                enabled: { !$0.transcriptSearchQuery.isEmpty }
+            ) { $0.transcriptNavigation = TranscriptNavigation(destination: .nextMatch) },
+            makeItem(
+                "Find Previous",
+                keyEquivalent: "g",
+                modifiers: [.shift, .command],
+                enabled: { !$0.transcriptSearchQuery.isEmpty }
+            ) { $0.transcriptNavigation = TranscriptNavigation(destination: .previousMatch) },
+            makeItem("Search Conversations", keyEquivalent: "f", modifiers: [.shift, .command]) { $0.searchConversations() },
+            .separator(),
+            makeItem("Copy Selected Message", enabled: { $0.selectedTranscriptRow != nil }) { window in
+                if let row = window.selectedTranscriptRow { copyToPasteboard(row.copyableText) }
+            },
+            makeItem(
+                "Copy Last Reply",
+                enabled: { $0.canInspectPi || !$0.session.transcript.authoritativeRows.isEmpty }
+            ) { [weak self] window in
+                self?.performAsync(in: window) { await $0.copyLastReply() }
+            },
+            .separator(),
+            makeItem("Attach File…") { $0.attachFilesFromMenu() },
+            makeItem("Insert Path…") { $0.insertPathRequest += 1 },
+            makeItem("Paste Image") { _ = $0.pasteComposerImage() },
+            makeRemoveAttachmentSubmenuItem(),
+            makeItem("Edit Draft Externally…") { $0.presentation = .draftEditor }
+        ])
+        if insertionIndex < menu.numberOfItems, !menu.items[insertionIndex].isSeparatorItem {
+            items.append(.separator())
         }
-        menu.addItem(.separator())
-        add("Attach File…", to: menu) { $0.attachFilesFromMenu() }
-        add("Insert Path…", to: menu) { $0.insertPathRequest += 1 }
-        add("Paste Image", to: menu) { _ = $0.pasteComposerImage() }
-        addRemoveAttachmentSubmenu(to: menu)
-        add("Edit Draft Externally…", to: menu) { $0.presentation = .draftEditor }
+        for (offset, item) in items.enumerated() {
+            menu.insertItem(item, at: insertionIndex + offset)
+        }
+    }
+
+    private func editInsertionIndex(in menu: NSMenu) -> Int {
+        if let selectAllIndex = menu.items.firstIndex(where: { $0.action == #selector(NSResponder.selectAll(_:)) }) {
+            return selectAllIndex + 1
+        }
+        return menu.items.firstIndex(where: isTrailingSystemEditItem) ?? menu.numberOfItems
+    }
+
+    private func isTrailingSystemEditItem(_ item: NSMenuItem) -> Bool {
+        item.title == "AutoFill"
+            || item.submenu?.title == "AutoFill"
+            || item.action == Selector(("startDictation:"))
+            || item.title == "Start Dictation…"
+            || item.title == "Start Dictation..."
+            || item.action == #selector(NSApplication.orderFrontCharacterPalette(_:))
+            || item.title == "Emoji & Symbols"
     }
 
     private func clearConflictingEditShortcuts(in menu: NSMenu) {
@@ -242,7 +287,7 @@ extension NativeCommandMenus {
         }
     }
 
-    private func addRemoveAttachmentSubmenu(to menu: NSMenu) {
+    private func makeRemoveAttachmentSubmenuItem() -> NSMenuItem {
         let submenu = NSMenu(title: "Remove Attachment")
         submenu.delegate = self
         removeAttachmentMenu = submenu
@@ -255,7 +300,7 @@ extension NativeCommandMenus {
         item.submenu = submenu
         item.target = self
         item.action = #selector(performCommand(_:))
-        menu.addItem(item)
+        return item
     }
 
     func populateRemoveAttachmentMenu(_ menu: NSMenu) {

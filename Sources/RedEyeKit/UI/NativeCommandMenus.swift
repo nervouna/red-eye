@@ -5,7 +5,7 @@ import SwiftUI
 public final class NativeCommandMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @MainActor
     struct StockMenuAction {
-        weak var target: AnyObject?
+        let target: AnyObject?
         let action: Selector
         let sender: NSMenuItem
 

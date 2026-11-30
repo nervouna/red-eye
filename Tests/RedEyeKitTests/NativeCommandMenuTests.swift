@@ -489,6 +489,190 @@ struct NativeCommandMenuTests {
         #expect(first.contentViewController != nil)
     }
 
+    @Test func stockMenuActionRetainsTargetAfterOriginalFileItemRemoval() throws {
+        @MainActor
+        final class LocalStockTarget: NSObject {
+            var newWindowCalls = 0
+
+            @objc func openNewWindow(_ sender: AnyObject?) {
+                newWindowCalls += 1
+            }
+        }
+
+        _ = NSApplication.shared
+        let bar = NSMenu()
+        let menus = NativeCommandMenus(application: .shared, keyWindow: { nil })
+        let windowsMenu = NSMenu(title: "Window")
+
+        @MainActor
+        func installWithEphemeralTarget() -> LocalStockTarget? {
+            let target = LocalStockTarget()
+            let appMenu = NSMenu(title: "Red Eye")
+            appMenu.addItem(NSMenuItem(title: "Quit Red Eye", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+            addSubmenu(appMenu, to: bar)
+
+            let fileMenu = NSMenu(title: "File")
+            let newWindowItem = NSMenuItem(title: "New Window", action: #selector(LocalStockTarget.openNewWindow(_:)), keyEquivalent: "n")
+            newWindowItem.target = target
+            fileMenu.addItem(newWindowItem)
+            addSubmenu(fileMenu, to: bar)
+
+            addSubmenu(windowsMenu, to: bar)
+            menus.install(in: bar, before: windowsMenu)
+            #expect(!fileMenu.items.contains { $0 === newWindowItem })
+            return target
+        }
+
+        weak var weakTarget: LocalStockTarget?
+        autoreleasepool {
+            weakTarget = installWithEphemeralTarget()
+        }
+
+        let retainedTarget = try #require(weakTarget)
+        let file = try submenu("File", in: bar)
+        try dispatch("New Window", in: file)
+        #expect(retainedTarget.newWindowCalls == 1)
+    }
+
+    @Test func editMenuInsertsRedEyeCommandsInHIGPositionWithoutAdjacentSeparators() throws {
+        let withSelectAll = makeEditMenuFixture(items: [
+            NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"),
+            NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"),
+            NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"),
+            NSMenuItem(title: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a"),
+            .separator(),
+            NSMenuItem(title: "Start Dictation…", action: Selector(("startDictation:")), keyEquivalent: ""),
+            NSMenuItem(title: "Emoji & Symbols", action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: "")
+        ])
+        let editWithSelectAll = try submenu("Edit", in: withSelectAll.bar)
+        let titlesWithSelectAll = editWithSelectAll.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        #expect(titlesWithSelectAll == [
+            "Undo",
+            "Copy",
+            "Paste",
+            "Select All",
+            "-",
+            "Find in Conversation",
+            "Find Next",
+            "Find Previous",
+            "Search Conversations",
+            "-",
+            "Copy Selected Message",
+            "Copy Last Reply",
+            "-",
+            "Attach File…",
+            "Insert Path…",
+            "Paste Image",
+            "Remove Attachment",
+            "Edit Draft Externally…",
+            "-",
+            "Start Dictation…",
+            "Emoji & Symbols"
+        ])
+        #expect(!hasAdjacentSeparators(editWithSelectAll))
+
+        let withoutSelectAll = makeEditMenuFixture(items: [
+            NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"),
+            NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"),
+            .separator(),
+            NSMenuItem(title: "AutoFill", action: nil, keyEquivalent: ""),
+            NSMenuItem(title: "Start Dictation…", action: Selector(("startDictation:")), keyEquivalent: ""),
+            NSMenuItem(title: "Emoji & Symbols", action: #selector(NSApplication.orderFrontCharacterPalette(_:)), keyEquivalent: "")
+        ])
+        let editWithoutSelectAll = try submenu("Edit", in: withoutSelectAll.bar)
+        let titlesWithoutSelectAll = editWithoutSelectAll.items.map { $0.isSeparatorItem ? "-" : $0.title }
+        #expect(titlesWithoutSelectAll == [
+            "Undo",
+            "Paste",
+            "-",
+            "Find in Conversation",
+            "Find Next",
+            "Find Previous",
+            "Search Conversations",
+            "-",
+            "Copy Selected Message",
+            "Copy Last Reply",
+            "-",
+            "Attach File…",
+            "Insert Path…",
+            "Paste Image",
+            "Remove Attachment",
+            "Edit Draft Externally…",
+            "-",
+            "AutoFill",
+            "Start Dictation…",
+            "Emoji & Symbols"
+        ])
+        #expect(!hasAdjacentSeparators(editWithoutSelectAll))
+    }
+
+    @Test func emptyLocalizedViewMenuBetweenEditAndWindowIsDiscoveredAndPopulated() throws {
+        _ = NSApplication.shared
+        let bar = NSMenu()
+        let menus = NativeCommandMenus(application: .shared, keyWindow: { nil })
+
+        let appMenu = NSMenu(title: "AppMenu")
+        appMenu.addItem(NSMenuItem(title: "Beenden", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        addSubmenu(appMenu, to: bar)
+
+        let fileMenu = NSMenu(title: "Datei")
+        fileMenu.addItem(NSMenuItem(title: "Schließen", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        addSubmenu(fileMenu, to: bar)
+
+        let editMenu = NSMenu(title: "Bearbeiten")
+        editMenu.addItem(NSMenuItem(title: "Kopieren", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Einsetzen", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        addSubmenu(editMenu, to: bar)
+
+        let emptyViewMenu = NSMenu(title: "Darstellung")
+        addSubmenu(emptyViewMenu, to: bar)
+
+        let windowsMenu = NSMenu(title: "Fenster")
+        addSubmenu(windowsMenu, to: bar)
+
+        let helpMenu = NSMenu(title: "Hilfe")
+        addSubmenu(helpMenu, to: bar)
+
+        menus.install(in: bar, before: windowsMenu, helpMenu: helpMenu)
+
+        let view = try submenu("Darstellung", in: bar)
+        #expect(view.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
+            "Show/Hide Sidebar",
+            "Show/Hide Inspector",
+            "Show Context Details",
+            "Focus Composer",
+            "-",
+            "Library",
+            "Transcript"
+        ])
+    }
+
+    private func makeEditMenuFixture(items: [NSMenuItem]) -> (bar: NSMenu, menus: NativeCommandMenus) {
+        _ = NSApplication.shared
+        let bar = NSMenu()
+        let menus = NativeCommandMenus(application: .shared, keyWindow: { nil })
+
+        let editMenu = NSMenu(title: "Edit")
+        for item in items { editMenu.addItem(item) }
+        addSubmenu(editMenu, to: bar)
+
+        let windowsMenu = NSMenu(title: "Window")
+        addSubmenu(windowsMenu, to: bar)
+
+        menus.install(in: bar, before: windowsMenu)
+        return (bar, menus)
+    }
+
+    private func hasAdjacentSeparators(_ menu: NSMenu) -> Bool {
+        zip(menu.items, menu.items.dropFirst()).contains { $0.isSeparatorItem && $1.isSeparatorItem }
+    }
+
+    private func addSubmenu(_ menu: NSMenu, to parent: NSMenu) {
+        let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
+        item.submenu = menu
+        parent.addItem(item)
+    }
+
     private func expectShortcut(_ item: NSMenuItem, key: String, modifiers: NSEvent.ModifierFlags) throws {
         #expect(item.keyEquivalent == key)
         #expect(item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]) == modifiers)

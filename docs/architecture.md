@@ -7,7 +7,7 @@ Red Eye is a local desktop client for an installed Pi CLI. Pi owns the agent: cr
 | Alternative | Trade-off for Red Eye |
 |---|---|
 | SwiftUI (selected) | Native window, independent side panels, transcript, composer and menu commands. Give message blocks stable identities and measure invalidation under streaming. |
-| AppKit interop | Native `NSMenu` commands are used for the measured SwiftUI `.commands` launch/idle memory bottleneck while keeping window and view layout in SwiftUI. A targeted `NSTableView` or `NSTextView` bridge remains an option only for a measured bottleneck or demonstrated input/accessibility gap. |
+| AppKit interop | Native `NSMenu` commands (see [macOS menu bar](ui-design.md#6-macos-menu-bar-command-map)) avoid the measured SwiftUI `.commands` launch/idle memory bottleneck while keeping window and view layout in SwiftUI. A targeted `NSTableView` or `NSTextView` bridge remains an option only for a measured bottleneck or demonstrated input/accessibility gap. |
 | Tauri with a system WebView | Avoids distributing Chromium and shares a web UI across platforms. On macOS it still starts WebKit content processes and pays HTML layout and JavaScript costs. A small installer is not a measurement of runtime memory. |
 | Electron | Bundles Chromium and Node and starts a separate renderer before displaying chat. Its web ecosystem does not justify that baseline for a macOS-first client. |
 
