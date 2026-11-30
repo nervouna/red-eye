@@ -1,0 +1,38 @@
+{
+  "frozen-86": {
+    "sha256": "d462c700037e4efb54fc32c00236d4b82662077b789c5163b4dbf90c941b7d9c",
+    "early_footprint_mib": 36.24,
+    "core_services_summary": [
+      "CoreServices 14.5M 4512K 4512K 0K 0K 0K 0K 10"
+    ],
+    "mapped_file_summary": [
+      "mapped file 202.8M 10.4M 0K 0K 0K 0K 0K 27"
+    ],
+    "mapped_ls_like_store_regions": [],
+    "children": 0
+  },
+  "editor-stock": {
+    "sha256": "cf5723a14faefb3bbbeec7e3031bee72ce73b5abae8d0318736b36558ffa58be",
+    "early_footprint_mib": 31.2,
+    "core_services_summary": [
+      "CoreServices 14.5M 4512K 4512K 0K 0K 0K 0K 10"
+    ],
+    "mapped_file_summary": [
+      "mapped file 202.8M 9984K 0K 0K 0K 0K 0K 27"
+    ],
+    "mapped_ls_like_store_regions": [],
+    "children": 0
+  },
+  "minimal-with-restoration": {
+    "sha256": "8fed4bebad815b51084db0f8a970075aa76fb73941d016de712af91ff81d122f",
+    "early_footprint_mib": 24.22,
+    "core_services_summary": [
+      "CoreServices 14.5M 3776K 3776K 0K 0K 0K 0K 10"
+    ],
+    "mapped_file_summary": [
+      "mapped file 203.0M 8544K 0K 0K 0K 0K 0K 26"
+    ],
+    "mapped_ls_like_store_regions": [],
+    "children": 0
+  }
+}

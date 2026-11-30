@@ -1,0 +1,21 @@
+{
+  "mode": "smoke",
+  "app_path": "/tmp/red-eye-83-picker-review-A71Ow1/paired/base/Red Eye.app",
+  "bundle_bytes": 6735245,
+  "bundle_mib": 6.42,
+  "launch_runs": 3,
+  "launch_samples_ms": [
+    272.54,
+    275.01,
+    290.91
+  ],
+  "launch_p50_ms": 275.01,
+  "launch_p95_ms": 289.32,
+  "idle_duration_seconds": 3,
+  "idle_samples": 7,
+  "idle_phys_footprint_bytes": 33129456,
+  "idle_phys_footprint_mib": 31.59,
+  "idle_avg_cpu_percent": 0.019,
+  "child_count": 0,
+  "budgets_passed": true
+}

@@ -1,0 +1,607 @@
+[
+  {
+    "seconds": 0.0,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 0.509,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 1.009,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 1.509,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 2.01,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 2.504,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 3.01,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 3.509,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 4.01,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 4.51,
+    "physical_bytes": 37143512,
+    "children": 0
+  },
+  {
+    "seconds": 5.0,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 5.509,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 6.008,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 6.509,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 7.009,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 7.508,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 8.01,
+    "physical_bytes": 36946904,
+    "children": 0
+  },
+  {
+    "seconds": 8.504,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 9.009,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 9.509,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 10.006,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 10.505,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 11.009,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 11.51,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 12.009,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 12.51,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 13.004,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 13.509,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 14.002,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 14.504,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 15.002,
+    "physical_bytes": 36979672,
+    "children": 0
+  },
+  {
+    "seconds": 15.509,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 16.009,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 16.509,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 17.01,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 17.51,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 18.009,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 18.503,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 19.005,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 19.507,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 20.004,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 20.501,
+    "physical_bytes": 53527536,
+    "children": 0
+  },
+  {
+    "seconds": 21.005,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 21.51,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 22.003,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 22.509,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 23.008,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 23.51,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 24.004,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 24.504,
+    "physical_bytes": 53445616,
+    "children": 0
+  },
+  {
+    "seconds": 25.007,
+    "physical_bytes": 53576688,
+    "children": 0
+  },
+  {
+    "seconds": 25.504,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 26.009,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 26.513,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 27.009,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 27.51,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 28.009,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 28.506,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 29.015,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 29.507,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 30.01,
+    "physical_bytes": 36602864,
+    "children": 0
+  },
+  {
+    "seconds": 30.509,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 31.009,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 31.503,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 32.01,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 32.51,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 33.005,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 33.508,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 34.003,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 34.51,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 35.01,
+    "physical_bytes": 36652016,
+    "children": 0
+  },
+  {
+    "seconds": 35.508,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 36.009,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 36.508,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 37.003,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 37.502,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 38.008,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 38.504,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 39.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 39.509,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 40.009,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 40.509,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 41.011,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 41.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 42.012,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 42.505,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 43.001,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 43.502,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 44.008,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 44.505,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 45.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 45.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 46.001,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 46.508,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 47.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 47.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 48.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 48.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 49.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 49.504,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 50.009,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 50.508,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 51.013,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 51.506,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 52.007,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 52.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 53.004,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 53.509,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 54.006,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 54.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 55.006,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 55.508,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 56.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 56.505,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 57.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 57.51,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 58.004,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 58.504,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 59.009,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 59.509,
+    "physical_bytes": 36586480,
+    "children": 0
+  },
+  {
+    "seconds": 60.01,
+    "physical_bytes": 36586480,
+    "children": 0
+  }
+]

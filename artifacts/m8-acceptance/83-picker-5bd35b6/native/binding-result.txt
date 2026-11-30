@@ -1,0 +1,4 @@
+pre-existing menu request, actual fallback binding on model request thinking searches [] hostVisible false visibleWindows 0 levelLoads 0 modelLoads 0
+same-kind dismiss/reissue in one turn; old binding cannot clear the new request
+same request moved to the thinking button; old fallback dismissal ignored; same editor and UTF-16 replacement
+new draft owns its request; stale dismissal ignored and current dismissal cleared it; zero visible windows

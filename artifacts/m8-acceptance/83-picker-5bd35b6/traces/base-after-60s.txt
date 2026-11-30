@@ -1,0 +1,8 @@
+Physical footprint:         34.9M
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced)
+CoreAnimation                      288K     288K     288K       0K       0K     128K       0K       16
+CoreServices                      14.5M    4512K    4512K       0K       0K       0K       0K       10
+IOSurface                          128K      64K      64K       0K       0K      64K       0K        6
+Malloc Small                      55.1M    19.1M    18.7M       0K       0K       0K       0K      119         see MALLOC ZONE table below
+Malloc Small (empty)              12.9M     640K     512K       0K       0K       0K       0K       13         see MALLOC ZONE table below
+mapped file                      202.8M    10.4M       0K       0K       0K       0K       0K       27

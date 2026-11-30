@@ -1,0 +1,152 @@
+diff --git a/Sources/RedEyeKit/UI/ConversationWorkspaceView.swift b/Sources/RedEyeKit/UI/ConversationWorkspaceView.swift
+index 66ffafa..89ed69b 100644
+--- a/Sources/RedEyeKit/UI/ConversationWorkspaceView.swift
++++ b/Sources/RedEyeKit/UI/ConversationWorkspaceView.swift
+@@ -1,4 +1,5 @@
+ import AppKit
++import Observation
+ import SwiftUI
+
+ public struct ConversationWorkspaceView: View {
+@@ -158,6 +159,7 @@ private struct ConversationInputView: View {
+     @State private var renameText = ""
+     @State private var isDropTarget = false
+     @State private var isAttachmentMenuHovered = false
++    @State private var pickerPresentation = ComposerPickerPresentation()
+     @Environment(\.displayScale) private var displayScale
+
+     var body: some View {
+@@ -270,15 +272,21 @@ private struct ConversationInputView: View {
+         return "Choose a folder or start typing…"
+     }
+
++    private var showsThinkingPicker: Bool {
++        session.controls.workerPhase != .ready || session.selectedModel?["reasoning"]?.boolValue != false
++    }
++
+     private func composerFooter(_ state: SessionControls) -> some View {
+         let shell = state.draftText.hasPrefix("!")
+-        let showsThinking = state.workerPhase != .ready || session.selectedModel?["reasoning"]?.boolValue != false
++        let showsThinking = showsThinkingPicker
++        let picker = pickerPresentation.owner(in: windowState, for: session, showsThinking: showsThinking)
+         let usage = session.contextUsage
+         return HStack(spacing: 4) {
+             attachmentMenu
+-            modelPicker(showsThinking: showsThinking)
++            modelPicker.background { pickerHost(picker, at: .model) }
+             if showsThinking {
+                 thinkingPicker
++                    .background { pickerHost(picker, at: .thinking) }
+                     .fixedSize(horizontal: true, vertical: false)
+             }
+             Spacer(minLength: 4)
+@@ -370,7 +378,7 @@ private struct ConversationInputView: View {
+         }
+     }
+
+-    private func modelPicker(showsThinking: Bool) -> some View {
++    private var modelPicker: some View {
+         let selected = session.presentedModelLabel
+         let answeringLabel: String
+         if let answering = session.answeringModel, answering != session.selectedModelLabel {
+@@ -389,9 +397,6 @@ private struct ConversationInputView: View {
+         .help(answeringLabel.isEmpty ? "Model: \(selected)" : "Model: \(selected)\n\(answeringLabel)")
+         .accessibilityLabel("Model: \(selected)")
+         .accessibilityValue(answeringLabel)
+-        .popover(item: pickerBinding(for: showsThinking ? [.model] : [.model, .thinking])) { picker in
+-            ComposerPickerPanel(picker: picker, session: session)
+-        }
+     }
+
+     private var thinkingPicker: some View {
+@@ -402,21 +407,38 @@ private struct ConversationInputView: View {
+         .buttonStyle(ComposerControlStyle())
+         .disabled(!session.canChooseModelAndThinking)
+         .accessibilityLabel("Thinking: \(level)")
+-        .popover(item: pickerBinding(for: [.thinking])) { picker in
+-            ComposerPickerPanel(picker: picker, session: session)
++    }
++
++    @ViewBuilder
++    private func pickerHost(_ owner: ComposerPickerPresentation.Owner?, at anchor: ComposerPicker) -> some View {
++        if let owner, owner.anchor == anchor {
++            Color.clear
++                .allowsHitTesting(false)
++                .accessibilityHidden(true)
++                .popover(isPresented: pickerBinding(for: owner)) {
++                    ComposerPickerPanel(picker: owner.picker, session: session)
++                }
++                .id(owner.id)
+         }
+     }
+
+-    private func pickerBinding(for allowed: Set<ComposerPicker>) -> Binding<ComposerPicker?> {
++    private func pickerBinding(for owner: ComposerPickerPresentation.Owner) -> Binding<Bool> {
+         Binding {
+-            guard let picker = windowState.composerPicker, allowed.contains(picker) else { return nil }
+-            return picker
+-        } set: { new in
+-            if let new { windowState.composerPicker = new }
+-            else if let old = windowState.composerPicker, allowed.contains(old) { windowState.composerPicker = nil }
++            ownsPicker(owner)
++        } set: { isPresented in
++            guard !isPresented, ownsPicker(owner) else { return }
++            windowState.composerPicker = nil
+         }
+     }
+
++    private func ownsPicker(_ owner: ComposerPickerPresentation.Owner) -> Bool {
++        pickerPresentation.current?.id == owner.id
++            && windowState.activeDraftHandle == owner.draftHandle
++            && windowState.composerPicker == owner.picker
++            && windowState.session === session
++            && owner.anchor == ComposerPickerPresentation.anchor(for: owner.picker, showsThinking: showsThinkingPicker)
++    }
++
+     private func insertPaths() {
+         let paths = windowState.chooseComposerFiles(insertPaths: true).map(\.path)
+         guard !paths.isEmpty else { return }
+@@ -442,6 +464,43 @@ private struct ConversationInputView: View {
+     }
+ }
+
++@MainActor
++private final class ComposerPickerPresentation {
++    struct Owner {
++        let id = UUID()
++        let draftHandle: SessionHandle
++        let picker: ComposerPicker
++        let anchor: ComposerPicker
++    }
++
++    private(set) var current: Owner?
++
++    static func anchor(for picker: ComposerPicker, showsThinking: Bool) -> ComposerPicker {
++        picker == .thinking && showsThinking ? .thinking : .model
++    }
++
++    func owner(in window: WindowState, for session: SessionCoordinator, showsThinking: Bool) -> Owner? {
++        guard let picker = window.composerPicker, window.session === session else { return nil }
++        let draftHandle = window.activeDraftHandle
++        let anchor = Self.anchor(for: picker, showsThinking: showsThinking)
++        if let current, current.draftHandle == draftHandle, current.picker == picker, current.anchor == anchor {
++            return current
++        }
++
++        let owner = Owner(draftHandle: draftHandle, picker: picker, anchor: anchor)
++        current = owner
++        withObservationTracking {
++            _ = window.composerPicker
++            _ = window.activeDraftHandle
++        } onChange: { [weak self] in
++            MainActor.assumeIsolated {
++                if self?.current?.id == owner.id { self?.current = nil }
++            }
++        }
++        return owner
++    }
++}
++
+ private struct ComposerSendStyle: ButtonStyle {
+     var prominent = true
+     @Environment(\.isEnabled) private var isEnabled

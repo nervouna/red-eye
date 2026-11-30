@@ -1,0 +1,4 @@
+before-mount menu dispatch, hidden thinking button request thinking searches [] hostVisible false visibleWindows 0 levelLoads 0 modelLoads 0
+switch to model request model searches [] hostVisible false visibleWindows 0 levelLoads 0 modelLoads 0
+reopen thinking request thinking searches [] hostVisible false visibleWindows 0 levelLoads 0 modelLoads 0
+same editor; selected native replacement: A🧭 south trail {9, 0}

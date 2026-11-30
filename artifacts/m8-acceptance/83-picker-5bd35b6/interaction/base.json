@@ -1,0 +1,145 @@
+[
+  {
+    "stage": "open-model",
+    "kind": "model",
+    "anchor": [
+      477.5,
+      751.0,
+      120.0,
+      26.0
+    ],
+    "popover": [
+      360.0,
+      551.0,
+      356.0,
+      200.0
+    ],
+    "field_focused": true,
+    "other_absent": true,
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "filter",
+    "kind": "model",
+    "ax_value": "hydrogen",
+    "query": "hydrogen",
+    "observed_filtered_rows": true
+  },
+  {
+    "stage": "selected",
+    "kind": "model",
+    "footer": "Model: google/gemini-4-hydrogen",
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "open-thinking",
+    "kind": "thinking",
+    "anchor": [
+      643.5,
+      751.0,
+      73.5,
+      26.0
+    ],
+    "popover": [
+      503.0,
+      444.0,
+      356.0,
+      307.0
+    ],
+    "field_focused": true,
+    "other_absent": true,
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "filter",
+    "kind": "thinking",
+    "ax_value": "high",
+    "query": "high",
+    "observed_filtered_rows": true
+  },
+  {
+    "stage": "selected",
+    "kind": "thinking",
+    "footer": "Thinking: High",
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "reopen-thinking",
+    "kind": "thinking",
+    "anchor": [
+      643.5,
+      751.0,
+      57.5,
+      26.0
+    ],
+    "popover": [
+      495.0,
+      444.0,
+      356.0,
+      307.0
+    ],
+    "field_focused": true,
+    "other_absent": true,
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "switch-thinking-to-model",
+    "target_visible": true,
+    "previous_visible": false,
+    "closed": false
+  },
+  {
+    "stage": "switched-model",
+    "kind": "model",
+    "anchor": [
+      477.5,
+      751.0,
+      162.0,
+      26.0
+    ],
+    "popover": [
+      381.0,
+      551.0,
+      356.0,
+      200.0
+    ],
+    "field_focused": true,
+    "other_absent": true,
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "selected",
+    "kind": "model",
+    "footer": "Model: google/gemini-4-hydrogen",
+    "draft": "A🧭 north trail"
+  },
+  {
+    "stage": "native-slash-model",
+    "kind": "model",
+    "anchor": [
+      477.5,
+      751.0,
+      162.0,
+      26.0
+    ],
+    "popover": [
+      381.0,
+      551.0,
+      356.0,
+      200.0
+    ],
+    "field_focused": true,
+    "other_absent": true,
+    "draft": ""
+  },
+  {
+    "stage": "selected",
+    "kind": "model",
+    "footer": "Model: openai/gpt-6-luna",
+    "draft": ""
+  },
+  {
+    "stage": "complete",
+    "children": 0
+  }
+]
