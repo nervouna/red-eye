@@ -47,6 +47,8 @@ public struct RedEyeRootView: View {
                         SplitResizeDivider(
                             panel: .conversations,
                             width: layout.conversationsWidth,
+                            windowWidth: geometry.size.width,
+                            oppositeInlineWidth: layout.sessionInfo == .inline ? layout.sessionInfoWidth : 0,
                             windowState: windowState
                         )
                         .ignoresSafeArea(.container, edges: .top)
@@ -61,6 +63,8 @@ public struct RedEyeRootView: View {
                         SplitResizeDivider(
                             panel: .sessionInfo,
                             width: layout.sessionInfoWidth,
+                            windowWidth: geometry.size.width,
+                            oppositeInlineWidth: layout.conversations == .inline ? layout.conversationsWidth : 0,
                             windowState: windowState
                         )
                         .ignoresSafeArea(.container, edges: .top)
@@ -460,6 +464,8 @@ private struct WindowSheetHost: View {
 struct SplitResizeDivider: View {
     let panel: PanelKind
     let width: Double
+    let windowWidth: Double
+    let oppositeInlineWidth: Double
     let windowState: WindowState
     @State private var dragStartWidth: Double?
     @State private var isHovering = false
@@ -468,7 +474,9 @@ struct SplitResizeDivider: View {
     static func targetWidth(
         for panel: PanelKind,
         startWidth: Double,
-        horizontalDelta: Double
+        horizontalDelta: Double,
+        windowWidth: Double,
+        oppositeInlineWidth: Double = 0
     ) -> Double {
         let range: ClosedRange<Double>
         let rawWidth: Double
@@ -480,11 +488,24 @@ struct SplitResizeDivider: View {
             range = AppPreferences.sessionInfoWidthRange
             rawWidth = startWidth - horizontalDelta
         }
+        let effectiveUpperBound: Double
+        if windowWidth.isFinite, oppositeInlineWidth.isFinite {
+            let oppositeFootprint = oppositeInlineWidth > 0
+                ? oppositeInlineWidth + WindowLayoutPolicy.splitDividerWidth
+                : 0
+            let availableUpperBound = windowWidth
+                - WindowLayoutPolicy.minimumCenterWidth
+                - WindowLayoutPolicy.splitDividerWidth
+                - oppositeFootprint
+            effectiveUpperBound = min(range.upperBound, max(range.lowerBound, availableUpperBound))
+        } else {
+            effectiveUpperBound = range.upperBound
+        }
         guard rawWidth.isFinite else {
             guard startWidth.isFinite else { return range.lowerBound }
-            return min(max(startWidth, range.lowerBound), range.upperBound)
+            return min(max(startWidth, range.lowerBound), effectiveUpperBound)
         }
-        return min(max(rawWidth, range.lowerBound), range.upperBound)
+        return min(max(rawWidth, range.lowerBound), effectiveUpperBound)
     }
 
     var body: some View {
@@ -512,7 +533,9 @@ struct SplitResizeDivider: View {
                                 let nextWidth = Self.targetWidth(
                                     for: panel,
                                     startWidth: start,
-                                    horizontalDelta: value.translation.width
+                                    horizontalDelta: value.translation.width,
+                                    windowWidth: windowWidth,
+                                    oppositeInlineWidth: oppositeInlineWidth
                                 )
                                 windowState.updatePanelWidth(panel: panel, width: nextWidth)
                             }
