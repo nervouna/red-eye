@@ -237,7 +237,7 @@ extension WindowState {
         case .debug:
             presentation = .diagnostics
         case .quit:
-            RedEyeCommands.requestQuit()
+            NSApplication.shared.terminate(nil)
             return
         }
         if consumeDraft, target.draftText == original { target.draftText = "" }

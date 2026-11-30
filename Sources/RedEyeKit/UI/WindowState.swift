@@ -697,14 +697,3 @@ public final class WindowState {
         try? preferencesStore.save(snapshot)
     }
 }
-
-private struct WindowStateFocusedValueKey: FocusedValueKey {
-    typealias Value = WindowState
-}
-
-public extension FocusedValues {
-    var windowState: WindowState? {
-        get { self[WindowStateFocusedValueKey.self] }
-        set { self[WindowStateFocusedValueKey.self] = newValue }
-    }
-}
