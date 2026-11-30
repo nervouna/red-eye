@@ -21,15 +21,12 @@ struct EmptyConversationView: View {
         directory != nil || hasCandidates || (availableHeight > 0 && availableHeight < 300)
     }
 
+    @ViewBuilder
     var body: some View {
         let hasCandidates = Self.hasRecentFolderCandidates(for: window)
         let availableHeight = Self.availableHeight(forWindowHeight: window.windowHeight)
-        stageView(hasCandidates: hasCandidates, availableHeight: availableHeight)
-    }
-
-    private func stageView(hasCandidates: Bool, availableHeight: CGFloat) -> AnyView {
         if Self.usesScrollView(directory: directory, hasCandidates: hasCandidates, availableHeight: availableHeight) {
-            return AnyView(
+            AnyView(
                 ScrollView {
                     stageContent(hasCandidates: hasCandidates)
                         .padding(.horizontal, 22)
@@ -38,8 +35,7 @@ struct EmptyConversationView: View {
                 }
                 .defaultScrollAnchor(.center, for: .alignment)
             )
-        }
-        return AnyView(
+        } else {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 bareWelcomeStage
@@ -49,23 +45,14 @@ struct EmptyConversationView: View {
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        )
+        }
     }
 
     @ViewBuilder
     private var bareWelcomeStage: some View {
         if window.canChooseWorkspace {
             VStack(spacing: 18) {
-                Image(systemName: "folder.badge.plus")
-                    .modifier(WorkspaceStageBadge())
-                Text("Choose a project folder to get started")
-                    .font(.title2.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .accessibilityAddTraits(.isHeader)
-                Button("Choose Project Folder…") { window.chooseWorkspace() }
-                    .controlSize(.large)
-                    .buttonStyle(.borderedProminent)
-                    .tint(RedEyeBrand.accent)
+                chooseWorkspacePrompt
             }
         }
     }
@@ -75,21 +62,24 @@ struct EmptyConversationView: View {
             if let directory {
                 selectedStage(directory)
             } else if window.canChooseWorkspace {
-                Image(systemName: "folder.badge.plus")
-                    .modifier(WorkspaceStageBadge())
-                Text("Choose a project folder to get started")
-                    .font(.title2.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                    .accessibilityAddTraits(.isHeader)
-                Button("Choose Project Folder…") { window.chooseWorkspace() }
-                    .controlSize(.large)
-                    .buttonStyle(.borderedProminent)
-                    .tint(RedEyeBrand.accent)
+                chooseWorkspacePrompt
                 if hasCandidates {
                     RecentFoldersView(window: window)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var chooseWorkspacePrompt: some View {
+        Image(systemName: "folder.badge.plus")
+            .modifier(WorkspaceStageBadge())
+        Text("Choose a project folder to get started")
+            .font(.title2.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
+        Button("Choose Project Folder…") { window.chooseWorkspace() }
+            .buttonStyle(ProminentActionButtonStyle())
     }
 
     private func selectedStage(_ directory: URL) -> some View {
@@ -234,6 +224,25 @@ private struct RecentFoldersView: View {
         let rows: [String: LibraryConversationRow]
         let sessions: [LibrarySessionSummary]
         let references: [String]
+    }
+}
+
+private struct ProminentActionButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7)
+        let fillOpacity = configuration.isPressed ? 0.82 : (hovering ? 0.92 : 1.0)
+        return configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .frame(height: 30)
+            .background(RedEyeBrand.accent.opacity(fillOpacity), in: shape)
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { hovering = $0 }
     }
 }
 

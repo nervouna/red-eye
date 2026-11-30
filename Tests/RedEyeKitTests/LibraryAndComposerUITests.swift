@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import Observation
+import os
 import Testing
 @testable import RedEyeKit
 
@@ -1002,6 +1004,106 @@ struct LibraryAndComposerUITests {
         #expect(fallbackLocation.view === contentView)
         #expect(fallbackLocation.point == contentView.convert(expectedWindowPoint, from: nil))
         #expect(NativePopupMenu.popupLocation(currentEvent: nil, keyWindow: nil, mouseLocation: .zero) == nil)
+    }
+
+    @Test func applicationStateConsumesInitialPreferencesOnce() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "RedEyeTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = PreferencesStore(fileURL: root.appending(path: "preferences.json"))
+        let expected = AppPreferences(
+            showConversations: false,
+            conversationsWidth: 310,
+            showSessionInfo: true,
+            sessionInfoWidth: 340,
+            extraSessionRoots: ["/tmp/extra-roots"]
+        )
+        try store.save(expected)
+
+        let application = RedEyeApplicationState(preferencesStore: store)
+        let first = try #require(application.consumeInitialPreferences())
+        #expect(first == expected)
+        #expect(application.consumeInitialPreferences() == nil)
+
+        let window = WindowState(
+            preferences: first,
+            preferencesStore: nil,
+            sessionRegistry: application.registry,
+            libraryEnvironment: [:],
+            application: application
+        )
+        #expect(window.preferences == expected)
+    }
+
+    @Test func windowSheetPresentationSkipsRedundantNilSyncMutations() {
+        let sheetOwner = WindowSheetPresentation()
+        let mutations = OSAllocatedUnfairLock(initialState: 0)
+
+        withObservationTracking {
+            _ = (sheetOwner.isHostMounted, sheetOwner.presented)
+        } onChange: {
+            mutations.withLock { $0 += 1 }
+        }
+        sheetOwner.sync(requested: nil)
+        #expect(mutations.withLock { $0 } == 0)
+        #expect(!sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == nil)
+
+        sheetOwner.sync(requested: .tree)
+        #expect(mutations.withLock { $0 } == 1)
+        #expect(sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == .tree)
+
+        mutations.withLock { $0 = 0 }
+        withObservationTracking {
+            _ = (sheetOwner.isHostMounted, sheetOwner.presented)
+        } onChange: {
+            mutations.withLock { $0 += 1 }
+        }
+        sheetOwner.sync(requested: .tree)
+        #expect(mutations.withLock { $0 } == 0)
+
+        sheetOwner.sync(requested: nil)
+        #expect(mutations.withLock { $0 } == 1)
+        #expect(sheetOwner.presented == nil)
+    }
+
+    @Test func composerPickerPresentationSkipsRedundantNilReconciliationMutations() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Picker presentation started Pi")
+            throw CancellationError()
+        }
+        let window = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let owner = ComposerPickerPresentation()
+        defer { owner.unbind() }
+        let mutations = OSAllocatedUnfairLock(initialState: 0)
+
+        withObservationTracking {
+            _ = owner.current
+        } onChange: {
+            mutations.withLock { $0 += 1 }
+        }
+        owner.bind(to: window, showsThinking: true)
+        #expect(mutations.withLock { $0 } == 0)
+        #expect(owner.current == nil)
+
+        owner.bind(to: window, showsThinking: false)
+        #expect(mutations.withLock { $0 } == 0)
+        #expect(owner.current == nil)
+
+        window.composerPicker = .model
+        try await eventually { owner.current?.picker == .model }
+        let modelRequest = try #require(owner.current)
+        #expect(mutations.withLock { $0 } == 1)
+        #expect(modelRequest.anchor == .model)
+
+        window.composerPicker = .thinking
+        try await eventually { owner.current?.picker == .thinking }
+        let thinkingRequest = try #require(owner.current)
+        #expect(thinkingRequest.anchor == .model)
+
+        owner.dismiss(id: thinkingRequest.id)
+        #expect(owner.current == nil)
+        #expect(window.composerPicker == nil)
     }
 
     private func withLibrary(

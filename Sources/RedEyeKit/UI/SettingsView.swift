@@ -9,19 +9,26 @@ public final class RedEyeApplicationState {
     public static let shared = RedEyeApplicationState()
     public let registry: SessionRegistry
     private let launch: LaunchConfiguration
+    @ObservationIgnored private var pendingInitialPreferences: AppPreferences?
     @ObservationIgnored weak var keyWindow: WindowState?
     var settingsTab = SettingsTab.general
     var historyRoots: [String]
     var autoRetryByGeneration: [WorkerGeneration: Bool] = [:]
 
-    private init() {
-        let preferences = PreferencesStore().load()
+    init(preferencesStore: PreferencesStore = PreferencesStore()) {
+        let preferences = preferencesStore.load()
+        pendingInitialPreferences = preferences
         historyRoots = preferences.extraSessionRoots
         let configuration = LaunchConfiguration(executablePath: preferences.customPiExecutablePath)
         launch = configuration
         registry = SessionRegistry { directory, mode in
             try await configuration.makeWorker(directory: directory, mode: mode)
         }
+    }
+
+    public func consumeInitialPreferences() -> AppPreferences? {
+        defer { pendingInitialPreferences = nil }
+        return pendingInitialPreferences
     }
 
     var executablePath: String? {
@@ -65,8 +72,13 @@ public final class RedEyeApplicationState {
 private final class LaunchConfiguration {
     var executablePath: String?
     var trust = LaunchTrust.default
-    var offline = UserDefaults.standard.bool(forKey: "offlineLaunch") {
-        didSet { UserDefaults.standard.set(offline, forKey: "offlineLaunch") }
+    private var storedOffline: Bool?
+    var offline: Bool {
+        get { storedOffline ?? UserDefaults.standard.bool(forKey: "offlineLaunch") }
+        set {
+            storedOffline = newValue
+            UserDefaults.standard.set(newValue, forKey: "offlineLaunch")
+        }
     }
     @ObservationIgnored private lazy var resolver = PiExecutableResolver()
     @ObservationIgnored private var workers: [WorkerGeneration: WeakWorker] = [:]

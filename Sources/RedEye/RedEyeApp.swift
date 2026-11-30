@@ -21,7 +21,11 @@ private struct ConversationWindow: View {
     private let menus: NativeCommandMenus
 
     init(application: RedEyeApplicationState, menus: NativeCommandMenus) {
-        _window = State(initialValue: WindowState(sessionRegistry: application.registry, application: application))
+        _window = State(initialValue: WindowState(
+            preferences: application.consumeInitialPreferences(),
+            sessionRegistry: application.registry,
+            application: application
+        ))
         self.menus = menus
     }
 

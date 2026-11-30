@@ -60,25 +60,12 @@ public struct RedEyeRootView: View {
                         .ignoresSafeArea(.container, edges: .top)
 
                     if layout.sessionInfo == .inline {
-                        SplitResizeDivider(
-                            panel: .sessionInfo,
-                            width: layout.sessionInfoWidth,
-                            windowWidth: geometry.size.width,
-                            oppositeInlineWidth: layout.conversations == .inline ? layout.conversationsWidth : 0,
-                            windowState: windowState
+                        inlineSessionInfo(
+                            layout: layout,
+                            headerMetrics: headerMetrics,
+                            windowWidth: geometry.size.width
                         )
-                        .ignoresSafeArea(.container, edges: .top)
                         .zIndex(1)
-
-                        sessionInfoInspector
-                            .padding(.top, RedEyeMetrics.paperInset)
-                            .background(alignment: .top) {
-                                dragRegion.frame(height: headerMetrics.height)
-                            }
-                            .frame(width: layout.sessionInfoWidth)
-                            .frame(maxHeight: .infinity)
-                            .background(RedEyeBrand.windowCanvas)
-                            .ignoresSafeArea(.container, edges: .top)
                     }
                 }
 
@@ -98,8 +85,12 @@ public struct RedEyeRootView: View {
                 .frame(height: headerMetrics.height)
             }
             .onAppear {
-                windowState.windowWidth = geometry.size.width
-                windowState.windowHeight = geometry.size.height
+                if windowState.windowWidth != geometry.size.width {
+                    windowState.windowWidth = geometry.size.width
+                }
+                if windowState.windowHeight != geometry.size.height {
+                    windowState.windowHeight = geometry.size.height
+                }
             }
             .onChange(of: geometry.size) { _, newSize in
                 if windowState.windowWidth != newSize.width {
@@ -114,7 +105,9 @@ public struct RedEyeRootView: View {
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
         .navigationTitle(windowState.selectedConversationTitle)
         .onChange(of: appearsActive, initial: true) {
-            if appearsActive { windowState.application?.keyWindow = windowState }
+            if appearsActive, windowState.application?.keyWindow !== windowState {
+                windowState.application?.keyWindow = windowState
+            }
         }
         .onChange(of: appearsActive && windowState.hasPresentedComposer, initial: true) { _, composerIsActive in
             if composerIsActive { libraryWasActivated = true }
@@ -133,7 +126,9 @@ public struct RedEyeRootView: View {
             sheetPresentation.sync(requested: next)
         }
         .background {
-            sheetHost
+            if sheetPresentation.isHostMounted {
+                AnyView(WindowSheetHost(windowState: windowState, sheetPresentation: sheetPresentation))
+            }
         }
         .task(id: LibraryDiscoveryTask(visible: discoverLibrary, revision: windowState.libraryScanRevision)) {
             guard discoverLibrary else { return }
@@ -196,25 +191,29 @@ public struct RedEyeRootView: View {
             }
             .overlay(alignment: .topTrailing) {
                 if needsInputCount > 0 {
-                    Circle()
-                        .fill(RedEyeBrand.needsInput)
-                        .frame(width: 5, height: 5)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    AnyView(
+                        Circle()
+                            .fill(RedEyeBrand.needsInput)
+                            .frame(width: 5, height: 5)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    )
                 }
             }
             .accessibilityAddTraits(windowState.effectiveLayout.conversations != .collapsed ? .isSelected : [])
 
             chromeButton("New Conversation", symbol: "plus") { windowState.newConversation() }
             if needsInputCount > 0 {
-                chromeButton(
-                    "Needs Input (\(needsInputCount))",
-                    symbol: "exclamationmark.bubble",
-                    emphasis: RedEyeBrand.needsInput
-                ) {
-                    windowState.jumpToNeedsInput()
-                }
-                .help("Jump to the next conversation needing input")
+                AnyView(
+                    chromeButton(
+                        "Needs Input (\(needsInputCount))",
+                        symbol: "exclamationmark.bubble",
+                        emphasis: RedEyeBrand.needsInput
+                    ) {
+                        windowState.jumpToNeedsInput()
+                    }
+                    .help("Jump to the next conversation needing input")
+                )
             }
         }
     }
@@ -249,13 +248,8 @@ public struct RedEyeRootView: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 4) {
-                activityIndicator
-                if windowState.session.isRunActive {
-                    chromeButton("Stop Run", symbol: "stop.circle.fill", emphasis: RedEyeBrand.accent) {
-                        windowState.session.stopRun()
-                    }
-                    .disabled(!windowState.session.canStopRun)
-                    .help("Stop active run")
+                if let activeControls = activeHeaderControls {
+                    activeControls
                 }
                 chromeButton("Show or Hide Session Info", symbol: "sidebar.right") {
                     windowState.toggleSessionInfo()
@@ -279,33 +273,35 @@ public struct RedEyeRootView: View {
         }
     }
 
-    private func workspacePill(path: String) -> some View {
+    private func workspacePill(path: String) -> AnyView {
         let folderName = workspaceDisplayName(for: path)
-        return Button {
-            windowState.revealInspector(.workspace)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "folder")
-                    .font(.system(size: 10, weight: .medium))
-                let folderLabel = Text(verbatim: folderName)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 200)
-                ViewThatFits(in: .horizontal) {
-                    folderLabel.fixedSize(horizontal: true, vertical: false)
-                    folderLabel
+        return AnyView(
+            Button {
+                windowState.revealInspector(.workspace)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                        .font(.system(size: 10, weight: .medium))
+                    let folderLabel = Text(verbatim: folderName)
+                        .font(.caption)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 200)
+                    ViewThatFits(in: .horizontal) {
+                        folderLabel.fixedSize(horizontal: true, vertical: false)
+                        folderLabel
+                    }
                 }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(RedEyeBrand.subtleSurface, in: Capsule())
+                .contentShape(Capsule())
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(RedEyeBrand.subtleSurface, in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Workspace: \(path)")
-        .help(path)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Workspace: \(path)")
+            .help(path)
+        )
     }
 
     private func workspaceDisplayName(for path: String) -> String {
@@ -323,20 +319,39 @@ public struct RedEyeRootView: View {
             .accessibilityHidden(true)
     }
 
-    @ViewBuilder private var activityIndicator: some View {
-        let controls = windowState.session.controls
+    private var activeHeaderControls: AnyView? {
+        let session = windowState.session
+        let controls = session.controls
         let activity = windowState.conversationActivity
-        if !controls.blockingDialogs.isEmpty {
-            ConversationStatusSymbol(symbol: "circle.circle", color: RedEyeBrand.needsInput, label: activity)
-        } else if case .interrupted = controls.runPhase {
-            ConversationStatusSymbol(symbol: "exclamationmark.circle.fill", color: RedEyeBrand.accent, label: activity)
-        } else if !activity.isEmpty || controls.workerPhase == .starting || windowState.session.isRunActive {
-            ConversationStatusSymbol(
-                symbol: "circle.dotted",
-                color: RedEyeBrand.working,
-                label: activity.isEmpty ? "Starting…" : activity
-            )
-        }
+        let isInterrupted: Bool = if case .interrupted = controls.runPhase { true } else { false }
+        let hasIndicator = !controls.blockingDialogs.isEmpty
+            || isInterrupted
+            || !activity.isEmpty
+            || controls.workerPhase == .starting
+            || session.isRunActive
+        guard hasIndicator else { return nil }
+        return AnyView(
+            HStack(spacing: 4) {
+                if !controls.blockingDialogs.isEmpty {
+                    ConversationStatusSymbol(symbol: "circle.circle", color: RedEyeBrand.needsInput, label: activity)
+                } else if isInterrupted {
+                    ConversationStatusSymbol(symbol: "exclamationmark.circle.fill", color: RedEyeBrand.accent, label: activity)
+                } else if !activity.isEmpty || controls.workerPhase == .starting || session.isRunActive {
+                    ConversationStatusSymbol(
+                        symbol: "circle.dotted",
+                        color: RedEyeBrand.working,
+                        label: activity.isEmpty ? "Starting…" : activity
+                    )
+                }
+                if session.isRunActive {
+                    chromeButton("Stop Run", symbol: "stop.circle.fill", emphasis: RedEyeBrand.accent) {
+                        session.stopRun()
+                    }
+                    .disabled(!session.canStopRun)
+                    .help("Stop active run")
+                }
+            }
+        )
     }
 
     private func chromeButton(
@@ -362,11 +377,34 @@ public struct RedEyeRootView: View {
         let revision: Int
     }
 
-    private var sheetHost: AnyView {
-        if sheetPresentation.isHostMounted {
-            return AnyView(WindowSheetHost(windowState: windowState, sheetPresentation: sheetPresentation))
-        }
-        return AnyView(EmptyView())
+    private func inlineSessionInfo(
+        layout: WindowLayoutResult,
+        headerMetrics: HeaderChromeMetrics,
+        windowWidth: Double
+    ) -> AnyView {
+        AnyView(
+            HStack(spacing: 0) {
+                SplitResizeDivider(
+                    panel: .sessionInfo,
+                    width: layout.sessionInfoWidth,
+                    windowWidth: windowWidth,
+                    oppositeInlineWidth: layout.conversations == .inline ? layout.conversationsWidth : 0,
+                    windowState: windowState
+                )
+                .ignoresSafeArea(.container, edges: .top)
+                .zIndex(1)
+
+                sessionInfoInspector
+                    .padding(.top, RedEyeMetrics.paperInset)
+                    .background(alignment: .top) {
+                        dragRegion.frame(height: headerMetrics.height)
+                    }
+                    .frame(width: layout.sessionInfoWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(RedEyeBrand.windowCanvas)
+                    .ignoresSafeArea(.container, edges: .top)
+            }
+        )
     }
 
     private var conversationsSidebar: AnyView {
@@ -406,10 +444,12 @@ final class WindowSheetPresentation {
     private(set) var presented: WindowPresentation?
 
     func sync(requested: WindowPresentation?) {
-        if requested != nil {
+        if requested != nil, !isHostMounted {
             isHostMounted = true
         }
-        presented = requested
+        if presented != requested {
+            presented = requested
+        }
     }
 
     func sheetDidChange(_ next: WindowPresentation?, windowState: WindowState) {
