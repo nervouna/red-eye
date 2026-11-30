@@ -7,7 +7,9 @@ final class KeyboardShortcutsWindowController {
     private(set) var window: NSWindow?
 
     func show() {
+        let isNew = window == nil
         let window = ensureWindow()
+        if isNew { window.center() }
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate()
     }
@@ -15,15 +17,20 @@ final class KeyboardShortcutsWindowController {
     @discardableResult
     func ensureWindow() -> NSWindow {
         if let window { return window }
+        _ = NSApplication.shared
         let hosting = NSHostingController(
             rootView: KeyboardShortcutsView().modifier(RedEyeAppearanceModifier())
         )
-        let window = NSWindow(contentViewController: hosting)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 650, height: 490),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: true
+        )
         window.title = "Keyboard Shortcuts"
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 650, height: 490))
         window.isReleasedWhenClosed = false
-        window.center()
+        window.contentViewController = hosting
+        window.setContentSize(NSSize(width: 650, height: 490))
         self.window = window
         return window
     }
