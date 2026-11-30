@@ -593,6 +593,44 @@ struct NativeCompositionTests {
         #expect(!window.isVisible)
     }
 
+    @Test func slashCompletionReopensAfterEscapeAndClearingDraft() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Completion test started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferences: .init(showConversations: false, showSessionInfo: false),
+                                preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let host = NSHostingView(rootView: ConversationWorkspaceView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 900, height: 700))
+        defer { window.contentView = nil }
+
+        func composer() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
+        }
+
+        try await settleLayout(in: host, description: "empty composer ready") { composer() != nil }
+        let editor = try #require(composer())
+
+        state.draftText = "/"
+        try await settleLayout(in: host, description: "slash draft mounts completion") {
+            editor.string == "/"
+                && editor.delegate?.textView?(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true
+        }
+        #expect(editor.delegate?.textView?(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == false)
+
+        state.draftText = ""
+        try await settleLayout(in: host, description: "cleared draft settles layout") {
+            editor.string.isEmpty
+        }
+
+        state.draftText = "/"
+        try await settleLayout(in: host, description: "retyped slash reopens completion") {
+            editor.string == "/"
+                && editor.delegate?.textView?(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true
+        }
+        #expect(!window.isVisible)
+    }
+
     @Test func emptyDraftStarterMountsCompletionAndAcceptsHighlightedOption() async throws {
         let registry = SessionRegistry { _, _ in
             Issue.record("Empty starter started Pi")

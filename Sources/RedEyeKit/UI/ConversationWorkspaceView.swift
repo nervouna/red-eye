@@ -371,7 +371,8 @@ private struct ConversationInputView: View {
     }
 
     private var popoversHost: AnyView {
-        guard !session.draftText.isEmpty || starterRequest != nil || completionController != nil else {
+        guard !session.draftText.isEmpty || starterRequest != nil || completionController != nil
+                || ignoredCompletion != nil else {
             return AnyView(EmptyView())
         }
         return AnyView(
