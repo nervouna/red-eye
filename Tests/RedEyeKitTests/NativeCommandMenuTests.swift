@@ -337,11 +337,12 @@ struct NativeCommandMenuTests {
 
         fixture.keyWindow = secondWindow
         let firstMenuItem = try #require(removeMenu.item(withTitle: "one.txt"))
-        removeMenu.performActionForItem(at: removeMenu.index(of: firstMenuItem))
+        let firstMenuAction = try #require(firstMenuItem.action)
+        #expect(NSApplication.shared.sendAction(firstMenuAction, to: firstMenuItem.target, from: firstMenuItem))
         #expect(first.session.attachments.count == 2)
 
         fixture.keyWindow = firstWindow
-        removeMenu.performActionForItem(at: removeMenu.index(of: firstMenuItem))
+        #expect(NSApplication.shared.sendAction(firstMenuAction, to: firstMenuItem.target, from: firstMenuItem))
         #expect(first.session.attachments == [secondAttachment])
 
         fixture.menus.menuNeedsUpdate(removeMenu)
@@ -697,7 +698,8 @@ struct NativeCommandMenuTests {
         menu.update()
         let item = try #require(menu.item(withTitle: title))
         #expect(item.isEnabled)
-        menu.performActionForItem(at: menu.index(of: item))
+        let action = try #require(item.action)
+        #expect(NSApplication.shared.sendAction(action, to: item.target, from: item))
     }
 }
 
