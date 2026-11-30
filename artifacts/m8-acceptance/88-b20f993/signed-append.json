@@ -1,0 +1,170 @@
+{
+  "A1": [
+    {
+      "length": 24576,
+      "index": 24576,
+      "result_length": 24577,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 79.98
+    },
+    {
+      "length": 24577,
+      "index": 24577,
+      "result_length": 24578,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 82.43
+    },
+    {
+      "length": 24578,
+      "index": 24578,
+      "result_length": 24579,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 79.94
+    },
+    {
+      "length": 24579,
+      "index": 24579,
+      "result_length": 24580,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 79.07
+    }
+  ],
+  "B1": [
+    {
+      "length": 24576,
+      "index": 24576,
+      "result_length": 24577,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 104.44
+    },
+    {
+      "length": 24577,
+      "index": 24577,
+      "result_length": 24578,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 93.17
+    },
+    {
+      "length": 24578,
+      "index": 24578,
+      "result_length": 24579,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 92.01
+    },
+    {
+      "length": 24579,
+      "index": 24579,
+      "result_length": 24580,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 92.08
+    }
+  ],
+  "B2": [
+    {
+      "length": 24576,
+      "index": 24576,
+      "result_length": 24577,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 92.7
+    },
+    {
+      "length": 24577,
+      "index": 24577,
+      "result_length": 24578,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 94.31
+    },
+    {
+      "length": 24578,
+      "index": 24578,
+      "result_length": 24579,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 95.07
+    },
+    {
+      "length": 24579,
+      "index": 24579,
+      "result_length": 24580,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 93.81
+    }
+  ],
+  "A2": [
+    {
+      "length": 24576,
+      "index": 24576,
+      "result_length": 24577,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 80.25
+    },
+    {
+      "length": 24577,
+      "index": 24577,
+      "result_length": 24578,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 78.89
+    },
+    {
+      "length": 24578,
+      "index": 24578,
+      "result_length": 24579,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 82.34
+    },
+    {
+      "length": 24579,
+      "index": 24579,
+      "result_length": 24580,
+      "disposition": {
+        "delivery": "delivered_verified",
+        "retry": "unsafe"
+      },
+      "round_trip_ms": 79.88
+    }
+  ]
+}

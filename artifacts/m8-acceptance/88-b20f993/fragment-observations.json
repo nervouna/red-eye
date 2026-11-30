@@ -1,0 +1,72 @@
+{
+  "cold_manager": [
+    "single-paragraph 384 fragments 1 computed_y 68.0 lines_in_last 4 range_end 384 measure_ms 1.584",
+    "short-paragraphs 384 fragments 10 computed_y 170.0 lines_in_last 1 range_end 120 measure_ms 0.386",
+    "single-paragraph 6144 fragments 1 computed_y 884.0 lines_in_last 52 range_end 6144 measure_ms 2.903",
+    "short-paragraphs 6144 fragments 10 computed_y 170.0 lines_in_last 1 range_end 120 measure_ms 0.248",
+    "single-paragraph 98304 fragments 1 computed_y 13940.0 lines_in_last 820 range_end 98304 measure_ms 39.523",
+    "short-paragraphs 98304 fragments 10 computed_y 170.0 lines_in_last 1 range_end 120 measure_ms 0.292",
+    "single-paragraph 393216 fragments 1 computed_y 55709.0 lines_in_last 3277 range_end 393216 measure_ms 137.846",
+    "short-paragraphs 393216 fragments 10 computed_y 170.0 lines_in_last 1 range_end 120 measure_ms 0.296"
+  ],
+  "instrumented_owner": {
+    "8192-single": [
+      "STAGE insert",
+      "OWNER length=98304 width=732.0 fragments=1 maxY=13940.0 ms=0.0200",
+      "STAGE edit at start",
+      "OWNER length=98305 width=732.0 fragments=1 maxY=13940.0 ms=0.0120",
+      "STAGE narrow",
+      "OWNER length=98305 width=460.0 fragments=1 maxY=21437.0 ms=0.0130",
+      "STAGE widen",
+      "OWNER length=98305 width=732.0 fragments=1 maxY=13940.0 ms=0.0111",
+      "STAGE edit near tail",
+      "OWNER length=98306 width=732.0 fragments=1 maxY=13940.0 ms=0.0130"
+    ],
+    "32768-single": [
+      "STAGE insert",
+      "OWNER length=393216 width=732.0 fragments=1 maxY=55709.0 ms=0.0089",
+      "STAGE edit at start",
+      "OWNER length=393217 width=732.0 fragments=1 maxY=55709.0 ms=0.0130",
+      "STAGE narrow",
+      "OWNER length=393217 width=460.0 fragments=1 maxY=85714.0 ms=0.0150",
+      "STAGE widen",
+      "OWNER length=393217 width=732.0 fragments=1 maxY=55709.0 ms=0.0160",
+      "STAGE edit near tail",
+      "OWNER length=393218 width=732.0 fragments=1 maxY=55709.0 ms=0.0161"
+    ],
+    "32768-lines": [
+      "STAGE insert",
+      "OWNER length=393216 width=732.0 fragments=10 maxY=170.0 ms=0.2970",
+      "STAGE edit at start",
+      "OWNER length=393217 width=732.0 fragments=10 maxY=170.0 ms=0.0160",
+      "STAGE narrow",
+      "OWNER length=393217 width=460.0 fragments=10 maxY=170.0 ms=0.0360",
+      "STAGE widen",
+      "OWNER length=393217 width=732.0 fragments=10 maxY=170.0 ms=0.0329",
+      "STAGE edit near tail",
+      "OWNER length=393218 width=732.0 fragments=10 maxY=170.0 ms=0.0160"
+    ]
+  },
+  "offscreen_input_modes": {
+    "base": [
+      "initial modern false height 44.0",
+      "during resize, mark {600, 2} height 180.0 modern false content unchanged true",
+      "committed once {601, 0} same responder true"
+    ],
+    "candidate": [
+      "initial modern true height 44.0",
+      "during resize, mark {600, 2} height 180.0 modern true content unchanged true",
+      "committed once {601, 0} same responder true",
+      "legacy fallback, trailing newline then glyph 97.0 97.0"
+    ],
+    "empty-modern": [
+      "initial modern true height 44.0",
+      "during resize, mark {600, 2} height 180.0 modern true content unchanged true",
+      "committed once {601, 0} same responder true"
+    ],
+    "empty-default": [
+      "initial modern false height 44.0",
+      "unexpected native editing capability"
+    ]
+  }
+}

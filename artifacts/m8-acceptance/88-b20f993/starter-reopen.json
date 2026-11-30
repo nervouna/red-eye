@@ -1,0 +1,42 @@
+{
+  "base": [
+    {
+      "starter": "Commands (/)",
+      "draft_before": "/",
+      "draft_after": "/",
+      "initial_options": 10,
+      "initial_first_option": "/new, Native (Red Eye), Start a new conversation",
+      "reopened_options": 10,
+      "new_transient_window": true
+    },
+    {
+      "starter": "Run shell (!)",
+      "draft_before": "!",
+      "draft_after": "!",
+      "initial_options": 2,
+      "initial_first_option": "!, Include output in the conversation",
+      "reopened_options": 2,
+      "new_transient_window": true
+    }
+  ],
+  "candidate": [
+    {
+      "starter": "Commands (/)",
+      "draft_before": "/",
+      "draft_after": "/",
+      "initial_options": 10,
+      "initial_first_option": "/new, Native (Red Eye), Start a new conversation",
+      "reopened_options": 10,
+      "new_transient_window": true
+    },
+    {
+      "starter": "Run shell (!)",
+      "draft_before": "!",
+      "draft_after": "!",
+      "initial_options": 2,
+      "initial_first_option": "!, Include output in the conversation",
+      "reopened_options": 2,
+      "new_transient_window": true
+    }
+  ]
+}
