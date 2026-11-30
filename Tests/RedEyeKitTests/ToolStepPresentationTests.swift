@@ -574,6 +574,139 @@ struct ToolStepPresentationTests {
         #expect(transcript.matchCount(for: "NeedleInHaystack") == 1)
     }
 
+    @Test func transcriptRowMatchesJoinedToolResultOutputAfterPruningTools() throws {
+        var state = SessionState(
+            tools: [
+                "call-settled": ToolCallItem(
+                    toolCallId: "call-settled",
+                    toolName: "bash",
+                    argsSummary: "{\"command\":\"echo hi\"}",
+                    output: "UniqueStdoutTokenFromResult",
+                    isActive: false,
+                    sequence: 0
+                )
+            ]
+        )
+        let entries: [JSONValue] = [
+            .object([
+                "type": .string("message"),
+                "id": .string("e1"),
+                "parentId": .null,
+                "message": .object([
+                    "role": .string("assistant"),
+                    "content": .array([
+                        .object([
+                            "type": .string("toolCall"),
+                            "id": .string("call-settled"),
+                            "name": .string("bash"),
+                            "arguments": .object(["command": .string("echo hi")])
+                        ])
+                    ]),
+                    "stopReason": .string("toolUse")
+                ])
+            ]),
+            .object([
+                "type": .string("message"),
+                "id": .string("e2"),
+                "parentId": .string("e1"),
+                "message": .object([
+                    "role": .string("toolResult"),
+                    "toolCallId": .string("call-settled"),
+                    "toolName": .string("bash"),
+                    "content": .array([
+                        .object(["type": .string("text"), "text": .string("UniqueStdoutTokenFromResult")])
+                    ]),
+                    "isError": .bool(false)
+                ])
+            ])
+        ]
+        let response = PiRPCResponse(
+            success: true,
+            data: .object([
+                "entries": .array(entries),
+                "leafId": .string("e2")
+            ])
+        )
+        let result = try response.decodeEntries()
+        let applied = SessionReconciler.applyEntriesResult(state: &state, result: result, wasIncremental: false)
+        #expect(applied)
+        #expect(state.tools.isEmpty)
+
+        let transcript = SessionTranscript(state)
+        let assistantRow = try #require(transcript.rows.first)
+        #expect(transcript.rowMatches(assistantRow, query: "UniqueStdoutTokenFromResult"))
+        #expect(transcript.matchCount(for: "UniqueStdoutTokenFromResult") == 1)
+        #expect(!transcript.rowMatches(assistantRow, query: "MissingStdoutToken"))
+        #expect(transcript.matchCount(for: "MissingStdoutToken") == 0)
+    }
+
+    @Test func toolProjectionResultCardPreservesEmptyToolCallIdResultAndNestedCalls() throws {
+        let failedResultBlocks: [ContentBlock] = [.text(id: "r1", text: "Command failed with exit 2")]
+        let failedRow = TimelineRow(
+            id: .entry("r-failed"),
+            entryId: "r-failed",
+            content: .toolResult(
+                toolCallId: "",
+                toolName: "codemode",
+                content: failedResultBlocks,
+                isError: true,
+                details: nil,
+                nestedCalls: NestedToolCalls(
+                    calls: [
+                        NestedToolCallRecord(
+                            id: "sub-1",
+                            name: "read",
+                            arguments: .object(["path": .string("Sources/App.swift")]),
+                            argumentsText: "{\"path\":\"Sources/App.swift\"}",
+                            status: .ok
+                        ),
+                        NestedToolCallRecord(
+                            id: "sub-2",
+                            name: "bash",
+                            arguments: nil,
+                            argumentsText: "{\"command\":\"ls\"}",
+                            status: .error,
+                            error: "boom"
+                        )
+                    ],
+                    complete: false
+                )
+            )
+        )
+        let finishedResultBlocks: [ContentBlock] = [.text(id: "r2", text: "Finished output")]
+        let finishedRow = TimelineRow(
+            id: .entry("r-finished"),
+            entryId: "r-finished",
+            content: .toolResult(
+                toolCallId: "",
+                toolName: "bash",
+                content: finishedResultBlocks,
+                isError: false,
+                details: nil,
+                nestedCalls: nil
+            )
+        )
+
+        let projection = ToolProjection(rows: [failedRow, finishedRow], tools: [:])
+        #expect(!projection.isJoinedResult(failedRow))
+        #expect(!projection.isJoinedResult(finishedRow))
+
+        let failedCard = try #require(projection.resultCard(for: failedRow))
+        #expect(failedCard.status == .failed)
+        #expect(failedCard.result == failedResultBlocks)
+        #expect(failedCard.nestedCalls.map(\.id) == ["sub-1", "sub-2"])
+        #expect(failedCard.nestedCalls.map(\.status) == [.finished, .failed])
+        try #require(failedCard.nestedCalls.count == 2)
+        #expect(failedCard.nestedCalls[1].output == "boom")
+        #expect(failedCard.nestedCallsTruncated == true)
+
+        let finishedCard = try #require(projection.resultCard(for: finishedRow))
+        #expect(finishedCard.status == .finished)
+        #expect(finishedCard.result == finishedResultBlocks)
+        #expect(finishedCard.nestedCalls.isEmpty)
+        #expect(finishedCard.nestedCallsTruncated == false)
+    }
+
     @Test func stepBadgeTextShowsCountOnlyWhenPresentationBadgeIsNil() {
         let cmPresentation = ToolStepPresentation.build(toolName: "codemode", arguments: .object([:]), argumentsText: "")
         let readPresentation = ToolStepPresentation.build(

@@ -414,8 +414,18 @@ struct ToolProjection {
     }
 
     func resultCard(for row: TimelineRow) -> ToolCardModel? {
-        guard case let .toolResult(id, name, _, _, _, _) = row.content, !isJoinedResult(row) else {
+        guard case let .toolResult(id, name, content, failed, _, nestedCalls) = row.content,
+              !isJoinedResult(row) else {
             return nil
+        }
+        guard !id.isEmpty else {
+            return Self.fallbackResultCard(
+                id: id,
+                name: name,
+                content: content,
+                isError: failed,
+                nestedCalls: nestedCalls
+            )
         }
         return card(key: id, callID: id, name: name, arguments: "")
     }
@@ -485,7 +495,7 @@ struct ToolProjection {
             if let live = liveById[record.id] {
                 cards.append(mergedNestedCard(persisted: record, live: live))
             } else {
-                cards.append(nestedCard(from: record))
+                cards.append(Self.nestedCard(from: record))
             }
         }
 
@@ -502,7 +512,7 @@ struct ToolProjection {
             let resolvedArgs = live.arguments ?? persisted.arguments
             let resolvedDetails = live.argsSummary.isEmpty ? persisted.argumentsText : live.argsSummary
             let title = live.toolName.isEmpty ? (persisted.name.isEmpty ? "Tool" : persisted.name) : live.toolName
-            return buildNestedCard(
+            return Self.buildNestedCard(
                 id: live.toolCallId,
                 title: title,
                 arguments: resolvedArgs,
@@ -521,17 +531,39 @@ struct ToolProjection {
         } else {
             resolvedOutput = live.output.isEmpty ? (persisted.error ?? "") : live.output
         }
-        return buildNestedCard(
+        return Self.buildNestedCard(
             id: persisted.id,
             title: title,
             arguments: resolvedArgs,
             argumentsText: resolvedDetails,
             output: resolvedOutput,
-            status: nestedStatus(persisted.status)
+            status: Self.nestedStatus(persisted.status)
         )
     }
 
-    private func nestedCard(from record: NestedToolCallRecord) -> ToolCardModel {
+    static func fallbackResultCard(
+        id: String,
+        name: String,
+        content: [ContentBlock],
+        isError: Bool,
+        nestedCalls: NestedToolCalls?
+    ) -> ToolCardModel {
+        let title = name.isEmpty ? "Tool" : name
+        return ToolCardModel(
+            id: id,
+            name: title,
+            target: "",
+            arguments: "",
+            output: "",
+            result: content,
+            status: isError ? .failed : .finished,
+            presentation: ToolStepPresentation.build(toolName: title, arguments: nil, argumentsText: ""),
+            nestedCalls: (nestedCalls?.calls ?? []).map(nestedCard(from:)),
+            nestedCallsTruncated: nestedCalls?.complete == false
+        )
+    }
+
+    private static func nestedCard(from record: NestedToolCallRecord) -> ToolCardModel {
         let title = record.name.isEmpty ? "Tool" : record.name
         return buildNestedCard(
             id: record.id,
@@ -545,7 +577,7 @@ struct ToolProjection {
 
     private func nestedCard(from item: ToolCallItem) -> ToolCardModel {
         let title = item.toolName.isEmpty ? "Tool" : item.toolName
-        return buildNestedCard(
+        return Self.buildNestedCard(
             id: item.toolCallId,
             title: title,
             arguments: item.arguments,
@@ -555,7 +587,7 @@ struct ToolProjection {
         )
     }
 
-    private func buildNestedCard(
+    private static func buildNestedCard(
         id: String,
         title: String,
         arguments: JSONValue?,
@@ -577,7 +609,7 @@ struct ToolProjection {
         )
     }
 
-    private func nestedStatus(_ status: NestedToolCallStatus) -> ToolStepStatus {
+    private static func nestedStatus(_ status: NestedToolCallStatus) -> ToolStepStatus {
         switch status {
         case .ok: .finished
         case .error: .failed
@@ -624,16 +656,12 @@ private struct TranscriptRowView: View, Equatable {
             }
         case let .toolResult(id, name, content, failed, _, nestedCalls):
             ToolStepCardView(
-                card: resultCard ?? ToolCardModel(
+                card: resultCard ?? ToolProjection.fallbackResultCard(
                     id: id,
                     name: name,
-                    target: "",
-                    arguments: "",
-                    output: "",
-                    result: content,
-                    status: failed ? .failed : .finished,
-                    presentation: ToolStepPresentation.build(toolName: name, arguments: nil, argumentsText: ""),
-                    nestedCallsTruncated: nestedCalls?.complete == false
+                    content: content,
+                    isError: failed,
+                    nestedCalls: nestedCalls
                 ),
                 reading: reading
             )
@@ -1152,7 +1180,14 @@ extension SessionTranscript {
                     || output.localizedStandardContains(query) {
                     return true
                 }
-                return nestedMatches(callID: callID, persisted: persistedNestedCalls(in: projection.results[callID]), query: query, projection: projection)
+                var persistedNested: NestedToolCalls?
+                if case let .toolResult(_, _, content, _, _, nestedCalls) = projection.results[callID] {
+                    if blockText(content).localizedStandardContains(query) {
+                        return true
+                    }
+                    persistedNested = nestedCalls
+                }
+                return nestedMatches(callID: callID, persisted: persistedNested, query: query, projection: projection)
             }
         }
         if case let .toolResult(id, name, _, _, _, nestedCalls) = row.content {
@@ -1162,11 +1197,6 @@ extension SessionTranscript {
             return nestedMatches(callID: id, persisted: nestedCalls, query: query, projection: projection)
         }
         return false
-    }
-
-    private func persistedNestedCalls(in content: TimelineRowContent?) -> NestedToolCalls? {
-        guard case let .toolResult(_, _, _, _, _, nestedCalls) = content else { return nil }
-        return nestedCalls
     }
 
     private func nestedMatches(
