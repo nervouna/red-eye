@@ -15,17 +15,22 @@ public struct ConversationWorkspaceView: View {
     public var body: some View {
         let session = windowState.session
         VStack(spacing: 0) {
-            if windowState.isTranscriptSearchPresented {
-                findBar(session)
+            if let findBar = findBarView(session) {
+                findBar
             }
-            if windowState.shouldShowWorkspaceBanner {
-                workspaceHeader(session)
+            if let workspaceHeader = workspaceHeaderView(session) {
+                workspaceHeader
             }
             TranscriptTimelineView(session: session, window: windowState,
-                                   insertStarter: { starterRequest = ComposerStarterRequest(starter: $0) })
+                                   insertStarter: {
+                                       starterRequest = ComposerStarterRequest(
+                                           starter: $0,
+                                           draftHandle: windowState.activeDraftHandle
+                                       )
+                                   })
                 .id(windowState.activeDraftHandle)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            ConversationInputView(windowState: windowState, session: session, starterRequest: starterRequest) {
+            ConversationInputView(windowState: windowState, session: session, starterRequest: activeStarterRequest) {
                 reportLaunchReadyIfNeeded()
                 windowState.composerDidPresent()
             }
@@ -36,6 +41,27 @@ public struct ConversationWorkspaceView: View {
             }
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: windowState.activeDraftHandle) {
+            starterRequest = nil
+        }
+    }
+
+    private var activeStarterRequest: ComposerStarterRequest? {
+        guard let starterRequest,
+              starterRequest.draftHandle == nil || starterRequest.draftHandle == windowState.activeDraftHandle else {
+            return nil
+        }
+        return starterRequest
+    }
+
+    private func findBarView(_ session: SessionCoordinator) -> AnyView? {
+        guard windowState.isTranscriptSearchPresented else { return nil }
+        return AnyView(findBar(session))
+    }
+
+    private func workspaceHeaderView(_ session: SessionCoordinator) -> AnyView? {
+        guard windowState.shouldShowWorkspaceBanner else { return nil }
+        return AnyView(workspaceHeader(session))
     }
 
     private struct GatedContextRefreshKey: Equatable {
@@ -276,9 +302,6 @@ private struct ConversationInputView: View {
     private func composer(_ state: SessionControls) -> some View {
         let isDropTarget = isBackgroundDropTarget || isEditorDropTarget
         let outline = editorFocused || isDropTarget ? RedEyeBrand.accent.opacity(0.45) : RedEyeBrand.hairline
-        let popovers = ComposerPopoversView(window: windowState, session: session, starterRequest: starterRequest,
-                                            cursorOffset: $cursorOffset, ignoredCompletion: $ignoredCompletion,
-                                            palette: $palette, controller: $completionController, replaceDraft: replaceDraft)
         return VStack(alignment: .leading, spacing: 8) {
             ComposerEditor(
                 text: $windowState.draftText,
@@ -295,8 +318,8 @@ private struct ConversationInputView: View {
                 editorPresented: editorPresented,
                 submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
                 pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
-                completionKey: popovers.handle,
-                dismissCompletion: popovers.dismissCompletion,
+                completionKey: { makePopovers().handle($0) },
+                dismissCompletion: { makePopovers().dismissCompletion() },
                 fileDropTargetChanged: { isEditorDropTarget = $0 },
                 dropFiles: { urls in
                     Task { await windowState.attachComposerFiles(urls, to: session) }
@@ -305,7 +328,9 @@ private struct ConversationInputView: View {
             )
             .focusSection()
             .frame(height: editorHeight)
-            .modifier(popovers)
+            .background {
+                popoversHost
+            }
             attachmentChips
             composerFooter(state)
         }
@@ -330,6 +355,31 @@ private struct ConversationInputView: View {
                 .allowsHitTesting(false)
         }
         .onChange(of: windowState.insertPathRequest) { insertPaths() }
+    }
+
+    private func makePopovers() -> ComposerPopoversView {
+        ComposerPopoversView(
+            window: windowState,
+            session: session,
+            starterRequest: starterRequest,
+            cursorOffset: $cursorOffset,
+            ignoredCompletion: $ignoredCompletion,
+            palette: $palette,
+            controller: $completionController,
+            replaceDraft: replaceDraft
+        )
+    }
+
+    private var popoversHost: AnyView {
+        guard !session.draftText.isEmpty || starterRequest != nil || completionController != nil else {
+            return AnyView(EmptyView())
+        }
+        return AnyView(
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .modifier(makePopovers())
+        )
     }
 
     private func composerPlaceholder(_ state: SessionControls) -> String {

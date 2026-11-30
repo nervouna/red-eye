@@ -13,10 +13,6 @@ struct RedEyeApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
-
-        Settings {
-            SettingsView(application: application)
-        }
     }
 }
 

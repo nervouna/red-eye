@@ -951,6 +951,59 @@ struct LibraryAndComposerUITests {
         #expect(initialRefreshes == 1)
     }
 
+    @Test func nativePopupMenuLocationUsesMouseEventOrFallsBackToKeyWindow() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 320, height: 240),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let contentView = try #require(window.contentView)
+
+        let mouseEvent = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: 42, y: 18),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 0
+        ))
+        let mouseLocation = try #require(NativePopupMenu.popupLocation(
+            currentEvent: mouseEvent,
+            keyWindow: nil,
+            mouseLocation: .zero
+        ))
+        #expect(mouseLocation.view === contentView)
+        #expect(mouseLocation.point == contentView.convert(NSPoint(x: 42, y: 18), from: nil))
+
+        let keyEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: " ",
+            charactersIgnoringModifiers: " ",
+            isARepeat: false,
+            keyCode: 49
+        ))
+        let screenPoint = NSPoint(x: 160, y: 150)
+        let fallbackLocation = try #require(NativePopupMenu.popupLocation(
+            currentEvent: keyEvent,
+            keyWindow: window,
+            mouseLocation: screenPoint
+        ))
+        let expectedWindowPoint = window.convertPoint(fromScreen: screenPoint)
+        #expect(fallbackLocation.view === contentView)
+        #expect(fallbackLocation.point == contentView.convert(expectedWindowPoint, from: nil))
+        #expect(NativePopupMenu.popupLocation(currentEvent: nil, keyWindow: nil, mouseLocation: .zero) == nil)
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {

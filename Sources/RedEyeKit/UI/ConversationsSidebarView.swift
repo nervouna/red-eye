@@ -19,7 +19,9 @@ public struct ConversationsSidebarView: View {
         VStack(alignment: .leading, spacing: 8) {
             needsInputPill
             rowsList(presentation)
-            discoveryStatus
+            if let status = discoveryStatusView {
+                status
+            }
             filterBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -220,6 +222,17 @@ public struct ConversationsSidebarView: View {
             .padding(.horizontal, 12)
             .accessibilityLabel("Jump to conversation needing input, \(count) waiting")
         }
+    }
+
+    private var discoveryStatusView: AnyView? {
+        guard !windowState.unavailableLibraryRoots.isEmpty
+            || windowState.pendingOpen != nil
+            || (windowState.activeLibraryScans > 0 && !windowState.libraryDiscoveryComplete)
+            || windowState.libraryError != nil
+            || contentRequest != nil else {
+            return nil
+        }
+        return AnyView(discoveryStatus)
     }
 
     @ViewBuilder private var discoveryStatus: some View {

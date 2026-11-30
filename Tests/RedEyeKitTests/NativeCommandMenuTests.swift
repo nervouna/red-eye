@@ -490,6 +490,130 @@ struct NativeCommandMenuTests {
         #expect(first.contentViewController != nil)
     }
 
+    @Test func settingsWindowControllerCreatesSingleReusableDeferredWindowOnDemand() {
+        let controller = SettingsWindowController()
+        #expect(controller.window == nil)
+        let first = controller.ensureWindow(application: .shared)
+        let second = controller.ensureWindow(application: .shared)
+        #expect(first === second)
+        #expect(first.title == "Settings")
+        #expect(first.contentLayoutRect.size == NSSize(width: 680, height: 500))
+        #expect(first.isReleasedWhenClosed == false)
+        let expectedStyle: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        #expect(first.styleMask.contains(expectedStyle))
+        #expect(!first.styleMask.contains(.resizable))
+        #expect(first.contentViewController != nil)
+    }
+
+    @Test func appMenuInstallsSettingsAfterAboutAndRoutesZeroWindowSettingsCommands() throws {
+        _ = NSApplication.shared
+        let bar = NSMenu()
+        let menus = NativeCommandMenus(application: .shared, keyWindow: { nil })
+
+        let appMenu = NSMenu(title: "Red Eye")
+        appMenu.addItem(NSMenuItem(
+            title: "About Red Eye",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        ))
+        appMenu.addItem(.separator())
+        let servicesItem = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+        servicesItem.submenu = NSMenu(title: "Services")
+        appMenu.addItem(servicesItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(
+            title: "Hide Red Eye",
+            action: #selector(NSApplication.hide(_:)),
+            keyEquivalent: "h"
+        ))
+        appMenu.addItem(.separator())
+        appMenu.addItem(NSMenuItem(
+            title: "Quit Red Eye",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        ))
+        addSubmenu(appMenu, to: bar)
+
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(NSMenuItem(title: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        addSubmenu(fileMenu, to: bar)
+
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        addSubmenu(editMenu, to: bar)
+
+        let viewMenu = NSMenu(title: "View")
+        addSubmenu(viewMenu, to: bar)
+
+        let windowsMenu = NSMenu(title: "Window")
+        addSubmenu(windowsMenu, to: bar)
+
+        let helpMenu = NSMenu(title: "Help")
+        addSubmenu(helpMenu, to: bar)
+
+        menus.install(in: bar, before: windowsMenu, helpMenu: helpMenu)
+
+        #expect(menus.stockSettingsAction == nil)
+        #expect(appMenu.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
+            "About Red Eye",
+            "-",
+            "Settings…",
+            "-",
+            "Services",
+            "-",
+            "Hide Red Eye",
+            "-",
+            "Quit Red Eye"
+        ])
+        #expect(!hasAdjacentSeparators(appMenu))
+
+        let settingsItem = try #require(appMenu.item(withTitle: "Settings…"))
+        try expectShortcut(settingsItem, key: ",", modifiers: [.command])
+        appMenu.update()
+        #expect(settingsItem.isEnabled)
+
+        let application = RedEyeApplicationState.shared
+        let previousTab = application.settingsTab
+        defer { application.settingsTab = previousTab }
+
+        var openedTabs: [SettingsTab] = []
+        menus.setSettingsOpener { openedTabs.append(application.settingsTab) }
+
+        application.settingsTab = .general
+        try dispatch("Settings…", in: appMenu)
+        let pi = try submenu("Pi", in: bar)
+        try dispatch("Models & Behavior Settings…", in: pi)
+        let advanced = try submenu("Advanced", in: pi)
+        try dispatch("Trust, Packages & Updates…", in: advanced)
+        #expect(openedTabs == [.general, .defaults, .trust])
+
+        let compactBar = NSMenu()
+        let compactMenus = NativeCommandMenus(application: .shared, keyWindow: { nil })
+        let compactAppMenu = NSMenu(title: "Red Eye")
+        compactAppMenu.addItem(NSMenuItem(
+            title: "About Red Eye",
+            action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: ""
+        ))
+        compactAppMenu.addItem(NSMenuItem(
+            title: "Quit Red Eye",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        ))
+        addSubmenu(compactAppMenu, to: compactBar)
+        let compactWindows = NSMenu(title: "Window")
+        addSubmenu(compactWindows, to: compactBar)
+        compactMenus.install(in: compactBar, before: compactWindows)
+        #expect(compactAppMenu.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
+            "About Red Eye",
+            "-",
+            "Settings…",
+            "-",
+            "Quit Red Eye"
+        ])
+        #expect(!hasAdjacentSeparators(compactAppMenu))
+    }
+
     @Test func stockMenuActionRetainsTargetAfterOriginalFileItemRemoval() throws {
         @MainActor
         final class LocalStockTarget: NSObject {

@@ -28,6 +28,38 @@ enum NativePopupMenu {
         item.submenu = submenu
         return item
     }
+
+    @MainActor
+    static func popupLocation(
+        currentEvent: NSEvent?,
+        keyWindow: NSWindow?,
+        mouseLocation: NSPoint
+    ) -> (view: NSView, point: NSPoint)? {
+        if let currentEvent,
+           isMouseEvent(currentEvent),
+           let contentView = currentEvent.window?.contentView {
+            let point = contentView.convert(currentEvent.locationInWindow, from: nil)
+            return (contentView, point)
+        }
+        if let keyWindow, let contentView = keyWindow.contentView {
+            let windowPoint = keyWindow.convertPoint(fromScreen: mouseLocation)
+            let point = contentView.convert(windowPoint, from: nil)
+            return (contentView, point)
+        }
+        return nil
+    }
+
+    private static func isMouseEvent(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp,
+             .rightMouseDown, .rightMouseUp,
+             .otherMouseDown, .otherMouseUp,
+             .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 @MainActor
@@ -53,7 +85,6 @@ private final class NativePopupMenuTarget: NSObject, NSMenuItemValidation {
 struct NativePopupMenuButton<Label: View>: View {
     let makeMenu: () -> NSMenu
     @ViewBuilder let label: () -> Label
-    @State private var anchor = PopupAnchor()
 
     var body: some View {
         Button {
@@ -62,41 +93,14 @@ struct NativePopupMenuButton<Label: View>: View {
             label()
         }
         .buttonStyle(.plain)
-        .background {
-            PopupAnchorRepresentable(anchor: anchor)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
     }
 
     private func popUp() {
-        guard let view = anchor.view, view.window != nil else { return }
-        let menu = makeMenu()
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
+        guard let target = NativePopupMenu.popupLocation(
+            currentEvent: NSApplication.shared.currentEvent,
+            keyWindow: NSApplication.shared.keyWindow,
+            mouseLocation: NSEvent.mouseLocation
+        ) else { return }
+        makeMenu().popUp(positioning: nil, at: target.point, in: target.view)
     }
-}
-
-@MainActor
-private final class PopupAnchor {
-    weak var view: NSView?
-}
-
-private struct PopupAnchorRepresentable: NSViewRepresentable {
-    let anchor: PopupAnchor
-
-    func makeNSView(context: Context) -> FlippedAnchorNSView {
-        let view = FlippedAnchorNSView()
-        anchor.view = view
-        return view
-    }
-
-    func updateNSView(_ nsView: FlippedAnchorNSView, context: Context) {
-        anchor.view = nsView
-    }
-}
-
-private final class FlippedAnchorNSView: NSView {
-    override var isFlipped: Bool { true }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

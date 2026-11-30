@@ -607,6 +607,46 @@ struct WindowLayoutTests {
             )
         )
     }
+
+    @Test("SplitResizeDivider computes and clamps drag widths for conversations and sessionInfo")
+    @MainActor
+    func splitResizeDividerComputesAndClampsDragWidths() {
+        #expect(
+            SplitResizeDivider.targetWidth(for: .conversations, startWidth: 250, horizontalDelta: 35) == 285
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .conversations, startWidth: 250, horizontalDelta: -25) == 225
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .conversations, startWidth: 250, horizontalDelta: -500)
+                == AppPreferences.conversationsWidthRange.lowerBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .conversations, startWidth: 250, horizontalDelta: 500)
+                == AppPreferences.conversationsWidthRange.upperBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .conversations, startWidth: 250, horizontalDelta: .nan) == 250
+        )
+
+        #expect(
+            SplitResizeDivider.targetWidth(for: .sessionInfo, startWidth: 290, horizontalDelta: -45) == 335
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .sessionInfo, startWidth: 290, horizontalDelta: 30) == 260
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .sessionInfo, startWidth: 290, horizontalDelta: 500)
+                == AppPreferences.sessionInfoWidthRange.lowerBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .sessionInfo, startWidth: 290, horizontalDelta: -500)
+                == AppPreferences.sessionInfoWidthRange.upperBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(for: .sessionInfo, startWidth: 290, horizontalDelta: .infinity) == 290
+        )
+    }
 }
 
 private actor RegistryTestWorker: PiRPCWorkerClient {
