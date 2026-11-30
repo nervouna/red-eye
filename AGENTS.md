@@ -14,7 +14,7 @@ Update the spec that owns a decision and link to it elsewhere. Discuss changes i
 
 ## Workflow
 
-Red Eye is developed with the [orchestrate](.agents/skills/orchestrate/SKILL.md) skill.
+Red Eye is developed with the [orchestrate](https://github.com/nervouna/orchestrate) skill.
 
 Ownership: the orchestrator owns this repository's codebase, architecture, product/technical decisions and ongoing maintenance. The user acts as product requester and should not be interrupted for implementation or design choices; any task requiring human action (OS permissions, signing, cold-boot/Gatekeeper checks, releases or repo visibility) is tracked in a dedicated issue without blocking development.
 
