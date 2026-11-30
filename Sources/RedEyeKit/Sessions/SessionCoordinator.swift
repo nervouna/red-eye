@@ -1370,7 +1370,7 @@ extension SessionCoordinator {
         return offlineOptions.thinkingLevel(for: presentedModel)
     }
 
-    func refreshOfflineOptions(environment: [String: String] = ProcessInfo.processInfo.environment) async {
+    func refreshOfflineOptions(environment: [String: String]? = nil) async {
         let workspace = controls.workingDirectory
         let catalog = await Task.detached(priority: .utility) {
             OfflineModelCatalog.load(workspace: workspace, environment: environment)

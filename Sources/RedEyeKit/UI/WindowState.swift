@@ -64,6 +64,7 @@ public final class WindowState {
             reconcileFocusAfterLayoutChange()
         }
     }
+    public var windowHeight: Double
     public var lastExplicitlyShownPanel: PanelKind?
     public var isTranscriptSearchPresented: Bool
     public var transcriptSearchQuery: String
@@ -97,7 +98,7 @@ public final class WindowState {
 
     private let preferencesStore: PreferencesStore?
     let sessionRegistry: SessionRegistry
-    let libraryEnvironment: [String: String]
+    let libraryEnvironment: [String: String]?
     var hasPresentedComposer = false
     var libraryDiscoveryComplete = false
     var activeLibraryScans = 0
@@ -147,8 +148,9 @@ public final class WindowState {
         preferences: AppPreferences? = nil,
         preferencesStore: PreferencesStore? = PreferencesStore(),
         windowWidth: Double = 1280,
+        windowHeight: Double = 800,
         sessionRegistry: SessionRegistry = .shared,
-        libraryEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        libraryEnvironment: [String: String]? = nil,
         application: RedEyeApplicationState? = nil
     ) {
         self.application = application
@@ -162,6 +164,7 @@ public final class WindowState {
         }
         self.preferences = loadedPreferences
         self.windowWidth = windowWidth
+        self.windowHeight = windowHeight
         self.lastExplicitlyShownPanel = nil
         self.isTranscriptSearchPresented = false
         self.transcriptSearchQuery = ""

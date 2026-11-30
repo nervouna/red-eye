@@ -31,15 +31,15 @@ public actor SessionDiscoveryScanner {
     }
 
     public static func defaultSessionRoots(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         extraRoots: [URL] = []
     ) -> [URL] {
         var primaryRoots: [URL] = []
-        if let explicitSessionDir = environment["PI_CODING_AGENT_SESSION_DIR"],
+        if let explicitSessionDir = PiSettingsStore.environmentValue(forKey: "PI_CODING_AGENT_SESSION_DIR", override: environment),
            !explicitSessionDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             primaryRoots.append(URL(fileURLWithPath: explicitSessionDir, isDirectory: true))
-        } else if let agentDir = environment["PI_CODING_AGENT_DIR"],
+        } else if let agentDir = PiSettingsStore.environmentValue(forKey: "PI_CODING_AGENT_DIR", override: environment),
                   !agentDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let url = URL(fileURLWithPath: agentDir, isDirectory: true)
                 .appendingPathComponent("sessions", isDirectory: true)

@@ -20,24 +20,36 @@ struct TranscriptTimelineView: View {
         return .timeline
     }
 
-    var body: some View {
+    var body: AnyView {
         let state = session.transcript
         switch Self.displayMode(for: state, isReconcilingHistory: session.controls.isReconcilingHistory) {
         case .loading:
-            ProgressView()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityLabel("Loading conversation")
+            return AnyView(
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel("Loading conversation")
+            )
         case .empty:
-            EmptyConversationView(
-                window: window,
-                directory: session.librarySummary.directory ?? session.controls.workingDirectory,
-                insertStarter: insertStarter
+            return AnyView(
+                EmptyConversationView(
+                    window: window,
+                    directory: session.librarySummary.directory ?? session.controls.workingDirectory,
+                    insertStarter: insertStarter
+                )
             )
         case .timeline:
-            RichTranscriptView(state: state, query: window.transcriptSearchQuery, reading: window.transcriptReading,
-                               showThinking: window.showThinking, navigation: window.transcriptNavigation,
-                               selection: $window.transcriptSelection, inspect: { window.presentation = .transcriptOutput })
+            return AnyView(
+                RichTranscriptView(
+                    state: state,
+                    query: window.transcriptSearchQuery,
+                    reading: window.transcriptReading,
+                    showThinking: window.showThinking,
+                    navigation: window.transcriptNavigation,
+                    selection: $window.transcriptSelection,
+                    inspect: { window.presentation = .transcriptOutput }
+                )
+            )
         }
     }
 }

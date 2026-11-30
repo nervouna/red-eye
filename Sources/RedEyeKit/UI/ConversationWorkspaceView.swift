@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 public struct ConversationWorkspaceView: View {
@@ -29,9 +30,17 @@ public struct ConversationWorkspaceView: View {
                 windowState.composerDidPresent()
             }
             .id(windowState.activeDraftHandle)
-            .task(id: ContextRefreshKey(session)) { await windowState.refreshSmallContext(for: session) }
+            .task(id: GatedContextRefreshKey(presented: windowState.hasPresentedComposer, context: ContextRefreshKey(session))) {
+                guard windowState.hasPresentedComposer else { return }
+                await windowState.refreshSmallContext(for: session)
+            }
         }
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private struct GatedContextRefreshKey: Equatable {
+        let presented: Bool
+        let context: ContextRefreshKey
     }
 
     private func findBar(_ session: SessionCoordinator) -> some View {
@@ -134,7 +143,7 @@ public struct ConversationWorkspaceView: View {
 
     private func reportLaunchReadyIfNeeded() {
         guard !Self.hasReportedLaunchReady else { return }
-        guard let readyPath = ProcessInfo.processInfo.environment["REDEYE_LAUNCH_READY_FILE"],
+        guard let readyPath = PiSettingsStore.environmentValue(forKey: "REDEYE_LAUNCH_READY_FILE", override: nil),
               !readyPath.isEmpty else { return }
         Self.hasReportedLaunchReady = true
         let timestamp = String(format: "%.6f", Date().timeIntervalSince1970)
@@ -155,59 +164,106 @@ private struct ConversationInputView: View {
     @State private var completionController: CompletionController?
     @State private var editorHeight: CGFloat = ComposerEditorLayout.minHeight
     @State private var editorFocused = false
-    @State private var renameText = ""
-    @State private var isDropTarget = false
+    @State private var isBackgroundDropTarget = false
+    @State private var isEditorDropTarget = false
     @State private var isAttachmentMenuHovered = false
+    @State private var pickerPresentation = ComposerPickerPresentation()
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         let state = session.controls
+        let showsThinking = showsThinking(state)
         VStack(alignment: .leading, spacing: 8) {
-            if let activity = ComposerActivityView(windowState: windowState, session: session, state: state,
-                                                   restoreQueue: restoreQueue) {
+            if let activity = activityView(state) {
                 activity
             }
             composer(state)
-            if !state.widgetsBelow.isEmpty {
-                ComposerWidgetsView(widgets: state.widgetsBelow)
-            }
-            if !state.statuses.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 6) {
-                        ForEach(state.statuses.keys.sorted(), id: \.self) { key in
-                            Text(verbatim: state.statuses[key] ?? "").font(.caption)
-                                .padding(.horizontal, 6).padding(.vertical, 3)
-                                .background(.quaternary, in: Capsule())
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
+            if let extras = extensionExtrasView(state) {
+                extras
             }
         }
         .frame(maxWidth: 760)
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .padding(.bottom, 12)
-        .task(id: state.workingDirectory) { await session.refreshOfflineOptions() }
-        .alert("Rename Conversation", isPresented: $windowState.composerRenamePresented) {
-            TextField("Name", text: $renameText)
-            Button("Rename") {
-                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { return }
-                Task {
-                    await windowState.runComposerAction(on: session) {
-                        if session.controls.workerPhase == .dormant {
-                            await session.ensureResumedForLiveAction()
+        .task(id: OfflineOptionsRefreshKey(presented: windowState.hasPresentedComposer, directory: state.workingDirectory)) {
+            guard windowState.hasPresentedComposer else { return }
+            await session.refreshOfflineOptions()
+        }
+        .onChange(of: windowState.composerRenamePresented) { _, presented in
+            guard presented else { return }
+            windowState.composerRenamePresented = false
+            presentComposerRenameAlert()
+        }
+        .onChange(of: showsThinking, initial: true) { _, shows in
+            pickerPresentation.bind(to: windowState, showsThinking: shows)
+        }
+        .onDisappear {
+            pickerPresentation.unbind()
+        }
+    }
+
+    private func showsThinking(_ state: SessionControls) -> Bool {
+        state.workerPhase != .ready || session.selectedModel?["reasoning"]?.boolValue != false
+    }
+
+    private func activityView(_ state: SessionControls) -> AnyView? {
+        ComposerActivityView(windowState: windowState, session: session, state: state) {
+            restoreQueue()
+        }.map { AnyView($0) }
+    }
+
+    private func extensionExtrasView(_ state: SessionControls) -> AnyView? {
+        guard !state.widgetsBelow.isEmpty || !state.statuses.isEmpty else { return nil }
+        return AnyView(
+            Group {
+                if !state.widgetsBelow.isEmpty {
+                    ComposerWidgetsView(widgets: state.widgetsBelow)
+                }
+                if !state.statuses.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(state.statuses.keys.sorted(), id: \.self) { key in
+                                Text(verbatim: state.statuses[key] ?? "").font(.caption)
+                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                    .background(.quaternary, in: Capsule())
+                            }
                         }
-                        try await session.renameSession(name)
                     }
+                    .scrollIndicators(.hidden)
                 }
             }
-            Button("Cancel", role: .cancel) {}
+        )
+    }
+
+    private func presentComposerRenameAlert() {
+        let binding = windowState.bindingIdentity
+        let field = NSTextField(string: session.controls.sessionName ?? "")
+        field.placeholderString = "Name"
+        field.frame.size.width = 280
+        let alert = NSAlert()
+        alert.messageText = "Rename Conversation"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              windowState.bindingIdentity == binding else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        Task {
+            await windowState.runComposerAction(on: session) {
+                if session.controls.workerPhase == .dormant {
+                    await session.ensureResumedForLiveAction()
+                }
+                try await session.renameSession(name)
+            }
         }
-        .onChange(of: windowState.composerRenamePresented) {
-            if windowState.composerRenamePresented { renameText = session.controls.sessionName ?? "" }
-        }
+    }
+
+    private struct OfflineOptionsRefreshKey: Equatable {
+        let presented: Bool
+        let directory: URL?
     }
 
     private func restoreQueue() {
@@ -218,6 +274,7 @@ private struct ConversationInputView: View {
     }
 
     private func composer(_ state: SessionControls) -> some View {
+        let isDropTarget = isBackgroundDropTarget || isEditorDropTarget
         let outline = editorFocused || isDropTarget ? RedEyeBrand.accent.opacity(0.45) : RedEyeBrand.hairline
         let popovers = ComposerPopoversView(window: windowState, session: session, starterRequest: starterRequest,
                                             cursorOffset: $cursorOffset, ignoredCompletion: $ignoredCompletion,
@@ -239,7 +296,12 @@ private struct ConversationInputView: View {
                 submit: { windowState.routeComposerSubmission(steering: false, palette: palette) },
                 pasteImage: { windowState.pasteComposerImage(onlyIfImage: true) },
                 completionKey: popovers.handle,
-                dismissCompletion: popovers.dismissCompletion
+                dismissCompletion: popovers.dismissCompletion,
+                fileDropTargetChanged: { isEditorDropTarget = $0 },
+                dropFiles: { urls in
+                    Task { await windowState.attachComposerFiles(urls, to: session) }
+                    return true
+                }
             )
             .focusSection()
             .frame(height: editorHeight)
@@ -249,20 +311,25 @@ private struct ConversationInputView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(RedEyeBrand.subtleSurface, in: RoundedRectangle(cornerRadius: 12))
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(RedEyeBrand.subtleSurface)
+                ComposerFileDropDestination(
+                    isTargeted: { isBackgroundDropTarget = $0 },
+                    performDrop: { urls in
+                        Task { await windowState.attachComposerFiles(urls, to: session) }
+                        return true
+                    }
+                )
+            }
+        }
         .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(outline, lineWidth: 1 / displayScale)
                 .allowsHitTesting(false)
         }
         .onChange(of: windowState.insertPathRequest) { insertPaths() }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
-            Task { await windowState.attachComposerFiles(urls, to: session) }
-            return true
-        } isTargeted: {
-            isDropTarget = $0
-        }
     }
 
     private func composerPlaceholder(_ state: SessionControls) -> String {
@@ -323,13 +390,15 @@ private struct ConversationInputView: View {
     }
 
     private var attachmentMenu: some View {
-        Menu {
-            Button("Attach File…") {
-                let urls = windowState.chooseComposerFiles(insertPaths: false)
-                Task { await windowState.attachComposerFiles(urls, to: session) }
-            }
-            Button("Insert Path…") { insertPaths() }
-            Button("Paste Image") { windowState.pasteComposerImage() }
+        NativePopupMenuButton {
+            ComposerAttachmentMenuBuilder.makeMenu(
+                attachFile: {
+                    let urls = windowState.chooseComposerFiles(insertPaths: false)
+                    Task { await windowState.attachComposerFiles(urls, to: session) }
+                },
+                insertPath: { insertPaths() },
+                pasteImage: { _ = windowState.pasteComposerImage() }
+            )
         } label: {
             Label("Attach", systemImage: "paperclip")
                 .labelStyle(.iconOnly)
@@ -337,13 +406,12 @@ private struct ConversationInputView: View {
                 .contentShape(Rectangle())
                 .modifier(NeutralIconForeground())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
         .fixedSize()
         .background(isAttachmentMenuHovered ? RedEyeBrand.subtleSurface : .clear,
                     in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
         .onHover { isAttachmentMenuHovered = $0 }
         .help("Attach or drop files, insert a path, or paste an image")
+        .accessibilityLabel("Attach")
     }
 
     @ViewBuilder private var attachmentChips: some View {
@@ -389,8 +457,8 @@ private struct ConversationInputView: View {
         .help(answeringLabel.isEmpty ? "Model: \(selected)" : "Model: \(selected)\n\(answeringLabel)")
         .accessibilityLabel("Model: \(selected)")
         .accessibilityValue(answeringLabel)
-        .popover(item: pickerBinding(for: showsThinking ? [.model] : [.model, .thinking])) { picker in
-            ComposerPickerPanel(picker: picker, session: session)
+        .background {
+            pickerPopoverHost(for: .model)
         }
     }
 
@@ -402,19 +470,24 @@ private struct ConversationInputView: View {
         .buttonStyle(ComposerControlStyle())
         .disabled(!session.canChooseModelAndThinking)
         .accessibilityLabel("Thinking: \(level)")
-        .popover(item: pickerBinding(for: [.thinking])) { picker in
-            ComposerPickerPanel(picker: picker, session: session)
+        .background {
+            pickerPopoverHost(for: .thinking)
         }
     }
 
-    private func pickerBinding(for allowed: Set<ComposerPicker>) -> Binding<ComposerPicker?> {
-        Binding {
-            guard let picker = windowState.composerPicker, allowed.contains(picker) else { return nil }
-            return picker
-        } set: { new in
-            if let new { windowState.composerPicker = new }
-            else if let old = windowState.composerPicker, allowed.contains(old) { windowState.composerPicker = nil }
+    private func pickerPopoverHost(for anchor: ComposerPickerAnchor) -> AnyView {
+        guard let request = pickerPresentation.current, request.anchor == anchor else {
+            return AnyView(EmptyView())
         }
+        return AnyView(
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .popover(isPresented: pickerPresentation.isPresentedBinding(for: request.id), arrowEdge: .bottom) {
+                    ComposerPickerPanel(picker: request.picker, session: session)
+                }
+                .id(request.id)
+        )
     }
 
     private func insertPaths() {
@@ -498,6 +571,8 @@ private struct ComposerEditor: NSViewRepresentable {
     let pasteImage: () -> Bool
     let completionKey: (CompletionKeyAction) -> Bool
     let dismissCompletion: () -> Bool
+    let fileDropTargetChanged: (Bool) -> Void
+    let dropFiles: ([URL]) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -512,6 +587,12 @@ private struct ComposerEditor: NSViewRepresentable {
         editor.boundsChanged = { [weak coordinator = context.coordinator, weak editor] in
             guard let coordinator, let editor else { return }
             coordinator.scheduleHeightUpdate(for: editor)
+        }
+        editor.fileDropTargetChanged = { [weak coordinator = context.coordinator] targeted in
+            coordinator?.parent.fileDropTargetChanged(targeted)
+        }
+        editor.dropFiles = { [weak coordinator = context.coordinator] urls in
+            coordinator?.parent.dropFiles(urls) ?? false
         }
         editor.isRichText = false
         editor.isAutomaticLinkDetectionEnabled = false
@@ -633,6 +714,8 @@ private final class ComposerTextView: NSTextView {
     var pasteImage: (() -> Bool)?
     var focusChanged: ((Bool) -> Void)?
     var boundsChanged: (() -> Void)?
+    var fileDropTargetChanged: ((Bool) -> Void)?
+    var dropFiles: (([URL]) -> Bool)?
     private var lastLayoutWidth: CGFloat = 0
 
     override func draw(_ dirtyRect: NSRect) {
@@ -675,5 +758,247 @@ private final class ComposerTextView: NSTextView {
             lastLayoutWidth = newSize.width
             boundsChanged?()
         }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if ComposerFileDrop.canAcceptDrag(from: sender.draggingPasteboard) {
+            fileDropTargetChanged?(true)
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if ComposerFileDrop.canAcceptDrag(from: sender.draggingPasteboard) {
+            return .copy
+        }
+        return super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        fileDropTargetChanged?(false)
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if ComposerFileDrop.canAcceptDrag(from: sender.draggingPasteboard) {
+            return true
+        }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let urls = ComposerFileDrop.fileURLs(from: sender.draggingPasteboard) {
+            fileDropTargetChanged?(false)
+            return dropFiles?(urls) ?? false
+        }
+        return super.performDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        fileDropTargetChanged?(false)
+        super.concludeDragOperation(sender)
+    }
+}
+
+enum ComposerAttachmentMenuBuilder {
+    @MainActor
+    static func makeMenu(
+        attachFile: @escaping () -> Void,
+        insertPath: @escaping () -> Void,
+        pasteImage: @escaping () -> Void
+    ) -> NSMenu {
+        let menu = NSMenu(title: "Attach")
+        menu.autoenablesItems = false
+        menu.addItem(NativePopupMenu.makeItem("Attach File…", action: attachFile))
+        menu.addItem(NativePopupMenu.makeItem("Insert Path…", action: insertPath))
+        menu.addItem(NativePopupMenu.makeItem("Paste Image", action: pasteImage))
+        return menu
+    }
+}
+
+enum ComposerPickerAnchor: Equatable {
+    case model
+    case thinking
+
+    static func resolve(for picker: ComposerPicker, showsThinking: Bool) -> Self {
+        switch picker {
+        case .model:
+            return .model
+        case .thinking:
+            return showsThinking ? .thinking : .model
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class ComposerPickerPresentation {
+    struct Request: Equatable {
+        let id: UUID
+        let draftHandle: SessionHandle
+        let picker: ComposerPicker
+        let anchor: ComposerPickerAnchor
+    }
+
+    private(set) var current: Request?
+    @ObservationIgnored private weak var windowState: WindowState?
+    @ObservationIgnored private var showsThinking = true
+    @ObservationIgnored private var trackingToken = 0
+    @ObservationIgnored private var isObserving = false
+
+    func bind(to windowState: WindowState, showsThinking: Bool) {
+        if self.windowState === windowState, self.showsThinking == showsThinking, isObserving {
+            return
+        }
+        self.windowState = windowState
+        self.showsThinking = showsThinking
+        isObserving = true
+        reconcile()
+    }
+
+    func unbind() {
+        trackingToken &+= 1
+        isObserving = false
+        windowState = nil
+        current = nil
+    }
+
+    func dismiss(id: UUID) {
+        guard let current, current.id == id else { return }
+        self.current = nil
+        if let windowState,
+           windowState.activeDraftHandle == current.draftHandle,
+           windowState.composerPicker == current.picker {
+            windowState.composerPicker = nil
+        }
+    }
+
+    func isPresentedBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { [weak self] in
+                self?.current?.id == id
+            },
+            set: { [weak self] isPresented in
+                if !isPresented {
+                    self?.dismiss(id: id)
+                }
+            }
+        )
+    }
+
+    private func reconcile() {
+        guard isObserving, let windowState else {
+            current = nil
+            return
+        }
+        trackingToken &+= 1
+        let token = trackingToken
+        let (requestedPicker, draftHandle) = withObservationTracking {
+            (windowState.composerPicker, windowState.activeDraftHandle)
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.trackingToken == token else { return }
+                self.reconcile()
+            }
+        }
+        apply(picker: requestedPicker, draftHandle: draftHandle, showsThinking: showsThinking)
+    }
+
+    private func apply(picker: ComposerPicker?, draftHandle: SessionHandle, showsThinking: Bool) {
+        guard let picker else {
+            current = nil
+            return
+        }
+        let anchor = ComposerPickerAnchor.resolve(for: picker, showsThinking: showsThinking)
+        if let current,
+           current.draftHandle == draftHandle,
+           current.picker == picker,
+           current.anchor == anchor {
+            return
+        }
+        current = Request(id: UUID(), draftHandle: draftHandle, picker: picker, anchor: anchor)
+    }
+}
+
+enum ComposerFileDrop {
+    static func validatedFileURLs(from urls: [URL]) -> [URL]? {
+        guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return nil }
+        return urls
+    }
+
+    @MainActor
+    static func fileURLs(from pasteboard: NSPasteboard) -> [URL]? {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        guard let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] else {
+            return nil
+        }
+        return validatedFileURLs(from: urls)
+    }
+
+    @MainActor
+    static func canAcceptDrag(from pasteboard: NSPasteboard) -> Bool {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return pasteboard.canReadObject(forClasses: [NSURL.self], options: options)
+    }
+}
+
+private struct ComposerFileDropDestination: NSViewRepresentable {
+    let isTargeted: (Bool) -> Void
+    let performDrop: ([URL]) -> Bool
+
+    func makeNSView(context: Context) -> ComposerFileDropNSView {
+        let view = ComposerFileDropNSView()
+        view.isTargeted = isTargeted
+        view.performDrop = performDrop
+        return view
+    }
+
+    func updateNSView(_ nsView: ComposerFileDropNSView, context: Context) {
+        nsView.isTargeted = isTargeted
+        nsView.performDrop = performDrop
+    }
+}
+
+private final class ComposerFileDropNSView: NSView {
+    var isTargeted: ((Bool) -> Void)?
+    var performDrop: (([URL]) -> Bool)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard ComposerFileDrop.canAcceptDrag(from: sender.draggingPasteboard) else { return [] }
+        isTargeted?(true)
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        ComposerFileDrop.canAcceptDrag(from: sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        isTargeted?(false)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        ComposerFileDrop.canAcceptDrag(from: sender.draggingPasteboard)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        isTargeted?(false)
+        guard let urls = ComposerFileDrop.fileURLs(from: sender.draggingPasteboard) else { return false }
+        return performDrop?(urls) ?? false
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        isTargeted?(false)
     }
 }

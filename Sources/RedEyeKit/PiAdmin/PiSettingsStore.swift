@@ -181,6 +181,14 @@ public struct PiSettingsPatch: Sendable, Equatable {
 }
 
 public struct PiSettingsStore: Sendable {
+    static func environmentValue(forKey key: String, override environment: [String: String]?) -> String? {
+        if let environment {
+            return environment[key]
+        }
+        guard let raw = getenv(key) else { return nil }
+        return String(cString: raw)
+    }
+
     static func blocksImages(in directory: URL?) -> Bool {
         let store = PiSettingsStore()
         if let directory, case let .loaded(_, project) = store.load(scope: .project(workingDirectory: directory)),
@@ -195,12 +203,12 @@ public struct PiSettingsStore: Sendable {
 
     public static func settingsURL(
         for scope: PiSettingsScope,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
         switch scope {
         case .global:
-            if let rawDir = environment["PI_CODING_AGENT_DIR"]?
+            if let rawDir = environmentValue(forKey: "PI_CODING_AGENT_DIR", override: environment)?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !rawDir.isEmpty {
                 let expanded = (rawDir as NSString).expandingTildeInPath
@@ -220,7 +228,7 @@ public struct PiSettingsStore: Sendable {
 
     public func load(
         scope: PiSettingsScope,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> PiSettingsLoadResult {
         let url = Self.settingsURL(for: scope, environment: environment, homeDirectory: homeDirectory)
@@ -270,7 +278,7 @@ public struct PiSettingsStore: Sendable {
     public func update(
         scope: PiSettingsScope,
         patch: PiSettingsPatch,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) throws -> PiSettingsWriteResult {
         let url = Self.settingsURL(for: scope, environment: environment, homeDirectory: homeDirectory)

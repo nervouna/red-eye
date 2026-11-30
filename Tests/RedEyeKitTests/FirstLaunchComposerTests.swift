@@ -157,6 +157,37 @@ struct FirstLaunchComposerTests {
         #expect(PickerOption.moving(in: [], from: first, by: 1) == nil)
     }
 
+    @Test func emptyWelcomeStageGatesRecentFoldersAndScrollViewOnStateAndHeight() {
+        let registry = SessionRegistry()
+        let window = WindowState(preferencesStore: nil, sessionRegistry: registry)
+        #expect(window.libraryEnvironment == nil)
+        #expect(!EmptyConversationView.hasRecentFolderCandidates(for: window))
+        #expect(!EmptyConversationView.usesScrollView(directory: nil, hasCandidates: false, availableHeight: 0))
+        #expect(!EmptyConversationView.usesScrollView(directory: nil, hasCandidates: false, availableHeight: 600))
+        #expect(EmptyConversationView.usesScrollView(directory: nil, hasCandidates: false, availableHeight: 280))
+        #expect(EmptyConversationView.usesScrollView(directory: URL(fileURLWithPath: "/tmp"), hasCandidates: false, availableHeight: 600))
+        #expect(EmptyConversationView.usesScrollView(directory: nil, hasCandidates: true, availableHeight: 600))
+        #expect(!EmptyConversationView.usesScrollView(
+            directory: nil,
+            hasCandidates: false,
+            availableHeight: EmptyConversationView.availableHeight(forWindowHeight: 800)
+        ))
+        #expect(EmptyConversationView.usesScrollView(
+            directory: nil,
+            hasCandidates: false,
+            availableHeight: EmptyConversationView.availableHeight(forWindowHeight: 320)
+        ))
+        #expect(EmptyConversationView.availableHeight(forWindowHeight: 0) == 0)
+
+        window.preferences.recentReferences = ["/tmp/session.jsonl"]
+        #expect(EmptyConversationView.hasRecentFolderCandidates(for: window))
+        window.preferences.recentReferences = []
+        #expect(!EmptyConversationView.hasRecentFolderCandidates(for: window))
+
+        window.selectedWorkspacePath = FileManager.default.temporaryDirectory.path
+        #expect(EmptyConversationView.hasRecentFolderCandidates(for: window))
+    }
+
     private func temporaryFolder() throws -> URL {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
