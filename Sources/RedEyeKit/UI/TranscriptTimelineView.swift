@@ -90,9 +90,10 @@ private struct RichTranscriptView: View {
                         .id(Target.historyNotice)
                     }
                     ForEach(rows) { row in
-                        if !projection.isJoinedResult(row), state.rowMatches(row, query: query) {
+                        if !projection.isJoinedResult(row), state.rowMatches(row, query: query, projection: projection) {
                             let tools = projection.cards(for: row)
-                            TranscriptRowView(row: row, tools: tools, showThinking: showThinking, reading: reading)
+                            let resultCard = projection.resultCard(for: row)
+                            TranscriptRowView(row: row, tools: tools, resultCard: resultCard, showThinking: showThinking, reading: reading)
                                 .equatable()
                                 .id(Target.row(row.id))
                                 .background(selection == row.id ? RedEyeBrand.accent.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 10))
@@ -264,7 +265,7 @@ private struct RichTranscriptView: View {
         let matching = rows.indices.filter { index in
             let row = rows[index]
             if promptsOnly && row.role != .user { return false }
-            return !projection.isJoinedResult(row) && state.rowMatches(row, query: query)
+            return !projection.isJoinedResult(row) && state.rowMatches(row, query: query, projection: projection)
         }
         let target: Int?
         if backward { target = matching.last { $0 < (currentIndex ?? rows.count) } ?? matching.last }
@@ -279,7 +280,7 @@ private struct RichTranscriptView: View {
 extension TimelineRow {
     var copyableText: String {
         switch content {
-        case let .user(blocks), let .assistant(blocks, _, _, _), let .toolResult(_, _, blocks, _, _):
+        case let .user(blocks), let .assistant(blocks, _, _, _), let .toolResult(_, _, blocks, _, _, _):
             blockText(blocks)
         case let .bashExecution(command, output, _, _, _, _):
             "\(command)\n\(output)"
@@ -329,10 +330,61 @@ enum ToolLogTarget {
     }
 }
 
-private struct ToolProjection {
+private enum ToolHierarchy {
+    static func isNested(_ item: ToolCallItem) -> Bool {
+        guard let parent = item.parentToolCallId else { return false }
+        return !parent.isEmpty
+    }
+
+    static func rootParentId(
+        for item: ToolCallItem,
+        tools: [String: ToolCallItem],
+        topLevelIds: Set<String>
+    ) -> String? {
+        guard var currentParentId = item.parentToolCallId, !currentParentId.isEmpty else {
+            return nil
+        }
+        var visited: Set<String> = [item.toolCallId]
+        while true {
+            if topLevelIds.contains(currentParentId) {
+                return currentParentId
+            }
+            guard visited.insert(currentParentId).inserted else {
+                return nil
+            }
+            guard let parentItem = tools[currentParentId] else {
+                return nil
+            }
+            guard let nextParentId = parentItem.parentToolCallId, !nextParentId.isEmpty else {
+                return currentParentId
+            }
+            currentParentId = nextParentId
+        }
+    }
+
+    static func groupNestedTools(
+        tools: [String: ToolCallItem],
+        topLevelIds: Set<String>
+    ) -> [String: [ToolCallItem]] {
+        var grouped: [String: [ToolCallItem]] = [:]
+        for item in tools.values where isNested(item) && !topLevelIds.contains(item.toolCallId) {
+            guard let rootId = rootParentId(for: item, tools: tools, topLevelIds: topLevelIds) else {
+                continue
+            }
+            grouped[rootId, default: []].append(item)
+        }
+        for key in grouped.keys {
+            grouped[key]?.sort { ($0.sequence, $0.toolCallId) < ($1.sequence, $1.toolCallId) }
+        }
+        return grouped
+    }
+}
+
+struct ToolProjection {
     let tools: [String: ToolCallItem]
     var attached = Set<String>()
     var results: [String: TimelineRowContent] = [:]
+    var nestedToolsByParent: [String: [ToolCallItem]] = [:]
 
     init(rows: [TimelineRow], tools: [String: ToolCallItem]) {
         self.tools = tools
@@ -342,12 +394,14 @@ private struct ToolProjection {
                 for case let .toolCall(_, id, _, _, _) in blocks where !id.isEmpty {
                     attached.insert(id)
                 }
-            case let .toolResult(id, _, _, _, _) where !id.isEmpty:
+            case let .toolResult(id, _, _, _, _, _) where !id.isEmpty:
                 results[id] = row.content
             default:
                 break
             }
         }
+        let topLevelIds = attached.union(results.keys)
+        nestedToolsByParent = ToolHierarchy.groupNestedTools(tools: tools, topLevelIds: topLevelIds)
     }
 
     func cards(for row: TimelineRow) -> [String: ToolCardModel] {
@@ -359,24 +413,33 @@ private struct ToolProjection {
         return cards
     }
 
+    func resultCard(for row: TimelineRow) -> ToolCardModel? {
+        guard case let .toolResult(id, name, _, _, _, _) = row.content, !isJoinedResult(row) else {
+            return nil
+        }
+        return card(key: id, callID: id, name: name, arguments: "")
+    }
+
     func isJoinedResult(_ row: TimelineRow) -> Bool {
-        guard case let .toolResult(id, _, _, _, _) = row.content else { return false }
+        guard case let .toolResult(id, _, _, _, _, _) = row.content else { return false }
         return attached.contains(id)
     }
 
     var standalone: [ToolCardModel] {
-        tools.values.filter { !attached.contains($0.id) && results[$0.id] == nil }
-            .sorted { $0.id < $1.id }
-            .map { card(key: $0.id, callID: $0.id, name: $0.toolName, arguments: $0.argsSummary) }
+        tools.values
+            .filter { !attached.contains($0.id) && results[$0.id] == nil && !ToolHierarchy.isNested($0) }
+            .sorted { ($0.sequence, $0.toolCallId) < ($1.sequence, $1.toolCallId) }
+            .map { card(key: $0.id, callID: $0.id, name: $0.toolName, arguments: $0.argsSummary, value: $0.arguments) }
     }
 
     private func card(key: String, callID: String, name: String, arguments: String, value: JSONValue? = nil) -> ToolCardModel {
         let live = tools[callID]
         let title = name.isEmpty ? (live?.toolName ?? "Tool") : name
         let details = arguments.isEmpty ? (live?.argsSummary ?? "") : arguments
-        let target = ToolLogTarget.label(arguments: value, fallback: details)
-        let presentation = ToolStepPresentation.build(toolName: title, arguments: value, argumentsText: details)
-        if case let .toolResult(_, _, content, failed, _) = results[callID] {
+        let resolvedValue = value ?? live?.arguments
+        let target = ToolLogTarget.label(arguments: resolvedValue, fallback: details)
+        let presentation = ToolStepPresentation.build(toolName: title, arguments: resolvedValue, argumentsText: details)
+        if case let .toolResult(_, _, content, failed, _, persistedNested) = results[callID] {
             return ToolCardModel(
                 id: key,
                 name: title,
@@ -385,7 +448,9 @@ private struct ToolProjection {
                 output: "",
                 result: content,
                 status: failed ? .failed : .finished,
-                presentation: presentation
+                presentation: presentation,
+                nestedCalls: mergedNestedCalls(for: callID, persisted: persistedNested),
+                nestedCallsTruncated: persistedNested?.complete == false
             )
         }
         return ToolCardModel(
@@ -396,8 +461,128 @@ private struct ToolProjection {
             output: live?.output ?? "",
             result: nil,
             status: status(of: live),
+            presentation: presentation,
+            nestedCalls: mergedNestedCalls(for: callID, persisted: nil),
+            nestedCallsTruncated: false
+        )
+    }
+
+    private func mergedNestedCalls(for callID: String, persisted: NestedToolCalls?) -> [ToolCardModel] {
+        let persistedCalls = persisted?.calls ?? []
+        let liveCalls = nestedToolsByParent[callID] ?? []
+        var liveById: [String: ToolCallItem] = [:]
+        liveById.reserveCapacity(liveCalls.count)
+        for item in liveCalls {
+            liveById[item.toolCallId] = item
+        }
+
+        var cards: [ToolCardModel] = []
+        cards.reserveCapacity(persistedCalls.count + liveCalls.count)
+        var seenIds = Set<String>()
+
+        for record in persistedCalls {
+            guard seenIds.insert(record.id).inserted else { continue }
+            if let live = liveById[record.id] {
+                cards.append(mergedNestedCard(persisted: record, live: live))
+            } else {
+                cards.append(nestedCard(from: record))
+            }
+        }
+
+        for item in liveCalls {
+            guard seenIds.insert(item.toolCallId).inserted else { continue }
+            cards.append(nestedCard(from: item))
+        }
+
+        return cards
+    }
+
+    private func mergedNestedCard(persisted: NestedToolCallRecord, live: ToolCallItem) -> ToolCardModel {
+        if live.isActive {
+            let resolvedArgs = live.arguments ?? persisted.arguments
+            let resolvedDetails = live.argsSummary.isEmpty ? persisted.argumentsText : live.argsSummary
+            let title = live.toolName.isEmpty ? (persisted.name.isEmpty ? "Tool" : persisted.name) : live.toolName
+            return buildNestedCard(
+                id: live.toolCallId,
+                title: title,
+                arguments: resolvedArgs,
+                argumentsText: resolvedDetails,
+                output: live.output,
+                status: status(of: live)
+            )
+        }
+
+        let title = persisted.name.isEmpty ? (live.toolName.isEmpty ? "Tool" : live.toolName) : persisted.name
+        let resolvedArgs = persisted.arguments ?? live.arguments
+        let resolvedDetails = persisted.argumentsText.isEmpty ? live.argsSummary : persisted.argumentsText
+        let resolvedOutput: String
+        if persisted.status == .error {
+            resolvedOutput = persisted.error ?? live.output
+        } else {
+            resolvedOutput = live.output.isEmpty ? (persisted.error ?? "") : live.output
+        }
+        return buildNestedCard(
+            id: persisted.id,
+            title: title,
+            arguments: resolvedArgs,
+            argumentsText: resolvedDetails,
+            output: resolvedOutput,
+            status: nestedStatus(persisted.status)
+        )
+    }
+
+    private func nestedCard(from record: NestedToolCallRecord) -> ToolCardModel {
+        let title = record.name.isEmpty ? "Tool" : record.name
+        return buildNestedCard(
+            id: record.id,
+            title: title,
+            arguments: record.arguments,
+            argumentsText: record.argumentsText,
+            output: record.error ?? "",
+            status: nestedStatus(record.status)
+        )
+    }
+
+    private func nestedCard(from item: ToolCallItem) -> ToolCardModel {
+        let title = item.toolName.isEmpty ? "Tool" : item.toolName
+        return buildNestedCard(
+            id: item.toolCallId,
+            title: title,
+            arguments: item.arguments,
+            argumentsText: item.argsSummary,
+            output: item.output,
+            status: status(of: item)
+        )
+    }
+
+    private func buildNestedCard(
+        id: String,
+        title: String,
+        arguments: JSONValue?,
+        argumentsText: String,
+        output: String,
+        status: ToolStepStatus
+    ) -> ToolCardModel {
+        let target = ToolLogTarget.label(arguments: arguments, fallback: argumentsText)
+        let presentation = ToolStepPresentation.build(toolName: title, arguments: arguments, argumentsText: argumentsText)
+        return ToolCardModel(
+            id: id,
+            name: title,
+            target: target,
+            arguments: argumentsText,
+            output: output,
+            result: nil,
+            status: status,
             presentation: presentation
         )
+    }
+
+    private func nestedStatus(_ status: NestedToolCallStatus) -> ToolStepStatus {
+        switch status {
+        case .ok: .finished
+        case .error: .failed
+        case .unfinished: .requested
+        }
     }
 
     private func status(of live: ToolCallItem?) -> ToolStepStatus {
@@ -410,6 +595,7 @@ private struct ToolProjection {
 private struct TranscriptRowView: View, Equatable {
     let row: TimelineRow
     let tools: [String: ToolCardModel]
+    let resultCard: ToolCardModel?
     let showThinking: Bool
     let reading: TranscriptReadingState
 
@@ -436,9 +622,9 @@ private struct TranscriptRowView: View, Equatable {
                         .frame(maxWidth: 720, alignment: .leading)
                 }
             }
-        case let .toolResult(id, name, content, failed, _):
+        case let .toolResult(id, name, content, failed, _, nestedCalls):
             ToolStepCardView(
-                card: ToolCardModel(
+                card: resultCard ?? ToolCardModel(
                     id: id,
                     name: name,
                     target: "",
@@ -446,7 +632,8 @@ private struct TranscriptRowView: View, Equatable {
                     output: "",
                     result: content,
                     status: failed ? .failed : .finished,
-                    presentation: ToolStepPresentation.build(toolName: name, arguments: nil, argumentsText: "")
+                    presentation: ToolStepPresentation.build(toolName: name, arguments: nil, argumentsText: ""),
+                    nestedCallsTruncated: nestedCalls?.complete == false
                 ),
                 reading: reading
             )
@@ -934,16 +1121,21 @@ private struct BoundedImagePreview: View {
 extension SessionTranscript {
     func matchCount(for query: String) -> Int {
         guard !query.isEmpty else { return 0 }
-        let attachedCallIDs = attachedToolCallIDs()
+        let projection = ToolProjection(rows: rows, tools: tools)
         return rows.reduce(0) { count, row in
-            if case let .toolResult(id, _, _, _, _) = row.content, attachedCallIDs.contains(id) {
+            if projection.isJoinedResult(row) {
                 return count
             }
-            return count + (rowMatches(row, query: query) ? 1 : 0)
+            return count + (rowMatches(row, query: query, projection: projection) ? 1 : 0)
         }
     }
 
     func rowMatches(_ row: TimelineRow, query: String) -> Bool {
+        guard !query.isEmpty else { return true }
+        return rowMatches(row, query: query, projection: ToolProjection(rows: rows, tools: tools))
+    }
+
+    func rowMatches(_ row: TimelineRow, query: String, projection: ToolProjection) -> Bool {
         guard !query.isEmpty else { return true }
         if row.copyableText.localizedStandardContains(query) {
             return true
@@ -955,27 +1147,49 @@ extension SessionTranscript {
                 let resolvedName = name.isEmpty ? (live?.toolName ?? "") : name
                 let resolvedArguments = arguments.isEmpty ? (live?.argsSummary ?? "") : arguments
                 let output = live?.output ?? ""
-                return resolvedName.localizedStandardContains(query)
+                if resolvedName.localizedStandardContains(query)
                     || resolvedArguments.localizedStandardContains(query)
-                    || output.localizedStandardContains(query)
+                    || output.localizedStandardContains(query) {
+                    return true
+                }
+                return nestedMatches(callID: callID, persisted: persistedNestedCalls(in: projection.results[callID]), query: query, projection: projection)
             }
         }
-        if case let .toolResult(_, name, _, _, _) = row.content {
-            return name.localizedStandardContains(query)
+        if case let .toolResult(id, name, _, _, _, nestedCalls) = row.content {
+            if name.localizedStandardContains(query) {
+                return true
+            }
+            return nestedMatches(callID: id, persisted: nestedCalls, query: query, projection: projection)
         }
         return false
     }
 
-    private func attachedToolCallIDs() -> Set<String> {
-        var attached = Set<String>()
-        for row in rows {
-            if case let .assistant(blocks, _, _, _) = row.content {
-                for case let .toolCall(_, id, _, _, _) in blocks where !id.isEmpty {
-                    attached.insert(id)
-                }
-            }
+    private func persistedNestedCalls(in content: TimelineRowContent?) -> NestedToolCalls? {
+        guard case let .toolResult(_, _, _, _, _, nestedCalls) = content else { return nil }
+        return nestedCalls
+    }
+
+    private func nestedMatches(
+        callID: String,
+        persisted: NestedToolCalls?,
+        query: String,
+        projection: ToolProjection
+    ) -> Bool {
+        if let persistedCalls = persisted?.calls, persistedCalls.contains(where: { record in
+            record.name.localizedStandardContains(query)
+                || record.argumentsText.localizedStandardContains(query)
+                || (record.error?.localizedStandardContains(query) == true)
+        }) {
+            return true
         }
-        return attached
+        if let liveNested = projection.nestedToolsByParent[callID], liveNested.contains(where: { item in
+            item.toolName.localizedStandardContains(query)
+                || item.argsSummary.localizedStandardContains(query)
+                || item.output.localizedStandardContains(query)
+        }) {
+            return true
+        }
+        return false
     }
 }
 

@@ -44,6 +44,83 @@ struct NativeCompositionTests {
         #expect(!window.isVisible)
     }
 
+    @Test func nestedToolCallsRenderStepBadgeAndExpandInsideParentCard() async throws {
+        let nestedRead = ToolStepPresentation.build(
+            toolName: "read",
+            arguments: .object(["path": .string("Sources/Alpha.swift")]),
+            argumentsText: ""
+        )
+        let nestedBash = ToolStepPresentation.build(
+            toolName: "bash",
+            arguments: .object(["command": .string("echo nested-ok")]),
+            argumentsText: ""
+        )
+        let parentPresentation = ToolStepPresentation.build(
+            toolName: "codemode",
+            arguments: .object(["code": .string("read('Sources/Alpha.swift')")]),
+            argumentsText: ""
+        )
+        let card = ToolCardModel(
+            id: "parent-cm",
+            name: "codemode",
+            target: parentPresentation.target,
+            arguments: "",
+            output: "",
+            result: [.text(id: "res", text: "parent done")],
+            status: .finished,
+            presentation: parentPresentation,
+            nestedCalls: [
+                ToolCardModel(
+                    id: "cm/1",
+                    name: "read",
+                    target: nestedRead.target,
+                    arguments: "",
+                    output: "",
+                    result: nil,
+                    status: .finished,
+                    presentation: nestedRead
+                ),
+                ToolCardModel(
+                    id: "cm/2",
+                    name: "bash",
+                    target: nestedBash.target,
+                    arguments: "",
+                    output: "",
+                    result: nil,
+                    status: .finished,
+                    presentation: nestedBash
+                )
+            ],
+            nestedCallsTruncated: true
+        )
+        let reading = TranscriptReadingState()
+        let host = NSHostingView(rootView: ToolStepCardView(card: card, reading: reading))
+        let window = offscreenWindow(host, size: NSSize(width: 720, height: 400))
+        defer { window.contentView = nil }
+
+        let collapsedHeight = host.fittingSize.height
+        #expect(collapsedHeight > 0)
+        #expect(!selectableText(in: host).contains("parent done"))
+        #expect(!selectableText(in: host).contains("Some nested steps were omitted by Pi."))
+        #expect(!selectableText(in: host).contains("Sources/Alpha.swift"))
+
+        reading.toggleTool(card.id)
+        try await settleLayout(in: host, description: "expanded parent shows truncation note and output") {
+            let values = selectableText(in: host)
+            return values.contains("parent done")
+                && values.contains("Some nested steps were omitted by Pi.")
+        }
+        let expandedParentHeight = host.fittingSize.height
+        #expect(expandedParentHeight > collapsedHeight)
+
+        reading.toggleTool("cm/1")
+        try await settleLayout(in: host, description: "nested child card expands inside parent") {
+            selectableText(in: host).contains("Sources/Alpha.swift")
+        }
+        #expect(host.fittingSize.height > expandedParentHeight)
+        #expect(!window.isVisible)
+    }
+
     @Test func richConversationFitsWhenNativeSplitCollapsesAndReopens() async throws {
         let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appending(path: UUID().uuidString, directoryHint: .isDirectory)

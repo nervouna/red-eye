@@ -1043,4 +1043,111 @@ struct SessionReducerTests {
         #expect(state.needsDeferredReconciliation == false)
         #expect(state.isReconcilingHistory == true)
     }
+
+    @Test("Tool execution events assign monotonic sequence and preserve parentToolCallId and arguments")
+    func toolExecutionAssignsMonotonicSequenceAndPreservesFields() {
+        let gen = WorkerGeneration(rawValue: 1)
+        var state = SessionState(
+            handle: SessionHandle(),
+            generation: gen,
+            sessionId: "sess-1",
+            workerPhase: .ready
+        )
+
+        let firstArgs: JSONValue = .object(["code": .string("read('a.swift')")])
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .toolExecutionStart(
+                    toolCallId: "tc-10",
+                    toolName: "codemode",
+                    args: firstArgs,
+                    parentToolCallId: nil
+                )
+            )
+        )
+        let nestedArgs: JSONValue = .object(["path": .string("a.swift")])
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .toolExecutionStart(
+                    toolCallId: "tc-10/2",
+                    toolName: "read",
+                    args: nestedArgs,
+                    parentToolCallId: "tc-10"
+                )
+            )
+        )
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .toolExecutionUpdate(
+                    toolCallId: "tc-10/10",
+                    toolName: "grep",
+                    args: .object(["pattern": .string("foo")]),
+                    partialResult: .string("line 1"),
+                    parentToolCallId: "tc-10"
+                )
+            )
+        )
+
+        #expect(state.nextToolSequence == 3)
+        #expect(state.tools["tc-10"]?.sequence == 0)
+        #expect(state.tools["tc-10"]?.arguments == firstArgs)
+        #expect(state.tools["tc-10"]?.parentToolCallId == nil)
+
+        #expect(state.tools["tc-10/2"]?.sequence == 1)
+        #expect(state.tools["tc-10/2"]?.arguments == nestedArgs)
+        #expect(state.tools["tc-10/2"]?.parentToolCallId == "tc-10")
+
+        #expect(state.tools["tc-10/10"]?.sequence == 2)
+        #expect(state.tools["tc-10/10"]?.parentToolCallId == "tc-10")
+
+        let expectedSummary = state.tools["tc-10/2"]?.argsSummary
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .toolExecutionUpdate(
+                    toolCallId: "tc-10/2",
+                    toolName: "read",
+                    args: .object(["path": .string("ignored.swift")]),
+                    partialResult: .string("partial"),
+                    parentToolCallId: "other-parent"
+                )
+            )
+        )
+        #expect(state.tools["tc-10/2"]?.sequence == 1)
+        #expect(state.tools["tc-10/2"]?.parentToolCallId == "tc-10")
+        #expect(state.tools["tc-10/2"]?.argsSummary == expectedSummary)
+        #expect(state.tools["tc-10/2"]?.arguments == nestedArgs)
+        #expect(state.tools["tc-10/2"]?.output == "partial")
+        #expect(state.tools["tc-10/2"]?.isActive == true)
+
+        _ = SessionReducer.reduce(
+            state: &state,
+            action: .rpcEvent(
+                generation: gen,
+                event: .toolExecutionEnd(
+                    toolCallId: "tc-10/2",
+                    toolName: "read",
+                    result: .string("final content"),
+                    isError: false,
+                    durationMs: 12.5,
+                    parentToolCallId: "other-parent"
+                )
+            )
+        )
+        #expect(state.tools["tc-10/2"]?.sequence == 1)
+        #expect(state.tools["tc-10/2"]?.parentToolCallId == "tc-10")
+        #expect(state.tools["tc-10/2"]?.argsSummary == expectedSummary)
+        #expect(state.tools["tc-10/2"]?.arguments == nestedArgs)
+        #expect(state.tools["tc-10/2"]?.output == "final content")
+        #expect(state.tools["tc-10/2"]?.isActive == false)
+        #expect(state.tools["tc-10/2"]?.durationMs == 12.5)
+        #expect(state.nextToolSequence == 3)
+    }
 }

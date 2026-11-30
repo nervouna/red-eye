@@ -196,7 +196,8 @@ struct ToolStepPresentationTests {
                         toolName: "edit",
                         content: [.text(id: "r1", text: "App.swift updated")],
                         isError: false,
-                        details: nil
+                        details: nil,
+                        nestedCalls: nil
                     )
                 ),
                 TimelineRow(
@@ -322,5 +323,324 @@ struct ToolStepPresentationTests {
         )
         #expect(partial.verb == "Edited")
         #expect(partial.detail == .rawArguments("{\"path\":\"Sources/App.swift\",\"oldText\":\"abc"))
+    }
+
+    @Test func toolProjectionAttachesLiveNestedCallsInExecutionOrderAndNeverLeaksStandalone() throws {
+        let assistantTurn1 = TimelineRow(
+            id: .entry("a1"),
+            entryId: "a1",
+            content: .assistant(
+                blocks: [
+                    .toolCall(id: "b-cm", toolCallId: "cm-1", name: "codemode", argumentsText: "{\"code\":\"run()\"}", arguments: .object(["code": .string("run()")]))
+                ],
+                isStreaming: false,
+                stopReason: "toolUse",
+                errorMessage: nil
+            )
+        )
+        let laterUser = TimelineRow(id: .entry("u2"), entryId: "u2", content: .user(blocks: [.text(id: "u2-0", text: "Thanks")]))
+        let finalReply = TimelineRow(id: .entry("a2"), entryId: "a2", content: .assistant(blocks: [.text(id: "a2-0", text: "Done")], isStreaming: false, stopReason: "stop", errorMessage: nil))
+
+        let tools: [String: ToolCallItem] = [
+            "cm-1": ToolCallItem(toolCallId: "cm-1", toolName: "codemode", isActive: false, sequence: 0),
+            "cm-1/10": ToolCallItem(
+                toolCallId: "cm-1/10",
+                parentToolCallId: "cm-1",
+                toolName: "read",
+                argsSummary: "{\"path\":\"tenth.swift\"}",
+                output: "10",
+                isActive: false,
+                arguments: .object(["path": .string("tenth.swift")]),
+                sequence: 10
+            ),
+            "cm-1/2": ToolCallItem(
+                toolCallId: "cm-1/2",
+                parentToolCallId: "cm-1",
+                toolName: "read",
+                argsSummary: "{\"path\":\"second.swift\"}",
+                output: "2",
+                isActive: false,
+                arguments: .object(["path": .string("second.swift")]),
+                sequence: 2
+            ),
+            "cm-1/2/sub": ToolCallItem(
+                toolCallId: "cm-1/2/sub",
+                parentToolCallId: "cm-1/2",
+                toolName: "grep",
+                argsSummary: "{\"pattern\":\"deep\"}",
+                output: "hit",
+                isActive: true,
+                arguments: .object(["pattern": .string("deep")]),
+                sequence: 3
+            ),
+            "orphan-nested": ToolCallItem(
+                toolCallId: "orphan-nested",
+                parentToolCallId: "missing-parent",
+                toolName: "ls",
+                isActive: false,
+                sequence: 4
+            ),
+            "cycle-a": ToolCallItem(toolCallId: "cycle-a", parentToolCallId: "cycle-b", toolName: "read", sequence: 5),
+            "cycle-b": ToolCallItem(toolCallId: "cycle-b", parentToolCallId: "cycle-a", toolName: "read", sequence: 6),
+            "cycle-self": ToolCallItem(toolCallId: "cycle-self", parentToolCallId: "cycle-self", toolName: "read", sequence: 7)
+        ]
+
+        let projection = ToolProjection(rows: [assistantTurn1, laterUser, finalReply], tools: tools)
+        #expect(projection.standalone.isEmpty)
+
+        let cards = projection.cards(for: assistantTurn1)
+        let parentCard = try #require(cards["b-cm"])
+        #expect(parentCard.nestedCalls.map(\.id) == ["cm-1/2", "cm-1/2/sub", "cm-1/10"])
+        #expect(parentCard.nestedCalls[1].status == .active)
+        #expect(parentCard.nestedCallsTruncated == false)
+    }
+
+    @Test func toolProjectionAttachesPersistedNestedCallsAndMergesWithLiveWithoutDuplicates() throws {
+        let assistantRow = TimelineRow(
+            id: .entry("a1"),
+            entryId: "a1",
+            content: .assistant(
+                blocks: [
+                    .toolCall(id: "b-cm", toolCallId: "cm-1", name: "codemode", argumentsText: "{}", arguments: .object([:]))
+                ],
+                isStreaming: false,
+                stopReason: "toolUse",
+                errorMessage: nil
+            )
+        )
+        let persistedNested = NestedToolCalls(
+            calls: [
+                NestedToolCallRecord(
+                    id: "cm-1/1",
+                    name: "read",
+                    arguments: .object(["path": .string("a.swift")]),
+                    argumentsText: "{\"path\":\"a.swift\"}",
+                    status: .ok,
+                    durationMs: 3
+                ),
+                NestedToolCallRecord(
+                    id: "cm-1/2",
+                    name: "bash",
+                    arguments: nil,
+                    argumentsText: "",
+                    status: .error,
+                    error: "exit 1"
+                ),
+                NestedToolCallRecord(
+                    id: "cm-1/3",
+                    name: "grep",
+                    arguments: .object(["pattern": .string("x")]),
+                    argumentsText: "{\"pattern\":\"x\"}",
+                    status: .unfinished
+                )
+            ],
+            complete: false
+        )
+        let resultRow = TimelineRow(
+            id: .entry("r1"),
+            entryId: "r1",
+            content: .toolResult(
+                toolCallId: "cm-1",
+                toolName: "codemode",
+                content: [.text(id: "r1-0", text: "ok")],
+                isError: false,
+                details: nil,
+                nestedCalls: persistedNested
+            )
+        )
+
+        let persistedOnly = ToolProjection(rows: [assistantRow, resultRow], tools: [:])
+        let persistedCard = try #require(persistedOnly.cards(for: assistantRow)["b-cm"])
+        #expect(persistedCard.nestedCalls.map(\.id) == ["cm-1/1", "cm-1/2", "cm-1/3"])
+        #expect(persistedCard.nestedCalls.map(\.status) == [.finished, .failed, .requested])
+        #expect(persistedCard.nestedCalls[1].output == "exit 1")
+        #expect(persistedCard.nestedCallsTruncated == true)
+
+        let liveTools: [String: ToolCallItem] = [
+            "cm-1/1": ToolCallItem(
+                toolCallId: "cm-1/1",
+                parentToolCallId: "cm-1",
+                toolName: "read",
+                argsSummary: "{\"path\":\"a.swift\"}",
+                output: "file text",
+                isActive: false,
+                sequence: 1
+            ),
+            "cm-1/3": ToolCallItem(
+                toolCallId: "cm-1/3",
+                parentToolCallId: "cm-1",
+                toolName: "grep",
+                argsSummary: "{\"pattern\":\"x\"}",
+                output: "live match",
+                isActive: true,
+                arguments: .object(["pattern": .string("x")]),
+                sequence: 2
+            ),
+            "cm-1/4": ToolCallItem(
+                toolCallId: "cm-1/4",
+                parentToolCallId: "cm-1",
+                toolName: "write",
+                argsSummary: "{\"path\":\"b.swift\"}",
+                output: "",
+                isActive: true,
+                arguments: .object(["path": .string("b.swift")]),
+                sequence: 3
+            )
+        ]
+
+        let merged = ToolProjection(rows: [assistantRow, resultRow], tools: liveTools)
+        let mergedCard = try #require(merged.cards(for: assistantRow)["b-cm"])
+        #expect(mergedCard.nestedCalls.map(\.id) == ["cm-1/1", "cm-1/2", "cm-1/3", "cm-1/4"])
+        #expect(mergedCard.nestedCalls[0].status == .finished)
+        #expect(mergedCard.nestedCalls[1].status == .failed)
+        #expect(mergedCard.nestedCalls[2].status == .active)
+        #expect(mergedCard.nestedCalls[2].output == "live match")
+        #expect(mergedCard.nestedCalls[3].status == .active)
+        #expect(mergedCard.nestedCallsTruncated == true)
+        #expect(merged.standalone.isEmpty)
+    }
+
+    @Test func toolProjectionSortsStandaloneByArrivalSequenceNotLexicographicalId() {
+        let tools: [String: ToolCallItem] = [
+            "call-2": ToolCallItem(toolCallId: "call-2", toolName: "read", isActive: true, sequence: 5),
+            "call-10": ToolCallItem(toolCallId: "call-10", toolName: "bash", isActive: true, sequence: 1),
+            "call-10/1": ToolCallItem(toolCallId: "call-10/1", parentToolCallId: "call-10", toolName: "grep", isActive: true, sequence: 2)
+        ]
+        let projection = ToolProjection(rows: [], tools: tools)
+        #expect(projection.standalone.map(\.id) == ["call-10", "call-2"])
+        #expect(projection.standalone[0].nestedCalls.map(\.id) == ["call-10/1"])
+    }
+
+    @Test func transcriptRowMatchesSearchesNestedToolCallNamesArgumentsAndErrors() {
+        let assistantRow = TimelineRow(
+            id: .entry("a1"),
+            entryId: "a1",
+            content: .assistant(
+                blocks: [
+                    .toolCall(id: "b-cm", toolCallId: "cm-1", name: "codemode", argumentsText: "{}", arguments: .object([:]))
+                ],
+                isStreaming: false,
+                stopReason: "toolUse",
+                errorMessage: nil
+            )
+        )
+        let resultRow = TimelineRow(
+            id: .entry("r1"),
+            entryId: "r1",
+            content: .toolResult(
+                toolCallId: "cm-1",
+                toolName: "codemode",
+                content: [.text(id: "r1-0", text: "done")],
+                isError: false,
+                details: nil,
+                nestedCalls: NestedToolCalls(
+                    calls: [
+                        NestedToolCallRecord(
+                            id: "cm-1/1",
+                            name: "custom_lookup",
+                            arguments: .object(["query": .string("NeedleInHaystack")]),
+                            argumentsText: "{\"query\":\"NeedleInHaystack\"}",
+                            status: .error,
+                            error: "NestedPermissionDenied"
+                        )
+                    ],
+                    complete: true
+                )
+            )
+        )
+        let state = SessionState(
+            tools: [
+                "cm-1/2": ToolCallItem(
+                    toolCallId: "cm-1/2",
+                    parentToolCallId: "cm-1",
+                    toolName: "live_nested_tool",
+                    argsSummary: "{\"target\":\"LiveNestedArg\"}",
+                    output: "LiveNestedOutput",
+                    isActive: true,
+                    sequence: 1
+                )
+            ],
+            authoritativeRows: [assistantRow, resultRow]
+        )
+        let transcript = SessionTranscript(state)
+
+        #expect(transcript.rowMatches(assistantRow, query: "custom_lookup"))
+        #expect(transcript.rowMatches(assistantRow, query: "NeedleInHaystack"))
+        #expect(transcript.rowMatches(assistantRow, query: "NestedPermissionDenied"))
+        #expect(transcript.rowMatches(assistantRow, query: "live_nested_tool"))
+        #expect(transcript.rowMatches(assistantRow, query: "LiveNestedArg"))
+        #expect(transcript.rowMatches(assistantRow, query: "LiveNestedOutput"))
+        #expect(!transcript.rowMatches(assistantRow, query: "UnrelatedSearchTerm"))
+        #expect(transcript.matchCount(for: "NeedleInHaystack") == 1)
+    }
+
+    @Test func stepBadgeTextShowsCountOnlyWhenPresentationBadgeIsNil() {
+        let cmPresentation = ToolStepPresentation.build(toolName: "codemode", arguments: .object([:]), argumentsText: "")
+        let readPresentation = ToolStepPresentation.build(
+            toolName: "read",
+            arguments: .object(["path": .string("a.swift"), "limit": .number(5)]),
+            argumentsText: ""
+        )
+        let nested = ToolCardModel(
+            id: "cm/1",
+            name: "read",
+            target: readPresentation.target,
+            arguments: "",
+            output: "",
+            result: nil,
+            status: .finished,
+            presentation: readPresentation
+        )
+
+        let emptyParent = ToolCardModel(
+            id: "cm-0",
+            name: "codemode",
+            target: "",
+            arguments: "",
+            output: "",
+            result: nil,
+            status: .finished,
+            presentation: cmPresentation
+        )
+        #expect(ToolStepCardView.stepBadgeText(for: emptyParent) == nil)
+
+        let oneStepParent = ToolCardModel(
+            id: "cm-1",
+            name: "codemode",
+            target: "",
+            arguments: "",
+            output: "",
+            result: nil,
+            status: .finished,
+            presentation: cmPresentation,
+            nestedCalls: [nested]
+        )
+        #expect(ToolStepCardView.stepBadgeText(for: oneStepParent) == "1 step")
+
+        let twoStepsParent = ToolCardModel(
+            id: "cm-2",
+            name: "codemode",
+            target: "",
+            arguments: "",
+            output: "",
+            result: nil,
+            status: .finished,
+            presentation: cmPresentation,
+            nestedCalls: [nested, nested]
+        )
+        #expect(ToolStepCardView.stepBadgeText(for: twoStepsParent) == "2 steps")
+
+        let badgedParent = ToolCardModel(
+            id: "read-1",
+            name: "read",
+            target: readPresentation.target,
+            arguments: "",
+            output: "",
+            result: nil,
+            status: .finished,
+            presentation: readPresentation,
+            nestedCalls: [nested, nested]
+        )
+        #expect(ToolStepCardView.stepBadgeText(for: badgedParent) == "L1–5")
     }
 }
