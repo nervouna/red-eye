@@ -145,7 +145,7 @@ struct ComposerPopoversView: ViewModifier {
                 owner.isPresented = true
                 controller = owner
             }
-            .onChange(of: starterRequest) {
+            .onChange(of: starterRequest, initial: true) {
                 guard let starterRequest else { return }
                 ignoredCompletion = nil
                 let draft = session.draftText

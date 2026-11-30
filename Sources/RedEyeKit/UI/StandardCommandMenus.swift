@@ -10,7 +10,7 @@ extension NativeCommandMenus {
 
         if let appMenu = locateAppMenu(in: mainMenu, excluding: excluded) {
             excluded.insert(ObjectIdentifier(appMenu))
-            captureSettingsAction(from: appMenu)
+            populateAppMenu(appMenu)
         }
         if let fileMenu = locateMenu(in: mainMenu, excluding: excluded, fallbackTitle: "File", matching: isFileMenuItem) {
             excluded.insert(ObjectIdentifier(fileMenu))
@@ -137,12 +137,50 @@ extension NativeCommandMenus {
         item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control])
     }
 
-    private func captureSettingsAction(from appMenu: NSMenu) {
+    private func populateAppMenu(_ appMenu: NSMenu) {
+        guard !captureSettingsAction(from: appMenu) else { return }
+        let insertionIndex = settingsInsertionIndex(in: appMenu)
+        var items: [NSMenuItem] = []
+        if insertionIndex > 0, !appMenu.items[insertionIndex - 1].isSeparatorItem {
+            items.append(.separator())
+        }
+        items.append(
+            makeItem(
+                "Settings…",
+                keyEquivalent: ",",
+                modifiers: [.command],
+                resolve: { [weak self] _ in self?.resolvedSettingsOpener },
+                action: { $0() }
+            )
+        )
+        if insertionIndex < appMenu.numberOfItems, !appMenu.items[insertionIndex].isSeparatorItem {
+            items.append(.separator())
+        }
+        for (offset, item) in items.enumerated() {
+            appMenu.insertItem(item, at: insertionIndex + offset)
+        }
+    }
+
+    private func settingsInsertionIndex(in appMenu: NSMenu) -> Int {
+        if let aboutIndex = appMenu.items.firstIndex(where: isAboutMenuItem) {
+            return aboutIndex + 1
+        }
+        return 0
+    }
+
+    private func isAboutMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(NSApplication.orderFrontStandardAboutPanel(_:))
+            || item.title.hasPrefix("About ")
+            || item.title == "About"
+    }
+
+    @discardableResult
+    private func captureSettingsAction(from appMenu: NSMenu) -> Bool {
         let match = appMenu.items.first { isCommandComma($0) }
             ?? appMenu.items.first { ["Settings…", "Settings...", "Preferences…"].contains($0.title) }
-        if let match {
-            stockSettingsAction = StockMenuAction(item: match)
-        }
+        guard let match else { return false }
+        stockSettingsAction = StockMenuAction(item: match)
+        return true
     }
 
     private func captureNewWindowAction(from fileMenu: NSMenu) {

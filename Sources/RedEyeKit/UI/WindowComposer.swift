@@ -61,6 +61,12 @@ enum ComposerStarter: String, CaseIterable {
 struct ComposerStarterRequest: Equatable {
     let id = UUID()
     let starter: ComposerStarter
+    let draftHandle: SessionHandle?
+
+    init(starter: ComposerStarter, draftHandle: SessionHandle? = nil) {
+        self.starter = starter
+        self.draftHandle = draftHandle
+    }
 }
 
 struct ConcurrentSubmission: Identifiable {

@@ -607,6 +607,193 @@ struct WindowLayoutTests {
             )
         )
     }
+
+    @Test("SplitResizeDivider computes and clamps drag widths for conversations and sessionInfo")
+    @MainActor
+    func splitResizeDividerComputesAndClampsDragWidths() {
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .conversations,
+                startWidth: 250,
+                horizontalDelta: 35,
+                windowWidth: 1280,
+                oppositeInlineWidth: 290
+            ) == 285
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .conversations,
+                startWidth: 250,
+                horizontalDelta: -25,
+                windowWidth: 1280,
+                oppositeInlineWidth: 290
+            ) == 225
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .conversations,
+                startWidth: 250,
+                horizontalDelta: -500,
+                windowWidth: 1280,
+                oppositeInlineWidth: 290
+            ) == AppPreferences.conversationsWidthRange.lowerBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .conversations,
+                startWidth: 250,
+                horizontalDelta: 500,
+                windowWidth: 1280,
+                oppositeInlineWidth: 290
+            ) == AppPreferences.conversationsWidthRange.upperBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .conversations,
+                startWidth: 250,
+                horizontalDelta: .nan,
+                windowWidth: 1280
+            ) == 250
+        )
+
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .sessionInfo,
+                startWidth: 290,
+                horizontalDelta: -45,
+                windowWidth: 1280,
+                oppositeInlineWidth: 250
+            ) == 335
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .sessionInfo,
+                startWidth: 290,
+                horizontalDelta: 30,
+                windowWidth: 1280,
+                oppositeInlineWidth: 250
+            ) == 260
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .sessionInfo,
+                startWidth: 290,
+                horizontalDelta: 500,
+                windowWidth: 1280,
+                oppositeInlineWidth: 250
+            ) == AppPreferences.sessionInfoWidthRange.lowerBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .sessionInfo,
+                startWidth: 290,
+                horizontalDelta: -500,
+                windowWidth: 1280,
+                oppositeInlineWidth: 250
+            ) == AppPreferences.sessionInfoWidthRange.upperBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .sessionInfo,
+                startWidth: 290,
+                horizontalDelta: .infinity,
+                windowWidth: 1280
+            ) == 290
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .conversations,
+                startWidth: 250,
+                horizontalDelta: 500,
+                windowWidth: .infinity
+            ) == AppPreferences.conversationsWidthRange.upperBound
+        )
+        #expect(
+            SplitResizeDivider.targetWidth(
+                for: .sessionInfo,
+                startWidth: 290,
+                horizontalDelta: -500,
+                windowWidth: 1050,
+                oppositeInlineWidth: .nan
+            ) == AppPreferences.sessionInfoWidthRange.upperBound
+        )
+    }
+
+    @Test("SplitResizeDivider clamps single-inline 800pt window drag so Conversations stays inline")
+    @MainActor
+    func splitResizeDividerClampsSingleInlineWidthIn800ptWindow() {
+        let target = SplitResizeDivider.targetWidth(
+            for: .conversations,
+            startWidth: 250,
+            horizontalDelta: 500,
+            windowWidth: 800,
+            oppositeInlineWidth: 0
+        )
+        #expect(target == 319)
+
+        let layout = WindowLayoutPolicy.resolve(
+            windowWidth: 800,
+            preferences: AppPreferences(
+                showConversations: true,
+                conversationsWidth: target,
+                showSessionInfo: false
+            ),
+            lastExplicitlyShownPanel: nil
+        )
+        #expect(layout.conversations == .inline)
+        #expect(layout.conversationsWidth == 319)
+        #expect(layout.sessionInfo == .collapsed)
+    }
+
+    @Test("SplitResizeDivider clamps dual-inline 1050pt window drags so neither panel collapses")
+    @MainActor
+    func splitResizeDividerClampsDualInlineWidthsIn1050ptWindow() {
+        let conversationsTarget = SplitResizeDivider.targetWidth(
+            for: .conversations,
+            startWidth: 250,
+            horizontalDelta: 500,
+            windowWidth: 1050,
+            oppositeInlineWidth: 290
+        )
+        #expect(conversationsTarget == 278)
+
+        let afterConversationsDrag = WindowLayoutPolicy.resolve(
+            windowWidth: 1050,
+            preferences: AppPreferences(
+                showConversations: true,
+                conversationsWidth: conversationsTarget,
+                showSessionInfo: true,
+                sessionInfoWidth: 290
+            ),
+            lastExplicitlyShownPanel: nil
+        )
+        #expect(afterConversationsDrag.conversations == .inline)
+        #expect(afterConversationsDrag.sessionInfo == .inline)
+        #expect(afterConversationsDrag.conversationsWidth == 278)
+
+        let sessionInfoTarget = SplitResizeDivider.targetWidth(
+            for: .sessionInfo,
+            startWidth: 290,
+            horizontalDelta: -500,
+            windowWidth: 1050,
+            oppositeInlineWidth: 250
+        )
+        #expect(sessionInfoTarget == 318)
+
+        let afterSessionInfoDrag = WindowLayoutPolicy.resolve(
+            windowWidth: 1050,
+            preferences: AppPreferences(
+                showConversations: true,
+                conversationsWidth: 250,
+                showSessionInfo: true,
+                sessionInfoWidth: sessionInfoTarget
+            ),
+            lastExplicitlyShownPanel: nil
+        )
+        #expect(afterSessionInfoDrag.conversations == .inline)
+        #expect(afterSessionInfoDrag.sessionInfo == .inline)
+        #expect(afterSessionInfoDrag.sessionInfoWidth == 318)
+    }
 }
 
 private actor RegistryTestWorker: PiRPCWorkerClient {

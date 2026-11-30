@@ -75,13 +75,19 @@ struct NativeCompositionTests {
         let window = offscreenWindow(host, size: NSSize(width: 1280, height: 660))
         defer { window.contentView = nil }
 
-        func verifySplitFits(width: CGFloat, paneCount: Int) async throws {
+        func verifySplitFits(width: CGFloat, conversations: PanelDisplayMode, sessionInfo: PanelDisplayMode) async throws {
             window.setContentSize(NSSize(width: width, height: 660))
-            try await settleLayout(in: host, description: "\(width) pt, \(paneCount) panes") {
-                state.windowWidth == width && splitView(in: host)?.arrangedSubviews.count == paneCount
+            try await settleLayout(in: host, description: "\(width) pt, \(conversations)/\(sessionInfo)") {
+                let hasSidebar = hasSidebarFilter(in: host)
+                let hasInspector = hasInspectorView(in: host, width: state.effectiveLayout.sessionInfoWidth)
+                return state.windowWidth == width
+                    && host.bounds.width == width
+                    && state.effectiveLayout.conversations == conversations
+                    && state.effectiveLayout.sessionInfo == sessionInfo
+                    && hasSidebar == (conversations != .collapsed)
+                    && hasInspector == (sessionInfo != .collapsed)
             }
-            let split = try #require(splitView(in: host))
-            #expect(host.convert(split.bounds, from: split).maxX <= host.bounds.maxX)
+            #expect(splitView(in: host) == nil)
             let editor = try #require(descendants(of: host).compactMap { $0 as? NSTextView }
                 .first { $0.accessibilityLabel() == "Message composer" })
             #expect(host.convert(editor.bounds, from: editor).maxX <= host.bounds.maxX)
@@ -95,7 +101,7 @@ struct NativeCompositionTests {
             }
         }
 
-        try await verifySplitFits(width: 1280, paneCount: 3)
+        try await verifySplitFits(width: 1280, conversations: .inline, sessionInfo: .inline)
         try await settleLayout(in: host, description: "rich transcript") {
             let transcript = selectableText(in: host)
             return transcript.contains("Example") && transcript.contains(#"let title = "North trail""#)
@@ -112,13 +118,13 @@ struct NativeCompositionTests {
         try await verifyDisclosures()
 
         state.preferences.conversationsWidth = 250
-        try await verifySplitFits(width: 720, paneCount: 1)
+        try await verifySplitFits(width: 720, conversations: .collapsed, sessionInfo: .collapsed)
         try await verifyDisclosures()
         state.toggleSessionInfo()
         #expect(state.effectiveLayout.sessionInfo == .overlay)
-        try await verifySplitFits(width: 720, paneCount: 1)
-        try await verifySplitFits(width: 480, paneCount: 1)
-        try await verifySplitFits(width: 1280, paneCount: 3)
+        try await verifySplitFits(width: 720, conversations: .collapsed, sessionInfo: .overlay)
+        try await verifySplitFits(width: 480, conversations: .collapsed, sessionInfo: .overlay)
+        try await verifySplitFits(width: 1280, conversations: .inline, sessionInfo: .inline)
         try await verifyDisclosures()
         #expect(state.isSelected(row))
         #expect(!window.isVisible)
@@ -141,14 +147,20 @@ struct NativeCompositionTests {
             descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
         }
 
-        func resize(to width: CGFloat, paneCount: Int = 1, text: String? = nil) async throws -> NSTextView {
+        func resize(to width: CGFloat, conversations: PanelDisplayMode = .collapsed, text: String? = nil) async throws -> NSTextView {
             window.setContentSize(NSSize(width: width, height: 660))
-            try await settleLayout(in: host, description: "composer at \(width) pt, \(paneCount) panes") {
-                guard let editor = composer(), let split = splitView(in: host) else { return false }
-                return state.windowWidth == width && split.arrangedSubviews.count == paneCount
-                    && host.convert(split.bounds, from: split).maxX <= width
-                    && host.convert(editor.bounds, from: editor).maxX <= width && (text == nil || editor.string == text)
+            try await settleLayout(in: host, description: "composer at \(width) pt, \(conversations)") {
+                guard let editor = composer() else { return false }
+                let editorFrame = host.convert(editor.bounds, from: editor)
+                let expectedLeadingOffset = conversations == .inline ? state.effectiveLayout.conversationsWidth : 0
+                return state.windowWidth == width
+                    && host.bounds.width == width
+                    && state.effectiveLayout.conversations == conversations
+                    && editorFrame.minX >= expectedLeadingOffset
+                    && editorFrame.maxX <= width
+                    && (text == nil || editor.string == text)
             }
+            #expect(splitView(in: host) == nil)
             return try #require(composer())
         }
 
@@ -176,12 +188,12 @@ struct NativeCompositionTests {
 
         state.draftText = draft
         state.preferences.showConversations = true
-        editor = try await resize(to: 1280, paneCount: 2, text: draft)
+        editor = try await resize(to: 1280, conversations: .inline, text: draft)
         try #require(window.makeFirstResponder(editor))
         editor.setMarkedText("候補", selectedRange: NSRange(location: 2, length: 0),
                              replacementRange: NSRange(location: 4, length: 5))
         try #require(editor.hasMarkedText())
-        editor = try await resize(to: 480)
+        editor = try await resize(to: 480, conversations: .collapsed)
         #expect(window.firstResponder === editor)
         #expect(editor.hasMarkedText())
         #expect(editor.markedRange() == NSRange(location: 4, length: 2))
@@ -340,10 +352,17 @@ struct NativeCompositionTests {
         let row = LibraryConversationRow(identity: .saved(profileRoot: directory.path, canonicalFilePath: file.path),
                                          sessionFile: file, title: file.lastPathComponent, status: .saved, lastUpdated: .distantPast)
         await state.activateLibraryRow(row)
+        state.composerDidPresent()
         let host = NSHostingView(rootView: RedEyeRootView(windowState: state))
         let window = offscreenWindow(host, size: NSSize(width: 1280, height: 800))
         defer { window.contentView = nil }
 
+        func hasSidebarFilter() -> Bool {
+            self.hasSidebarFilter(in: host)
+        }
+        func hasInspector() -> Bool {
+            self.hasInspectorView(in: host, width: state.effectiveLayout.sessionInfoWidth)
+        }
         func transcript() -> NSScrollView? {
             descendants(of: host).compactMap { $0 as? NSScrollView }.first {
                 ($0.documentView?.bounds.height ?? 0) > 2 * $0.documentVisibleRect.height && $0.verticalScroller != nil
@@ -374,7 +393,13 @@ struct NativeCompositionTests {
             "saved \(String(describing: state.transcriptReading.anchor)), scroll \(String(describing: transcript()?.documentVisibleRect))"
         }
 
-        try await settleViewport("initial tail") { $0.contains("Trail entry 45") }
+        try await settleViewport("initial tail") { rows in
+            state.effectiveLayout.conversations == .inline
+                && hasSidebarFilter()
+                && !hasInspector()
+                && rows.contains("Trail entry 45")
+        }
+        #expect(splitView(in: host) == nil)
         let scroll = try #require(transcript())
         let scrollbar = try #require(scroll.verticalScroller)
         scrollbar.setAccessibilityValue(NSNumber(value: 0.4))
@@ -386,23 +411,36 @@ struct NativeCompositionTests {
         let beforeHide = anchorContext()
         state.toggleConversations()
         try await settleViewport("sidebar hidden, top row \(first), \(beforeHide)") { rows in
-            splitView(in: host)?.arrangedSubviews.count == 1 && rows.first == first
+            state.effectiveLayout.conversations == .collapsed
+                && !hasSidebarFilter()
+                && rows.first == first
         }
 
         let beforeShow = anchorContext()
         state.toggleConversations()
         try await settleViewport("sidebar visible, top row \(first), \(beforeShow)") { rows in
-            splitView(in: host)?.arrangedSubviews.count == 2 && rows.first == first
+            state.effectiveLayout.conversations == .inline
+                && hasSidebarFilter()
+                && rows.first == first
         }
         state.preferences.conversationsWidth = 250
         window.setContentSize(NSSize(width: 720, height: 800))
         try await settleViewport("narrow split, top row \(first), \(anchorContext())") { rows in
-            state.windowWidth == 720 && splitView(in: host)?.arrangedSubviews.count == 1 && rows.first == first
+            state.windowWidth == 720
+                && state.effectiveLayout.conversations == .overlay
+                && hasSidebarFilter()
+                && !hasInspector()
+                && transcript()?.bounds.width == 720
+                && rows.first == first
         }
         state.toggleSessionInfo()
         #expect(state.effectiveLayout.sessionInfo == .overlay)
         try await settleLayout(in: host, description: "inspector overlay, top row \(first)") {
-            visibleRows().first == first
+            state.effectiveLayout.conversations == .collapsed
+                && state.effectiveLayout.sessionInfo == .overlay
+                && !hasSidebarFilter()
+                && hasInspector()
+                && visibleRows().first == first
         }
         state.dismissOverlay(.sessionInfo)
 
@@ -424,13 +462,18 @@ struct NativeCompositionTests {
         let beforeGrow = anchorContext()
         window.setContentSize(NSSize(width: 1280, height: 800))
         try await settleViewport("wide split returns at tail, \(beforeGrow)") { rows in
-            state.windowWidth == 1280 && rows.contains("Trail entry 46")
+            state.windowWidth == 1280
+                && state.effectiveLayout.conversations == .inline
+                && hasSidebarFilter()
+                && !hasInspector()
+                && rows.contains("Trail entry 46")
         }
         let beforeAppend = anchorContext()
         try await reload(through: 47)
         try await settleViewport("tail follows new row, before growing \(beforeGrow), before appending \(beforeAppend)") {
             $0.contains("Trail entry 47")
         }
+        #expect(splitView(in: host) == nil)
         #expect(state.isSelected(row))
         #expect(!window.isVisible)
     }
@@ -509,6 +552,113 @@ struct NativeCompositionTests {
         await registry.shutdownAllWorkers()
     }
 
+    @Test func composerEditorPreservesIdentityWhenCompletionMountsAndDismisses() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Completion test started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferences: .init(showConversations: false, showSessionInfo: false),
+                                preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let host = NSHostingView(rootView: ConversationWorkspaceView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 900, height: 700))
+        defer { window.contentView = nil }
+
+        func composer() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
+        }
+
+        try await settleLayout(in: host, description: "empty composer ready") { composer() != nil }
+        let originalEditor = try #require(composer())
+        try #require(window.makeFirstResponder(originalEditor))
+        try #require(window.firstResponder === originalEditor)
+
+        originalEditor.insertText("/", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await settleLayout(in: host, description: "slash draft mounts completion") {
+            state.draftText == "/"
+                && originalEditor.delegate?.textView?(originalEditor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true
+        }
+        #expect(composer() === originalEditor)
+        #expect(window.firstResponder === originalEditor)
+        render(host)
+        #expect(originalEditor.delegate?.textView?(originalEditor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) != true)
+        #expect(composer() === originalEditor)
+        #expect(window.firstResponder === originalEditor)
+
+        state.draftText = ""
+        try await settleLayout(in: host, description: "cleared draft keeps composer identity") {
+            originalEditor.string.isEmpty
+        }
+        #expect(composer() === originalEditor)
+        #expect(window.firstResponder === originalEditor)
+        #expect(!window.isVisible)
+    }
+
+    @Test func slashCompletionReopensAfterEscapeAndClearingDraft() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Completion test started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferences: .init(showConversations: false, showSessionInfo: false),
+                                preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let host = NSHostingView(rootView: ConversationWorkspaceView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 900, height: 700))
+        defer { window.contentView = nil }
+
+        func composer() -> NSTextView? {
+            descendants(of: host).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message composer" }
+        }
+
+        try await settleLayout(in: host, description: "empty composer ready") { composer() != nil }
+        let editor = try #require(composer())
+
+        state.draftText = "/"
+        try await settleLayout(in: host, description: "slash draft mounts completion") {
+            editor.string == "/"
+                && editor.delegate?.textView?(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true
+        }
+        #expect(editor.delegate?.textView?(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == false)
+
+        state.draftText = ""
+        try await settleLayout(in: host, description: "cleared draft settles layout") {
+            editor.string.isEmpty
+        }
+
+        state.draftText = "/"
+        try await settleLayout(in: host, description: "retyped slash reopens completion") {
+            editor.string == "/"
+                && editor.delegate?.textView?(editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true
+        }
+        #expect(!window.isVisible)
+    }
+
+    @Test func emptyDraftStarterMountsCompletionAndAcceptsHighlightedOption() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Empty starter started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferences: .init(showSessionInfo: false), preferencesStore: nil,
+                                sessionRegistry: registry, libraryEnvironment: [:])
+        state.selectProjectFolder(FileManager.default.temporaryDirectory)
+        let interaction = OffscreenCompletion(state: state)
+        let host = NSHostingView(rootView: OffscreenCompletionHost(interaction: interaction))
+        let window = offscreenWindow(host, size: NSSize(width: 720, height: 400))
+        defer { window.contentView = nil }
+
+        #expect(state.draftText.isEmpty)
+        interaction.starterRequest = ComposerStarterRequest(starter: .commands, draftHandle: state.activeDraftHandle)
+        try await settleLayout(in: host, description: "empty draft starter mounts completion") {
+            interaction.popovers.handle(.moveDown)
+        }
+        #expect(state.draftText == "/")
+        #expect(interaction.cursorOffset == 1)
+        #expect(interaction.popovers.handle(.moveDown))
+        #expect(interaction.popovers.handle(.moveDown))
+        #expect(interaction.popovers.handle(.accept))
+        try await settleLayout(in: host, description: "/session opens Session Info") { state.contextFocusRequest == 1 }
+        #expect(state.draftText.isEmpty)
+        #expect(!window.isVisible)
+    }
+
     private func offscreenWindow(_ host: NSView, size: NSSize) -> NSWindow {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -534,7 +684,7 @@ struct NativeCompositionTests {
             guard let value = element.accessibilityValue() as? String else { return nil }
             return "\(value): \(element.accessibilityFrame())"
         }
-        let detail = "\(description): host \(host.bounds), split panes \(splitView(in: host)?.arrangedSubviews.count ?? 0), scroll views \(scrollViews), text \(textFrames)"
+        let detail = "\(description): host \(host.bounds), scroll views \(scrollViews), text \(textFrames)"
         try #require(ready(), Comment(rawValue: detail))
     }
 
@@ -550,6 +700,16 @@ struct NativeCompositionTests {
 
     private func splitView(in host: NSView) -> NSSplitView? {
         descendants(of: host).compactMap { $0 as? NSSplitView }.first
+    }
+
+    private func hasSidebarFilter(in host: NSView) -> Bool {
+        descendants(of: host).contains { ($0 as? NSTextField)?.placeholderString == "Filter…" }
+    }
+
+    private func hasInspectorView(in host: NSView, width: Double) -> Bool {
+        descendants(of: host).compactMap { $0 as? NSScrollView }.contains { scroll in
+            abs(Double(scroll.bounds.width) - width) < 1 && scroll.verticalScroller != nil
+        }
     }
 
     private func selectableText(in host: NSView) -> [String] {

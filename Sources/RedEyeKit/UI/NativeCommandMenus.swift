@@ -86,9 +86,10 @@ public final class NativeCommandMenus: NSObject, NSMenuDelegate, NSMenuItemValid
         openShortcuts = open
     }
 
-    private var resolvedSettingsOpener: (() -> Void)? {
+    var resolvedSettingsOpener: () -> Void {
         if let openSettings { return openSettings }
-        return stockSettingsAction.map { action in { action.invoke() } }
+        if let stockSettingsAction { return { stockSettingsAction.invoke() } }
+        return { [application] in SettingsWindowController.shared.show(application: application) }
     }
 
     var resolvedShortcutsOpener: () -> Void {

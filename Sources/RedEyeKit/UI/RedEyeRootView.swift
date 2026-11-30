@@ -1,12 +1,5 @@
+import AppKit
 import SwiftUI
-
-private struct ConversationPaneBoundsKey: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        if let bounds = nextValue() { value = bounds }
-    }
-}
 
 public struct RedEyeRootView: View {
     @State private var windowState: WindowState
@@ -15,7 +8,6 @@ public struct RedEyeRootView: View {
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.openSettings) private var openSettings
 
     public init(draftText: String = "", preferencesStore: PreferencesStore? = PreferencesStore()) {
         _windowState = State(initialValue: WindowState(draftText: draftText, preferencesStore: preferencesStore))
@@ -36,25 +28,67 @@ public struct RedEyeRootView: View {
                 hasNeedsInputBadge: hasBackgroundNeedsInput
             )
             ZStack {
-                ZStack {
-                    nativeSplit(layout: layout, headerMetrics: headerMetrics)
-                        .id(WindowLayoutPolicy.splitSizingKey(for: geometry.size.width))
-                        .transition(.identity)
-                        .animation(panelAnimation, value: layout.conversations)
-                        .animation(panelAnimation, value: layout.sessionInfo)
-                }
-                .overlayPreferenceValue(ConversationPaneBoundsKey.self) { bounds in
-                    GeometryReader { proxy in
-                        let frame = conversationPaneFrame(bounds.map { proxy[$0] }, in: proxy.size, layout: layout)
-                        conversationContent(layout: layout, headerMetrics: headerMetrics)
-                            .frame(width: frame.width, height: frame.height)
-                            .position(x: frame.midX, y: frame.midY)
+                HStack(spacing: 0) {
+                    if layout.conversations == .inline {
+                        conversationsSidebar
+                            .padding(.top, headerMetrics.height)
+                            .background(alignment: .top) {
+                                dragRegion.frame(height: headerMetrics.height)
+                            }
+                            .frame(width: layout.conversationsWidth)
+                            .frame(maxHeight: .infinity)
+                            .background {
+                                VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
+                                    .ignoresSafeArea(.container, edges: .top)
+                                    .allowsHitTesting(false)
+                            }
+                            .ignoresSafeArea(.container, edges: .top)
+
+                        SplitResizeDivider(
+                            panel: .conversations,
+                            width: layout.conversationsWidth,
+                            windowWidth: geometry.size.width,
+                            oppositeInlineWidth: layout.sessionInfo == .inline ? layout.sessionInfoWidth : 0,
+                            windowState: windowState
+                        )
+                        .ignoresSafeArea(.container, edges: .top)
+                        .zIndex(1)
+                    }
+
+                    conversationContent(layout: layout, headerMetrics: headerMetrics)
+                        .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea(.container, edges: .top)
+
+                    if layout.sessionInfo == .inline {
+                        SplitResizeDivider(
+                            panel: .sessionInfo,
+                            width: layout.sessionInfoWidth,
+                            windowWidth: geometry.size.width,
+                            oppositeInlineWidth: layout.conversations == .inline ? layout.conversationsWidth : 0,
+                            windowState: windowState
+                        )
+                        .ignoresSafeArea(.container, edges: .top)
+                        .zIndex(1)
+
+                        sessionInfoInspector
+                            .padding(.top, RedEyeMetrics.paperInset)
+                            .background(alignment: .top) {
+                                dragRegion.frame(height: headerMetrics.height)
+                            }
+                            .frame(width: layout.sessionInfoWidth)
+                            .frame(maxHeight: .infinity)
+                            .background(RedEyeBrand.windowCanvas)
+                            .ignoresSafeArea(.container, edges: .top)
                     }
                 }
 
-                panelOverlays(layout: layout, headerMetrics: headerMetrics)
-                    .animation(panelAnimation, value: layout.conversations)
-                    .animation(panelAnimation, value: layout.sessionInfo)
+                if layout.conversations == .overlay || layout.sessionInfo == .overlay {
+                    AnyView(
+                        panelOverlays(layout: layout, headerMetrics: headerMetrics)
+                            .animation(panelAnimation, value: layout.conversations)
+                            .animation(panelAnimation, value: layout.sessionInfo)
+                    )
+                }
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 0) {
@@ -78,11 +112,6 @@ public struct RedEyeRootView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, minHeight: 320)
-        .background {
-            VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
         .navigationTitle(windowState.selectedConversationTitle)
         .onChange(of: appearsActive, initial: true) {
             if appearsActive { windowState.application?.keyWindow = windowState }
@@ -96,7 +125,9 @@ public struct RedEyeRootView: View {
             windowState.preferences.extraSessionRoots = roots
             windowState.refreshLibrary()
         }
-        .onChange(of: windowState.settingsRequest) { openSettings() }
+        .onChange(of: windowState.settingsRequest) {
+            SettingsWindowController.shared.show(application: windowState.application ?? .shared)
+        }
         .onChange(of: windowState.shortcutsRequest) { KeyboardShortcutsWindowController.shared.show() }
         .onChange(of: windowState.presentation, initial: true) { _, next in
             sheetPresentation.sync(requested: next)
@@ -115,56 +146,6 @@ public struct RedEyeRootView: View {
 
     private var panelAnimation: Animation? {
         reduceMotion ? nil : .easeInOut(duration: 0.2)
-    }
-
-    private func nativeSplit(layout: WindowLayoutResult, headerMetrics: HeaderChromeMetrics) -> some View {
-        HSplitView {
-            if layout.conversations == .inline {
-                conversationsSidebar
-                    .padding(.top, headerMetrics.height)
-                    .background(alignment: .top) {
-                        dragRegion.frame(height: headerMetrics.height)
-                    }
-                    .frame(
-                        minWidth: AppPreferences.conversationsWidthRange.lowerBound,
-                        idealWidth: layout.conversationsWidth,
-                        maxWidth: AppPreferences.conversationsWidthRange.upperBound
-                    )
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.width
-                    } action: { newWidth in
-                        guard newWidth > 0 else { return }
-                        windowState.updatePanelWidth(panel: .conversations, width: Double(newWidth))
-                    }
-                    .ignoresSafeArea(.container, edges: .top)
-            }
-
-            Color.clear
-                .frame(minWidth: WindowLayoutPolicy.minimumCenterWidth, maxWidth: .infinity, maxHeight: .infinity)
-                .anchorPreference(key: ConversationPaneBoundsKey.self, value: .bounds) { $0 }
-                .ignoresSafeArea(.container, edges: .top)
-
-            if layout.sessionInfo == .inline {
-                sessionInfoInspector
-                    .padding(.top, RedEyeMetrics.paperInset)
-                    .background(alignment: .top) {
-                        dragRegion.frame(height: headerMetrics.height)
-                    }
-                    .frame(
-                        minWidth: AppPreferences.sessionInfoWidthRange.lowerBound,
-                        idealWidth: layout.sessionInfoWidth,
-                        maxWidth: AppPreferences.sessionInfoWidthRange.upperBound
-                    )
-                    .background(RedEyeBrand.windowCanvas)
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.width
-                    } action: { newWidth in
-                        guard newWidth > 0 else { return }
-                        windowState.updatePanelWidth(panel: .sessionInfo, width: Double(newWidth))
-                    }
-                    .ignoresSafeArea(.container, edges: .top)
-            }
-        }
     }
 
     @ViewBuilder private func panelOverlays(layout: WindowLayoutResult, headerMetrics: HeaderChromeMetrics) -> some View {
@@ -236,19 +217,6 @@ public struct RedEyeRootView: View {
                 .help("Jump to the next conversation needing input")
             }
         }
-    }
-
-    private func conversationPaneFrame(_ measured: CGRect?, in size: CGSize, layout: WindowLayoutResult) -> CGRect {
-        let divider = WindowLayoutPolicy.splitDividerWidth
-        let leading = layout.conversations == .inline ? layout.conversationsWidth + divider : 0
-        let trailing = layout.sessionInfo == .inline ? layout.sessionInfoWidth + divider : 0
-        let windowBounds = CGRect(origin: .zero, size: size)
-        if leading == 0, trailing == 0 { return windowBounds }
-        if let measured, windowBounds.contains(measured), measured.height == size.height,
-           (measured.minX > 0) == (leading > 0), (measured.maxX < size.width) == (trailing > 0) {
-            return measured
-        }
-        return CGRect(x: leading, y: 0, width: max(0, size.width - leading - trailing), height: size.height)
     }
 
     private func conversationContent(
@@ -490,5 +458,109 @@ private struct WindowSheetHost: View {
                 sheetPresentation.sheetDidChange(next, windowState: windowState)
             }
         )
+    }
+}
+
+struct SplitResizeDivider: View {
+    let panel: PanelKind
+    let width: Double
+    let windowWidth: Double
+    let oppositeInlineWidth: Double
+    let windowState: WindowState
+    @State private var dragStartWidth: Double?
+    @State private var isHovering = false
+    @State private var hasPushedCursor = false
+
+    static func targetWidth(
+        for panel: PanelKind,
+        startWidth: Double,
+        horizontalDelta: Double,
+        windowWidth: Double,
+        oppositeInlineWidth: Double = 0
+    ) -> Double {
+        let range: ClosedRange<Double>
+        let rawWidth: Double
+        switch panel {
+        case .conversations:
+            range = AppPreferences.conversationsWidthRange
+            rawWidth = startWidth + horizontalDelta
+        case .sessionInfo:
+            range = AppPreferences.sessionInfoWidthRange
+            rawWidth = startWidth - horizontalDelta
+        }
+        let effectiveUpperBound: Double
+        if windowWidth.isFinite, oppositeInlineWidth.isFinite {
+            let oppositeFootprint = oppositeInlineWidth > 0
+                ? oppositeInlineWidth + WindowLayoutPolicy.splitDividerWidth
+                : 0
+            let availableUpperBound = windowWidth
+                - WindowLayoutPolicy.minimumCenterWidth
+                - WindowLayoutPolicy.splitDividerWidth
+                - oppositeFootprint
+            effectiveUpperBound = min(range.upperBound, max(range.lowerBound, availableUpperBound))
+        } else {
+            effectiveUpperBound = range.upperBound
+        }
+        guard rawWidth.isFinite else {
+            guard startWidth.isFinite else { return range.lowerBound }
+            return min(max(startWidth, range.lowerBound), effectiveUpperBound)
+        }
+        return min(max(rawWidth, range.lowerBound), effectiveUpperBound)
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(RedEyeBrand.subtleBorder)
+            .frame(width: WindowLayoutPolicy.splitDividerWidth)
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Color.clear
+                    .frame(width: 7)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        isHovering = hovering
+                        updateCursor()
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = dragStartWidth ?? width
+                                if dragStartWidth == nil {
+                                    dragStartWidth = start
+                                    updateCursor()
+                                }
+                                let nextWidth = Self.targetWidth(
+                                    for: panel,
+                                    startWidth: start,
+                                    horizontalDelta: value.translation.width,
+                                    windowWidth: windowWidth,
+                                    oppositeInlineWidth: oppositeInlineWidth
+                                )
+                                windowState.updatePanelWidth(panel: panel, width: nextWidth)
+                            }
+                            .onEnded { _ in
+                                dragStartWidth = nil
+                                updateCursor()
+                            }
+                    )
+            }
+            .onDisappear {
+                isHovering = false
+                dragStartWidth = nil
+                updateCursor()
+            }
+            .accessibilityHidden(true)
+    }
+
+    private func updateCursor() {
+        let active = isHovering || dragStartWidth != nil
+        if active, !hasPushedCursor {
+            NSCursor.resizeLeftRight.push()
+            hasPushedCursor = true
+        } else if !active, hasPushedCursor {
+            NSCursor.pop()
+            hasPushedCursor = false
+        }
     }
 }
