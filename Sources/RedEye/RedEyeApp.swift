@@ -8,22 +8,15 @@ struct RedEyeApp: App {
     private let application = RedEyeApplicationState.shared
 
     var body: some Scene {
-        WindowGroup(id: RedEyeCommands.mainWindowID) {
+        WindowGroup(id: "main") {
             ConversationWindow(application: application, menus: delegate.menus)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 800)
-        .commands { RedEyeCommands(nativeMenus: delegate.menus) }
 
         Settings {
             SettingsView(application: application)
         }
-
-        Window("Keyboard Shortcuts", id: RedEyeCommands.shortcutsWindowID) {
-            KeyboardShortcutsView().modifier(RedEyeAppearanceModifier())
-        }
-        .defaultSize(width: 650, height: 490)
-        .commandsRemoved()
     }
 }
 
@@ -60,7 +53,7 @@ private final class RedEyeAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let app = notification.object as? NSApplication,
               let mainMenu = app.mainMenu, let windowsMenu = app.windowsMenu else { return }
-        menus.install(in: mainMenu, before: windowsMenu)
+        menus.install(in: mainMenu, before: windowsMenu, helpMenu: app.helpMenu)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

@@ -15,7 +15,6 @@ public struct RedEyeRootView: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
-    @Environment(\.openWindow) private var openWindow
 
     public init(draftText: String = "", preferencesStore: PreferencesStore? = PreferencesStore()) {
         _windowState = State(initialValue: WindowState(draftText: draftText, preferencesStore: preferencesStore))
@@ -91,7 +90,7 @@ public struct RedEyeRootView: View {
             windowState.refreshLibrary()
         }
         .onChange(of: windowState.settingsRequest) { openSettings() }
-        .onChange(of: windowState.shortcutsRequest) { openWindow(id: RedEyeCommands.shortcutsWindowID) }
+        .onChange(of: windowState.shortcutsRequest) { KeyboardShortcutsWindowController.shared.show() }
         .sheet(item: $windowState.presentation) { presentation in
             WindowSheet(window: windowState, presentation: presentation, session: windowState.session)
                 .id(presentation)
@@ -103,7 +102,6 @@ public struct RedEyeRootView: View {
         .onChange(of: windowState.boundLibraryPaths) { old, new in
             windowState.persistBoundLibraryReferences(new.filter { !old.contains($0) })
         }
-        .focusedSceneValue(\.windowState, windowState)
     }
 
     private var panelAnimation: Animation? {
