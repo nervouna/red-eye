@@ -435,6 +435,80 @@ struct NativeCompositionTests {
         #expect(!window.isVisible)
     }
 
+    @Test func bareWelcomeOmitsIdleScrollViewAndPreservesEditorHitTesting() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Bare welcome started Pi")
+            throw CancellationError()
+        }
+        let state = WindowState(preferences: .init(showConversations: false, showSessionInfo: false),
+                                preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let host = NSHostingView(rootView: RedEyeRootView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 900, height: 700))
+        defer { window.contentView = nil }
+
+        try await settleLayout(in: host, description: "bare welcome stage without scroll view") {
+            guard let editor = descendants(of: host).compactMap({ $0 as? NSTextView })
+                .first(where: { $0.accessibilityLabel() == "Message composer" }) else { return false }
+            let scrollViews = descendants(of: host).compactMap { $0 as? NSScrollView }
+            return scrollViews.count == 1 && scrollViews.first === editor.enclosingScrollView
+        }
+
+        let editor = try #require(descendants(of: host).compactMap { $0 as? NSTextView }
+            .first { $0.accessibilityLabel() == "Message composer" })
+        let dropView = try #require(descendants(of: host).first {
+            $0 !== editor && $0.registeredDraggedTypes.contains(.fileURL)
+        })
+        let centerInHost = host.convert(NSPoint(x: editor.bounds.midX, y: editor.bounds.midY), from: editor)
+        #expect(host.hitTest(centerInHost) !== dropView)
+        #expect(!editor.isDescendant(of: dropView))
+        #expect(window.makeFirstResponder(editor))
+        #expect(window.firstResponder === editor)
+
+        window.setContentSize(NSSize(width: 900, height: 320))
+        try await settleLayout(in: host, description: "compact height mounts welcome scroll view") {
+            let scrollViews = descendants(of: host).compactMap { $0 as? NSScrollView }
+            return scrollViews.count == 2
+        }
+        #expect(!window.isVisible)
+    }
+
+    @Test func deferredWorkspaceTasksRunOnlyAfterComposerPresentation() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let project = root.appending(path: ".pi", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"defaultProvider":"local","defaultModel":"deferred-model"}"#.utf8)
+            .write(to: project.appending(path: "settings.json"))
+        let file = root.appending(path: "small.jsonl")
+        try Data().write(to: file)
+
+        let worker = ScriptedSessionWorker(generation: 1, file: file)
+        let registry = SessionRegistry { _, _ in worker }
+        let state = WindowState(preferences: .init(showConversations: false, showSessionInfo: false),
+                                preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let session = state.openSavedSession(sessionFile: file, workingDirectory: root)
+        await session.waitForLaunch()
+        await session.waitForReconciliation()
+
+        let host = NSHostingView(rootView: ConversationWorkspaceView(windowState: state))
+        let window = offscreenWindow(host, size: NSSize(width: 900, height: 700))
+        defer { window.contentView = nil }
+
+        try await Task.sleep(for: .milliseconds(50))
+        render(host)
+        #expect(!state.hasPresentedComposer)
+        #expect(session.offlineOptions.defaultModel == nil)
+        #expect(session.contextUsage.lifetimeUsage == nil)
+
+        state.composerDidPresent()
+        try await settleLayout(in: host, description: "post-presentation tasks refresh offline catalog and small context") {
+            session.offlineOptions.defaultModel?.id == "local/deferred-model" && session.contextUsage.lifetimeUsage != nil
+        }
+        #expect(!window.isVisible)
+        await registry.shutdownAllWorkers()
+    }
+
     private func offscreenWindow(_ host: NSView, size: NSSize) -> NSWindow {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),

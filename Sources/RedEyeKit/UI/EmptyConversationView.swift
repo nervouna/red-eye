@@ -5,30 +5,86 @@ struct EmptyConversationView: View {
     let directory: URL?
     let insertStarter: (ComposerStarter) -> Void
 
+    static func hasRecentFolderCandidates(for window: WindowState) -> Bool {
+        !window.discoveredRows.isEmpty
+            || !window.preferences.recentReferences.isEmpty
+            || window.sessionRegistry.sessions.values.contains { $0.librarySummary.directory != nil }
+    }
+
+    static func usesScrollView(directory: URL?, hasCandidates: Bool, availableHeight: CGFloat) -> Bool {
+        directory != nil || hasCandidates || (availableHeight > 0 && availableHeight < 300)
+    }
+
     var body: some View {
-        ScrollView {
+        let hasCandidates = Self.hasRecentFolderCandidates(for: window)
+        GeometryReader { geometry in
+            stageView(hasCandidates: hasCandidates, availableHeight: geometry.size.height)
+        }
+    }
+
+    private func stageView(hasCandidates: Bool, availableHeight: CGFloat) -> AnyView {
+        if Self.usesScrollView(directory: directory, hasCandidates: hasCandidates, availableHeight: availableHeight) {
+            return AnyView(
+                ScrollView {
+                    stageContent(hasCandidates: hasCandidates)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 24)
+                        .frame(maxWidth: .infinity)
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
+            )
+        }
+        return AnyView(
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                bareWelcomeStage
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        )
+    }
+
+    @ViewBuilder
+    private var bareWelcomeStage: some View {
+        if window.canChooseWorkspace {
             VStack(spacing: 18) {
-                if let directory {
-                    selectedStage(directory)
-                } else if window.canChooseWorkspace {
-                    Image(systemName: "folder.badge.plus")
-                        .modifier(WorkspaceStageBadge())
-                    Text("Choose a project folder to get started")
-                        .font(.title2.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
-                    Button("Choose Project Folder…") { window.chooseWorkspace() }
-                        .controlSize(.large)
-                        .buttonStyle(.borderedProminent)
-                        .tint(RedEyeBrand.accent)
+                Image(systemName: "folder.badge.plus")
+                    .modifier(WorkspaceStageBadge())
+                Text("Choose a project folder to get started")
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Button("Choose Project Folder…") { window.chooseWorkspace() }
+                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .tint(RedEyeBrand.accent)
+            }
+        }
+    }
+
+    private func stageContent(hasCandidates: Bool) -> some View {
+        VStack(spacing: 18) {
+            if let directory {
+                selectedStage(directory)
+            } else if window.canChooseWorkspace {
+                Image(systemName: "folder.badge.plus")
+                    .modifier(WorkspaceStageBadge())
+                Text("Choose a project folder to get started")
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Button("Choose Project Folder…") { window.chooseWorkspace() }
+                    .controlSize(.large)
+                    .buttonStyle(.borderedProminent)
+                    .tint(RedEyeBrand.accent)
+                if hasCandidates {
                     RecentFoldersView(window: window)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity)
         }
-        .defaultScrollAnchor(.center, for: .alignment)
     }
 
     private func selectedStage(_ directory: URL) -> some View {

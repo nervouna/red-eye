@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import RedEyeKit
@@ -612,6 +613,299 @@ struct LibraryAndComposerUITests {
         #expect(await worker.commands.isEmpty)
 
         await registry.shutdownAllWorkers()
+    }
+
+    @Test func nativeSidebarFilterMenuBuildsCheckmarksEnablementAndDispatchesActionsWithoutPi() async throws {
+        _ = NSApplication.shared
+        try await withLibrary { window, _, worker, _ in
+            var startSearchCalls = 0
+            var cancelSearchCalls = 0
+
+            @MainActor
+            func buildMenu(activeSearch: Bool = false, hasResults: Bool = false) -> NSMenu {
+                ConversationsSidebarView.makeFilterMenu(
+                    windowState: window,
+                    hasActiveContentSearch: activeSearch,
+                    hasContentResults: hasResults,
+                    startContentSearch: { startSearchCalls += 1 },
+                    cancelContentSearch: { cancelSearchCalls += 1 }
+                )
+            }
+
+            @MainActor
+            func dispatch(_ item: NSMenuItem) throws {
+                let action = try #require(item.action)
+                #expect(NSApplication.shared.sendAction(action, to: item.target, from: item))
+            }
+
+            let initialMenu = buildMenu()
+            initialMenu.update()
+            #expect(initialMenu.items.map { $0.isSeparatorItem ? "-" : $0.title } == [
+                "Group by",
+                "-",
+                "Named Only",
+                "Current Directory",
+                "Show Missing Workspaces",
+                "Sort Order",
+                "-",
+                "Search File Contents",
+                "-",
+                "Open Pi Conversation…",
+                "Add History Folder…",
+                "Refresh History"
+            ])
+
+            let groupSubmenu = try #require(initialMenu.item(withTitle: "Group by")?.submenu)
+            groupSubmenu.update()
+            #expect(groupSubmenu.items.map(\.title) == ["Day", "Working Directory", "Status"])
+            #expect(groupSubmenu.item(withTitle: "Day")?.state == .on)
+            #expect(groupSubmenu.item(withTitle: "Working Directory")?.state == .off)
+            #expect(groupSubmenu.item(withTitle: "Status")?.state == .off)
+
+            let statusModeItem = try #require(groupSubmenu.item(withTitle: "Status"))
+            #expect(statusModeItem.isEnabled)
+            try dispatch(statusModeItem)
+            #expect(window.preferences.groupingMode == .status)
+
+            let sortSubmenu = try #require(initialMenu.item(withTitle: "Sort Order")?.submenu)
+            sortSubmenu.update()
+            #expect(sortSubmenu.items.map(\.title) == ["Last Updated", "Thread", "Relevance"])
+            #expect(sortSubmenu.item(withTitle: "Last Updated")?.state == .on)
+            let threadItem = try #require(sortSubmenu.item(withTitle: "Thread"))
+            #expect(threadItem.isEnabled)
+            try dispatch(threadItem)
+            #expect(window.librarySortOrder == .thread)
+
+            let namedOnlyItem = try #require(initialMenu.item(withTitle: "Named Only"))
+            #expect(namedOnlyItem.state == .off)
+            #expect(namedOnlyItem.isEnabled)
+            try dispatch(namedOnlyItem)
+            #expect(window.libraryNamedOnly)
+
+            let currentDirItem = try #require(initialMenu.item(withTitle: "Current Directory"))
+            #expect(currentDirItem.state == .off)
+            #expect(currentDirItem.isEnabled)
+            try dispatch(currentDirItem)
+            #expect(window.libraryCurrentDirectoryOnly)
+
+            let missingWorkspacesItem = try #require(initialMenu.item(withTitle: "Show Missing Workspaces"))
+            #expect(missingWorkspacesItem.state == .off)
+            #expect(missingWorkspacesItem.isEnabled)
+            try dispatch(missingWorkspacesItem)
+            #expect(window.libraryShowMissingWorkspaces)
+
+            let disabledSearch = try #require(initialMenu.item(withTitle: "Search File Contents"))
+            #expect(!disabledSearch.isEnabled)
+
+            let openItem = try #require(initialMenu.item(withTitle: "Open Pi Conversation…"))
+            #expect(openItem.isEnabled)
+            let addFolderItem = try #require(initialMenu.item(withTitle: "Add History Folder…"))
+            #expect(addFolderItem.isEnabled)
+
+            let revisionBefore = window.libraryScanRevision
+            let refreshItem = try #require(initialMenu.item(withTitle: "Refresh History"))
+            #expect(refreshItem.isEnabled)
+            try dispatch(refreshItem)
+            #expect(window.libraryScanRevision == revisionBefore + 1)
+
+            window.conversationsSearchQuery = "  retry  "
+            let searchableMenu = buildMenu()
+            searchableMenu.update()
+            let updatedGroupSubmenu = try #require(searchableMenu.item(withTitle: "Group by")?.submenu)
+            updatedGroupSubmenu.update()
+            #expect(updatedGroupSubmenu.item(withTitle: "Status")?.state == .on)
+            #expect(searchableMenu.item(withTitle: "Named Only")?.state == .on)
+            #expect(searchableMenu.item(withTitle: "Current Directory")?.state == .on)
+            #expect(searchableMenu.item(withTitle: "Show Missing Workspaces")?.state == .on)
+            let updatedSortSubmenu = try #require(searchableMenu.item(withTitle: "Sort Order")?.submenu)
+            updatedSortSubmenu.update()
+            #expect(updatedSortSubmenu.item(withTitle: "Thread")?.state == .on)
+
+            let enabledSearch = try #require(searchableMenu.item(withTitle: "Search File Contents"))
+            #expect(enabledSearch.isEnabled)
+            try dispatch(enabledSearch)
+            #expect(startSearchCalls == 1)
+
+            let stopSearchMenu = buildMenu(activeSearch: true, hasResults: false)
+            stopSearchMenu.update()
+            let stopSearchItem = try #require(stopSearchMenu.item(withTitle: "Stop Content Search"))
+            #expect(stopSearchItem.isEnabled)
+            try dispatch(stopSearchItem)
+            #expect(cancelSearchCalls == 1)
+
+            let clearSearchMenu = buildMenu(activeSearch: true, hasResults: true)
+            clearSearchMenu.update()
+            let clearSearchItem = try #require(clearSearchMenu.item(withTitle: "Clear Content Search"))
+            #expect(clearSearchItem.isEnabled)
+            try dispatch(clearSearchItem)
+            #expect(cancelSearchCalls == 2)
+
+            #expect(await worker.commands.isEmpty)
+        }
+    }
+
+    @Test func nativeComposerAttachmentMenuBuildsItemsAndDispatchesActions() throws {
+        _ = NSApplication.shared
+        var attachCalls = 0
+        var insertCalls = 0
+        var pasteCalls = 0
+
+        let menu = ComposerAttachmentMenuBuilder.makeMenu(
+            attachFile: { attachCalls += 1 },
+            insertPath: { insertCalls += 1 },
+            pasteImage: { pasteCalls += 1 }
+        )
+        menu.update()
+        #expect(menu.items.map(\.title) == ["Attach File…", "Insert Path…", "Paste Image"])
+
+        for (title, expectedAttach, expectedInsert, expectedPaste) in [
+            ("Attach File…", 1, 0, 0),
+            ("Insert Path…", 1, 1, 0),
+            ("Paste Image", 1, 1, 1)
+        ] {
+            let item = try #require(menu.item(withTitle: title))
+            #expect(item.isEnabled)
+            let action = try #require(item.action)
+            #expect(NSApplication.shared.sendAction(action, to: item.target, from: item))
+            #expect(attachCalls == expectedAttach)
+            #expect(insertCalls == expectedInsert)
+            #expect(pasteCalls == expectedPaste)
+        }
+    }
+
+    @Test func requestScopedComposerPickerPresentationTracksAnchorsSwitchingReopenAndStaleDismissal() async throws {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Picker presentation started Pi")
+            throw CancellationError()
+        }
+        let window = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let owner = ComposerPickerPresentation()
+        defer { owner.unbind() }
+
+        window.composerPicker = .model
+        owner.bind(to: window, showsThinking: true)
+        let firstModel = try #require(owner.current)
+        #expect(firstModel.picker == .model)
+        #expect(firstModel.anchor == .model)
+        #expect(firstModel.draftHandle == window.activeDraftHandle)
+
+        window.composerPicker = .thinking
+        try await eventually { owner.current?.picker == .thinking }
+        let thinking = try #require(owner.current)
+        #expect(thinking.anchor == .thinking)
+        #expect(thinking.id != firstModel.id)
+
+        owner.dismiss(id: firstModel.id)
+        #expect(owner.current?.id == thinking.id)
+        #expect(window.composerPicker == .thinking)
+
+        owner.bind(to: window, showsThinking: false)
+        let fallback = try #require(owner.current)
+        #expect(fallback.picker == .thinking)
+        #expect(fallback.anchor == .model)
+        #expect(fallback.id != thinking.id)
+
+        owner.dismiss(id: fallback.id)
+        #expect(owner.current == nil)
+        #expect(window.composerPicker == nil)
+
+        window.composerPicker = .model
+        try await eventually { owner.current?.picker == .model }
+        let reopenedModel = try #require(owner.current)
+        #expect(reopenedModel.anchor == .model)
+        #expect(reopenedModel.id != firstModel.id)
+
+        owner.dismiss(id: firstModel.id)
+        #expect(owner.current?.id == reopenedModel.id)
+        #expect(window.composerPicker == .model)
+
+        window.draftText = "First draft"
+        window.newConversation()
+        try await eventually { owner.current == nil }
+        window.composerPicker = .model
+        try await eventually { owner.current?.draftHandle == window.activeDraftHandle }
+        let secondDraftModel = try #require(owner.current)
+        owner.dismiss(id: reopenedModel.id)
+        #expect(owner.current?.id == secondDraftModel.id)
+        #expect(window.composerPicker == .model)
+    }
+
+    @Test func requestScopedWindowSheetPresentationPreservesSwitchingAndDismissLifecycle() {
+        let registry = SessionRegistry { _, _ in
+            Issue.record("Sheet presentation started Pi")
+            throw CancellationError()
+        }
+        let window = WindowState(preferencesStore: nil, sessionRegistry: registry, libraryEnvironment: [:])
+        let sheetOwner = WindowSheetPresentation()
+
+        #expect(!sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == nil)
+
+        window.presentation = .tree
+        sheetOwner.sync(requested: window.presentation)
+        #expect(sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == .tree)
+
+        window.presentation = .fork
+        sheetOwner.sync(requested: window.presentation)
+        #expect(sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == .fork)
+
+        sheetOwner.handleDismiss(requested: window.presentation)
+        #expect(sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == .fork)
+
+        window.presentation = nil
+        sheetOwner.sync(requested: window.presentation)
+        #expect(sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == nil)
+
+        sheetOwner.handleDismiss(requested: window.presentation)
+        #expect(!sheetOwner.isHostMounted)
+
+        window.presentation = .compact
+        sheetOwner.sync(requested: window.presentation)
+        #expect(sheetOwner.isHostMounted)
+        #expect(sheetOwner.presented == .compact)
+        sheetOwner.sheetDidChange(nil, windowState: window)
+        #expect(window.presentation == nil)
+        #expect(sheetOwner.presented == nil)
+        #expect(sheetOwner.isHostMounted)
+        sheetOwner.handleDismiss(requested: window.presentation)
+        #expect(!sheetOwner.isHostMounted)
+    }
+
+    @Test func nativeFileDropExtractsAndValidatesFileURLsOnly() {
+        let fileA = URL(fileURLWithPath: "/tmp/a.txt")
+        let fileB = URL(fileURLWithPath: "/tmp/b.png")
+        let webURL = URL(string: "https://example.com/file.txt")!
+
+        #expect(ComposerFileDrop.validatedFileURLs(from: []) == nil)
+        #expect(ComposerFileDrop.validatedFileURLs(from: [webURL]) == nil)
+        #expect(ComposerFileDrop.validatedFileURLs(from: [fileA, webURL]) == nil)
+        #expect(ComposerFileDrop.validatedFileURLs(from: [fileA, fileB]) == [fileA, fileB])
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+
+        board.clearContents()
+        #expect(!ComposerFileDrop.canAcceptDrag(from: board))
+        #expect(ComposerFileDrop.fileURLs(from: board) == nil)
+
+        board.clearContents()
+        board.setString("hello", forType: .string)
+        #expect(!ComposerFileDrop.canAcceptDrag(from: board))
+        #expect(ComposerFileDrop.fileURLs(from: board) == nil)
+
+        board.clearContents()
+        board.writeObjects([webURL as NSURL])
+        #expect(!ComposerFileDrop.canAcceptDrag(from: board))
+        #expect(ComposerFileDrop.fileURLs(from: board) == nil)
+
+        board.clearContents()
+        board.writeObjects([fileA as NSURL, fileB as NSURL])
+        #expect(ComposerFileDrop.canAcceptDrag(from: board))
+        #expect(ComposerFileDrop.fileURLs(from: board) == [fileA, fileB])
     }
 
     private func withLibrary(

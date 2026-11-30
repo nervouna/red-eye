@@ -34,7 +34,7 @@ struct OfflineModelCatalog: Equatable, Sendable {
 
     static func load(
         workspace: URL?,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String]? = nil,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> Self {
         let settingsURL = PiSettingsStore.settingsURL(for: .global, environment: environment, homeDirectory: homeDirectory)

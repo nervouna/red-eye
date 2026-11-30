@@ -11,6 +11,7 @@ private struct ConversationPaneBoundsKey: PreferenceKey {
 public struct RedEyeRootView: View {
     @State private var windowState: WindowState
     @State private var libraryWasActivated = false
+    @State private var sheetPresentation = WindowSheetPresentation()
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -91,9 +92,11 @@ public struct RedEyeRootView: View {
         }
         .onChange(of: windowState.settingsRequest) { openSettings() }
         .onChange(of: windowState.shortcutsRequest) { KeyboardShortcutsWindowController.shared.show() }
-        .sheet(item: $windowState.presentation) { presentation in
-            WindowSheet(window: windowState, presentation: presentation, session: windowState.session)
-                .id(presentation)
+        .onChange(of: windowState.presentation, initial: true) { _, next in
+            sheetPresentation.sync(requested: next)
+        }
+        .background {
+            sheetHost
         }
         .task(id: LibraryDiscoveryTask(visible: discoverLibrary, revision: windowState.libraryScanRevision)) {
             guard discoverLibrary else { return }
@@ -385,20 +388,25 @@ public struct RedEyeRootView: View {
         let revision: Int
     }
 
-    @ViewBuilder private var conversationsSidebar: some View {
-        if windowState.hasPresentedComposer {
-            ConversationsSidebarView(windowState: windowState)
-        } else {
-            Color.clear
+    private var sheetHost: AnyView {
+        if sheetPresentation.isHostMounted {
+            return AnyView(WindowSheetHost(windowState: windowState, sheetPresentation: sheetPresentation))
         }
+        return AnyView(EmptyView())
     }
 
-    @ViewBuilder private var sessionInfoInspector: some View {
+    private var conversationsSidebar: AnyView {
         if windowState.hasPresentedComposer {
-            SessionInfoInspectorView(windowState: windowState)
-        } else {
-            Color.clear
+            return AnyView(ConversationsSidebarView(windowState: windowState))
         }
+        return AnyView(Color.clear)
+    }
+
+    private var sessionInfoInspector: AnyView {
+        if windowState.hasPresentedComposer {
+            return AnyView(SessionInfoInspectorView(windowState: windowState))
+        }
+        return AnyView(Color.clear)
     }
 
     private func overlayContainer<Content: View>(
@@ -414,5 +422,67 @@ public struct RedEyeRootView: View {
                 .frame(maxHeight: .infinity)
                 .shadow(radius: 8)
         }
+    }
+}
+
+@MainActor
+@Observable
+final class WindowSheetPresentation {
+    private(set) var isHostMounted = false
+    private(set) var presented: WindowPresentation?
+
+    func sync(requested: WindowPresentation?) {
+        if requested != nil {
+            isHostMounted = true
+        }
+        presented = requested
+    }
+
+    func sheetDidChange(_ next: WindowPresentation?, windowState: WindowState) {
+        let previous = presented
+        presented = next
+        if next == nil, let previous, windowState.presentation == previous {
+            windowState.presentation = nil
+        } else if let next {
+            windowState.presentation = next
+        }
+    }
+
+    func handleDismiss(requested: WindowPresentation?) {
+        if requested == nil {
+            presented = nil
+            isHostMounted = false
+        }
+    }
+}
+
+private struct WindowSheetHost: View {
+    let windowState: WindowState
+    @Bindable var sheetPresentation: WindowSheetPresentation
+    @State private var presentedItem: WindowPresentation?
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: sheetPresentation.presented, initial: true) { _, next in
+                presentedItem = next
+            }
+            .sheet(item: sheetBinding) {
+                sheetPresentation.handleDismiss(requested: windowState.presentation)
+            } content: { presentation in
+                WindowSheet(window: windowState, presentation: presentation, session: windowState.session)
+                    .id(presentation)
+            }
+    }
+
+    private var sheetBinding: Binding<WindowPresentation?> {
+        Binding(
+            get: { presentedItem },
+            set: { next in
+                presentedItem = next
+                sheetPresentation.sheetDidChange(next, windowState: windowState)
+            }
+        )
     }
 }

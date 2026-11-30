@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public struct ConversationsSidebarView: View {
@@ -5,19 +6,19 @@ public struct ConversationsSidebarView: View {
     @FocusState private var isSearchFocused: Bool
     @State private var contentRequest: ContentRequest?
     @State private var contentResult: ContentSearchResult?
-    @State private var renameTarget: LibraryConversationRow?
-    @State private var renameText = ""
-    @State private var trashTarget: LibraryConversationRow?
     @State private var currentDay = Date()
+    @State private var dayObserver = DayChangeObserver()
 
     public init(windowState: WindowState) {
         self.windowState = windowState
     }
 
     public var body: some View {
+        let presentation = currentSidebarPresentation
+        let hasHistoryRows = !presentation.sections.isEmpty
         VStack(alignment: .leading, spacing: 8) {
             needsInputPill
-            rowsList
+            rowsList(presentation)
             discoveryStatus
             filterBar
         }
@@ -31,30 +32,19 @@ public struct ConversationsSidebarView: View {
             windowState.contentSearchRequest = 0
             startContentSearch()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in currentDay = Date() }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in currentDay = Date() }
+        .onChange(of: hasHistoryRows, initial: true) { _, active in
+            dayObserver.update(active: active) {
+                currentDay = Date()
+            }
+        }
+        .onDisappear {
+            dayObserver.stop()
+        }
         .task(id: contentRequest?.id) {
             guard let request = contentRequest else { return }
             let result = await SessionContentSearcher().search(rows: request.rows, query: request.query)
             guard !Task.isCancelled, contentRequest?.id == request.id else { return }
             contentResult = result
-        }
-        .alert("Rename Conversation", isPresented: presenting($renameTarget), presenting: renameTarget) { row in
-            TextField("Name", text: $renameText)
-            Button("Rename") {
-                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { return }
-                Task { await rename(row, to: name) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { row in
-            Text("Enter a new name for \(row.title).")
-        }
-        .alert("Move Conversation to Trash?", isPresented: presenting($trashTarget), presenting: trashTarget) { row in
-            Button("Move to Trash", role: .destructive) { windowState.trashLibraryFile(row) }
-            Button("Cancel", role: .cancel) {}
-        } message: { row in
-            Text("Move \(row.title) (\(row.sessionFile?.lastPathComponent ?? row.title)) to Trash?")
         }
     }
 
@@ -85,41 +75,24 @@ public struct ConversationsSidebarView: View {
                 .foregroundStyle(.secondary)
                 .help("Clear Filter")
             }
-            Menu("Filters and Library Actions", systemImage: "slider.horizontal.3") {
-                Picker("Group by", selection: Binding(
-                    get: { windowState.preferences.groupingMode },
-                    set: { windowState.setGroupingMode($0) }
-                )) {
-                    ForEach(ConversationGroupingMode.allCases) { mode in Text(mode.displayName).tag(mode) }
-                }
-                .accessibilityLabel("Group conversations by")
-                Divider()
-                Toggle("Named Only", isOn: $windowState.libraryNamedOnly)
-                Toggle("Current Directory", isOn: $windowState.libraryCurrentDirectoryOnly)
-                Toggle("Show Missing Workspaces", isOn: $windowState.libraryShowMissingWorkspaces)
-                Picker("Sort Order", selection: $windowState.librarySortOrder) {
-                    Text("Last Updated").tag(LibrarySortOrder.recent)
-                    Text("Thread").tag(LibrarySortOrder.thread)
-                    Text("Relevance").tag(LibrarySortOrder.relevance)
-                }
-                Divider()
-                if contentRequest == nil {
-                    Button("Search File Contents") { startContentSearch() }
-                        .disabled(windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } else {
-                    Button(contentResult == nil ? "Stop Content Search" : "Clear Content Search") { cancelContentSearch() }
-                }
-                Divider()
-                Button("Open Pi Conversation…") { Task { await windowState.openConversation() } }
-                Button("Add History Folder…") { windowState.addHistoryFolder() }
-                Button("Refresh History") { windowState.refreshLibrary() }
+            NativePopupMenuButton {
+                Self.makeFilterMenu(
+                    windowState: windowState,
+                    hasActiveContentSearch: contentRequest != nil,
+                    hasContentResults: contentResult != nil,
+                    startContentSearch: { startContentSearch() },
+                    cancelContentSearch: { cancelContentSearch() }
+                )
+            } label: {
+                Label("Filters and Library Actions", systemImage: "slider.horizontal.3")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 20, height: RedEyeMetrics.controlHeight)
+                    .contentShape(Rectangle())
+                    .modifier(NeutralIconForeground(emphasis: hasActiveFilters ? RedEyeBrand.accent : nil))
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .help("Filters and Library Actions")
             .fixedSize()
-            .labelStyle(.iconOnly)
-            .modifier(NeutralIconForeground(emphasis: hasActiveFilters ? RedEyeBrand.accent : nil))
+            .help("Filters and Library Actions")
+            .accessibilityLabel("Filters and Library Actions")
         }
         .font(.caption)
         .controlSize(.small)
@@ -128,6 +101,99 @@ public struct ConversationsSidebarView: View {
         .background(isSearchFocused ? RedEyeBrand.subtleSurface : .clear, in: RoundedRectangle(cornerRadius: RedEyeMetrics.controlRadius))
         .padding(.horizontal, 6)
         .padding(.bottom, 6)
+    }
+
+    @MainActor
+    static func makeFilterMenu(
+        windowState: WindowState,
+        hasActiveContentSearch: Bool,
+        hasContentResults: Bool,
+        startContentSearch: @escaping () -> Void,
+        cancelContentSearch: @escaping () -> Void
+    ) -> NSMenu {
+        let menu = NSMenu(title: "Filters and Library Actions")
+        menu.autoenablesItems = false
+
+        let groupMenu = NSMenu(title: "Group by")
+        groupMenu.autoenablesItems = false
+        for mode in ConversationGroupingMode.allCases {
+            groupMenu.addItem(
+                NativePopupMenu.makeItem(
+                    mode.displayName,
+                    isChecked: windowState.preferences.groupingMode == mode
+                ) {
+                    windowState.setGroupingMode(mode)
+                }
+            )
+        }
+        menu.addItem(NativePopupMenu.makeSubmenuItem("Group by", submenu: groupMenu))
+        menu.addItem(.separator())
+
+        menu.addItem(
+            NativePopupMenu.makeItem("Named Only", isChecked: windowState.libraryNamedOnly) {
+                windowState.libraryNamedOnly.toggle()
+            }
+        )
+        menu.addItem(
+            NativePopupMenu.makeItem("Current Directory", isChecked: windowState.libraryCurrentDirectoryOnly) {
+                windowState.libraryCurrentDirectoryOnly.toggle()
+            }
+        )
+        menu.addItem(
+            NativePopupMenu.makeItem("Show Missing Workspaces", isChecked: windowState.libraryShowMissingWorkspaces) {
+                windowState.libraryShowMissingWorkspaces.toggle()
+            }
+        )
+
+        let sortMenu = NSMenu(title: "Sort Order")
+        sortMenu.autoenablesItems = false
+        for (title, order) in [
+            ("Last Updated", LibrarySortOrder.recent),
+            ("Thread", LibrarySortOrder.thread),
+            ("Relevance", LibrarySortOrder.relevance)
+        ] {
+            sortMenu.addItem(
+                NativePopupMenu.makeItem(title, isChecked: windowState.librarySortOrder == order) {
+                    windowState.librarySortOrder = order
+                }
+            )
+        }
+        menu.addItem(NativePopupMenu.makeSubmenuItem("Sort Order", submenu: sortMenu))
+        menu.addItem(.separator())
+
+        if !hasActiveContentSearch {
+            let canSearch = !windowState.conversationsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            menu.addItem(
+                NativePopupMenu.makeItem("Search File Contents", isEnabled: canSearch) {
+                    startContentSearch()
+                }
+            )
+        } else {
+            let title = hasContentResults ? "Clear Content Search" : "Stop Content Search"
+            menu.addItem(
+                NativePopupMenu.makeItem(title) {
+                    cancelContentSearch()
+                }
+            )
+        }
+        menu.addItem(.separator())
+
+        menu.addItem(
+            NativePopupMenu.makeItem("Open Pi Conversation…") {
+                Task { await windowState.openConversation() }
+            }
+        )
+        menu.addItem(
+            NativePopupMenu.makeItem("Add History Folder…") {
+                windowState.addHistoryFolder()
+            }
+        )
+        menu.addItem(
+            NativePopupMenu.makeItem("Refresh History") {
+                windowState.refreshLibrary()
+            }
+        )
+        return menu
     }
 
     @ViewBuilder private var needsInputPill: some View {
@@ -207,7 +273,7 @@ public struct ConversationsSidebarView: View {
         .padding(.horizontal, 12)
     }
 
-    @ViewBuilder private var rowsList: some View {
+    private var currentSidebarPresentation: SidebarPresentation {
         let rows = windowState.libraryRows
         let untouchedDrafts = Set(
             windowState.sessionRegistry.sessions.values
@@ -221,30 +287,36 @@ public struct ConversationsSidebarView: View {
         }
         let isUnfiltered = windowState.conversationsSearchQuery.isEmpty
             && !windowState.libraryNamedOnly && !windowState.libraryCurrentDirectoryOnly
-        let presentation = Self.sidebarPresentation(
+        return Self.sidebarPresentation(
             sections: rawSections,
             untouchedDraftIdentities: untouchedDrafts,
             isUnfiltered: isUnfiltered,
             discoveryComplete: windowState.libraryDiscoveryComplete,
             contentSearchPending: contentRequest != nil && contentResult == nil
         )
+    }
+
+    private func rowsList(_ presentation: SidebarPresentation) -> AnyView {
         if presentation.sections.isEmpty {
-            VStack(alignment: .leading) {
-                if let emptyState = presentation.emptyState {
-                    emptyLibraryView(emptyState)
+            return AnyView(
+                VStack(alignment: .leading) {
+                    if let emptyState = presentation.emptyState {
+                        emptyLibraryView(emptyState)
+                    }
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 3)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else {
-            ConversationLibraryRows(windowState: windowState, sections: presentation.sections) { row in
-                renameText = row.hasExplicitName ? row.title : ""
-                renameTarget = row
-            } requestTrash: { row in
-                trashTarget = row
-            }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            )
         }
+        return AnyView(
+            ConversationLibraryRows(
+                windowState: windowState,
+                sections: presentation.sections,
+                requestRename: { presentRenameAlert(for: $0) },
+                requestTrash: { presentTrashAlert(for: $0) }
+            )
+        )
     }
 
     enum SidebarEmptyState: Equatable {
@@ -322,6 +394,37 @@ public struct ConversationsSidebarView: View {
         }
     }
 
+    private func presentRenameAlert(for row: LibraryConversationRow) {
+        let generation = windowState.libraryCoordinator(row)?.state.generation
+        let field = NSTextField(string: row.hasExplicitName ? row.title : "")
+        field.placeholderString = "Name"
+        field.frame.size.width = 280
+        let alert = NSAlert()
+        alert.messageText = "Rename Conversation"
+        alert.informativeText = "Enter a new name for \(row.title)."
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              windowState.libraryCoordinator(row)?.state.generation == generation else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        Task { await rename(row, to: name) }
+    }
+
+    private func presentTrashAlert(for row: LibraryConversationRow) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Move Conversation to Trash?"
+        alert.informativeText = "Move \(row.title) (\(row.sessionFile?.lastPathComponent ?? row.title)) to Trash?"
+        let moveButton = alert.addButton(withTitle: "Move to Trash")
+        moveButton.hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        windowState.trashLibraryFile(row)
+    }
+
     private func rename(_ row: LibraryConversationRow, to name: String) async {
         if !row.hasActiveWorker {
             await windowState.activateLibraryRow(row)
@@ -350,10 +453,6 @@ public struct ConversationsSidebarView: View {
         catch { windowState.libraryError = error.localizedDescription }
     }
 
-    private func presenting<T>(_ target: Binding<T?>) -> Binding<Bool> {
-        Binding(get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } })
-    }
-
     private func startContentSearch() {
         let query = windowState.conversationsSearchQuery
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -372,6 +471,36 @@ public struct ConversationsSidebarView: View {
         let query: String
         let rows: [LibraryConversationRow]
         let historyComplete: Bool
+    }
+}
+
+@MainActor
+private final class DayChangeObserver {
+    private var tokens: [NSObjectProtocol] = []
+
+    func update(active: Bool, onChange: @escaping @MainActor () -> Void) {
+        if active {
+            guard tokens.isEmpty else { return }
+            let center = NotificationCenter.default
+            for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
+                tokens.append(
+                    center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                        Task { @MainActor in onChange() }
+                    }
+                )
+            }
+        } else {
+            stop()
+        }
+    }
+
+    func stop() {
+        guard !tokens.isEmpty else { return }
+        let center = NotificationCenter.default
+        for token in tokens {
+            center.removeObserver(token)
+        }
+        tokens.removeAll()
     }
 }
 

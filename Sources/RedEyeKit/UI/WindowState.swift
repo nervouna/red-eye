@@ -97,7 +97,7 @@ public final class WindowState {
 
     private let preferencesStore: PreferencesStore?
     let sessionRegistry: SessionRegistry
-    let libraryEnvironment: [String: String]
+    let libraryEnvironment: [String: String]?
     var hasPresentedComposer = false
     var libraryDiscoveryComplete = false
     var activeLibraryScans = 0
@@ -148,7 +148,7 @@ public final class WindowState {
         preferencesStore: PreferencesStore? = PreferencesStore(),
         windowWidth: Double = 1280,
         sessionRegistry: SessionRegistry = .shared,
-        libraryEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+        libraryEnvironment: [String: String]? = nil,
         application: RedEyeApplicationState? = nil
     ) {
         self.application = application

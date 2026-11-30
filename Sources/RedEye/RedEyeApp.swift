@@ -21,27 +21,18 @@ struct RedEyeApp: App {
 }
 
 private struct ConversationWindow: View {
-    @StateObject private var state: State
+    @State private var window: WindowState
     private let menus: NativeCommandMenus
 
     init(application: RedEyeApplicationState, menus: NativeCommandMenus) {
-        _state = StateObject(wrappedValue: State(application: application))
+        _window = State(initialValue: WindowState(sessionRegistry: application.registry, application: application))
         self.menus = menus
     }
 
     var body: some View {
-        RedEyeRootView(windowState: state.window)
+        RedEyeRootView(windowState: window)
             .modifier(RedEyeAppearanceModifier())
-            .background { menus.conversationRegistration(for: state.window) }
-    }
-
-    @MainActor
-    private final class State: ObservableObject {
-        let window: WindowState
-
-        init(application: RedEyeApplicationState) {
-            window = WindowState(sessionRegistry: application.registry, application: application)
-        }
+            .background { menus.conversationRegistration(for: window) }
     }
 }
 
