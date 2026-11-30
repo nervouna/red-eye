@@ -1,0 +1,611 @@
+{
+  "cell": "full-stock",
+  "window_pt": [
+    1280.0,
+    800.0
+  ],
+  "scale": 2,
+  "ready_and_focused": true,
+  "editor_heights_pt": [
+    44,
+    180,
+    44
+  ],
+  "filter_and_inspector_toggled": true,
+  "native_hierarchy": {
+    "Conversation": [
+      "menuitem",
+      "Conversation",
+      [
+        [
+          "menu",
+          "Conversation",
+          [
+            [
+              "menuitem",
+              "Resume Conversation",
+              []
+            ],
+            [
+              "menuitem",
+              "Rename…",
+              []
+            ],
+            [
+              "menuitem",
+              "Pin",
+              []
+            ],
+            [
+              "menuitem",
+              "Move to Trash…",
+              []
+            ],
+            [
+              "menuitem",
+              "",
+              []
+            ],
+            [
+              "menuitem",
+              "Stop",
+              []
+            ],
+            [
+              "menuitem",
+              "Cancel Retry",
+              []
+            ],
+            [
+              "menuitem",
+              "",
+              []
+            ],
+            [
+              "menuitem",
+              "Send & Queue",
+              [
+                [
+                  "menu",
+                  "Send & Queue",
+                  [
+                    [
+                      "menuitem",
+                      "Send",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Send After Current Turn",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Send Next Turn",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Retrieve Queued Messages",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Run Shell Command…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Stop Shell Command",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              "menuitem",
+              "Requests",
+              [
+                [
+                  "menu",
+                  "Requests",
+                  [
+                    [
+                      "menuitem",
+                      "Go to Next Needing Input",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Focus Current Request",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Cancel Current Request",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              "menuitem",
+              "Model & Context",
+              [
+                [
+                  "menu",
+                  "Model & Context",
+                  [
+                    [
+                      "menuitem",
+                      "Choose Model…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Cycle Model",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Choose Thinking Level…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Cycle Thinking Level",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Manage Defaults & Scoped Models…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Refresh Context",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Summarize Context…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Auto-Summarize Context",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Show Context & Usage",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              "menuitem",
+              "Branches & Forking",
+              [
+                [
+                  "menu",
+                  "Branches & Forking",
+                  [
+                    [
+                      "menuitem",
+                      "Fork from Message…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Browse Branches…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Clone Current Branch",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Open Parent Conversation",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Fork in Another Folder…",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "Workspace": [
+      "menuitem",
+      "Workspace",
+      [
+        [
+          "menu",
+          "Workspace",
+          [
+            [
+              "menuitem",
+              "Choose Folder…",
+              []
+            ],
+            [
+              "menuitem",
+              "Locate Missing Folder…",
+              []
+            ],
+            [
+              "menuitem",
+              "Copy Path",
+              []
+            ],
+            [
+              "menuitem",
+              "Reveal in Finder",
+              []
+            ],
+            [
+              "menuitem",
+              "Open Repository",
+              []
+            ],
+            [
+              "menuitem",
+              "",
+              []
+            ],
+            [
+              "menuitem",
+              "Git Commits",
+              [
+                [
+                  "menu",
+                  "Git Commits",
+                  [
+                    [
+                      "menuitem",
+                      "Show Recent Commits",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Refresh Git Commits",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Load More",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Copy Selected SHA",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Open Selected Commit",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              "menuitem",
+              "Pull Requests",
+              [
+                [
+                  "menu",
+                  "Pull Requests",
+                  [
+                    [
+                      "menuitem",
+                      "Show Pull Requests",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Look Up Pull Requests",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Open Selected Pull Request",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ],
+    "Pi": [
+      "menuitem",
+      "Pi",
+      [
+        [
+          "menu",
+          "Pi",
+          [
+            [
+              "menuitem",
+              "Run Command…",
+              []
+            ],
+            [
+              "menuitem",
+              "Account & Sign-In Status…",
+              []
+            ],
+            [
+              "menuitem",
+              "Open in Terminal…",
+              []
+            ],
+            [
+              "menuitem",
+              "Models & Behavior Settings…",
+              []
+            ],
+            [
+              "menuitem",
+              "",
+              []
+            ],
+            [
+              "menuitem",
+              "Advanced",
+              [
+                [
+                  "menu",
+                  "Advanced",
+                  [
+                    [
+                      "menuitem",
+                      "Reload Session…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Keep Session Warm",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "End Background Session…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Replace Session…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Auto-Retry on Error",
+                      [
+                        [
+                          "menu",
+                          "Auto-Retry on Error",
+                          [
+                            [
+                              "menuitem",
+                              "Enable",
+                              []
+                            ],
+                            [
+                              "menuitem",
+                              "Disable",
+                              []
+                            ]
+                          ]
+                        ]
+                      ]
+                    ],
+                    [
+                      "menuitem",
+                      "Queue Delivery Modes",
+                      [
+                        [
+                          "menu",
+                          "Queue Delivery Modes",
+                          [
+                            [
+                              "menuitem",
+                              "Send Next Turn Delivery",
+                              [
+                                [
+                                  "menu",
+                                  "Send Next Turn Delivery",
+                                  [
+                                    [
+                                      "menuitem",
+                                      "One message at a time",
+                                      []
+                                    ],
+                                    [
+                                      "menuitem",
+                                      "All queued messages at once",
+                                      []
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ],
+                            [
+                              "menuitem",
+                              "Send After Turn Delivery",
+                              [
+                                [
+                                  "menu",
+                                  "Send After Turn Delivery",
+                                  [
+                                    [
+                                      "menuitem",
+                                      "One message at a time",
+                                      []
+                                    ],
+                                    [
+                                      "menuitem",
+                                      "All queued messages at once",
+                                      []
+                                    ]
+                                  ]
+                                ]
+                              ]
+                            ]
+                          ]
+                        ]
+                      ]
+                    ],
+                    [
+                      "menuitem",
+                      "Suggested Draft",
+                      [
+                        [
+                          "menu",
+                          "Suggested Draft",
+                          [
+                            [
+                              "menuitem",
+                              "Insert Suggested Draft",
+                              []
+                            ],
+                            [
+                              "menuitem",
+                              "Dismiss Suggested Draft",
+                              []
+                            ]
+                          ]
+                        ]
+                      ]
+                    ],
+                    [
+                      "menuitem",
+                      "Inspect Context Messages",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Diagnostics…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "New Temporary Conversation",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Add History Folder…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Locate Missing Conversation…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Import Conversation in Terminal…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Share Conversation in Terminal…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Provider Sign-In…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Provider Sign-Out…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Manage MCP Servers in Terminal…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Manage Local Models in Terminal…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Pi Resource Configuration…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Reload Session in Terminal…",
+                      []
+                    ],
+                    [
+                      "menuitem",
+                      "Trust, Packages & Updates…",
+                      []
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
+  },
+  "scene_markers": {
+    "File/New Conversation": false,
+    "Edit/Find in Conversation": false,
+    "View/Show Context Details": false,
+    "Help/Installed Release Notes": false
+  },
+  "native_settings_enabled": false,
+  "choose_project_and_send": true,
+  "children": 0
+}

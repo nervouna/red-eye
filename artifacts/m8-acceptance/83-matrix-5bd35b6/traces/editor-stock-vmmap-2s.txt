@@ -1,0 +1,5 @@
+Physical footprint:         26.4M
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced)
+CoreAnimation                      208K     208K     208K       0K       0K      64K       0K       12
+Malloc Small                      42.2M    14.8M    14.8M       0K       0K       0K       0K       89         see MALLOC ZONE table below
+Malloc Small (empty)              21.8M     816K     816K       0K       0K       0K       0K       15         see MALLOC ZONE table below

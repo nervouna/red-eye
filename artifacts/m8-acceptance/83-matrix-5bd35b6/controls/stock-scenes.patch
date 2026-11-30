@@ -1,0 +1,12 @@
+diff --git a/Sources/RedEye/RedEyeApp.swift b/Sources/RedEye/RedEyeApp.swift
+index 15caf55..f0f7b61 100644
+--- a/Sources/RedEye/RedEyeApp.swift
++++ b/Sources/RedEye/RedEyeApp.swift
+@@ -13,7 +13,6 @@ struct RedEyeApp: App {
+         }
+         .windowStyle(.hiddenTitleBar)
+         .defaultSize(width: 1280, height: 800)
+-        .commands { RedEyeCommands(nativeMenus: delegate.menus) }
+
+         Settings {
+             SettingsView(application: application)

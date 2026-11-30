@@ -1,0 +1,296 @@
+{
+  "cells": {
+    "A": {
+      "cell": "full-full",
+      "bundle_bytes": 6735245,
+      "executable_sha256": "d462c700037e4efb54fc32c00236d4b82662077b789c5163b4dbf90c941b7d9c",
+      "runs": {
+        "s": {
+          "launch_p50_ms": 276.91,
+          "launch_p95_ms": 287.48,
+          "idle_phys_footprint_mib": 31.97,
+          "idle_avg_cpu_percent": 0.0211,
+          "child_count": 0,
+          "budgets_passed": true
+        },
+        "1": {
+          "launch_p50_ms": 280.34,
+          "launch_p95_ms": 288.08,
+          "idle_phys_footprint_mib": 43.65,
+          "idle_avg_cpu_percent": 0.0559,
+          "child_count": 0,
+          "budgets_passed": false
+        },
+        "2": {
+          "launch_p50_ms": 304.35,
+          "launch_p95_ms": 314.44,
+          "idle_phys_footprint_mib": 43.24,
+          "idle_avg_cpu_percent": 0.0528,
+          "child_count": 0,
+          "budgets_passed": false
+        }
+      },
+      "point_footprint_mib": {
+        "2": 31.89,
+        "6": 31.7,
+        "12": 31.7,
+        "15": 31.7,
+        "18": 47.47,
+        "24": 47.44
+      },
+      "dirty_empty_large_15_6_mib_regions_at_24s": 1,
+      "live_heap_around_3s": {
+        "live_allocations": 111049,
+        "live_bytes": 15325900,
+        "classes": {
+          "Swift Metadata": {
+            "count": 131,
+            "bytes": 2036992
+          },
+          "PropertyList.Element": {
+            "count": 5312,
+            "bytes": 835008
+          },
+          "Swift._ContiguousArrayStorage<SwiftUI.PlatformItemList.Item>": {
+            "count": 484,
+            "bytes": 799744
+          }
+        },
+        "picker_predicate_objects": 2
+      }
+    },
+    "B": {
+      "cell": "full-stock",
+      "bundle_bytes": 6734909,
+      "executable_sha256": "288be7611fbefe1410f4db9c6deccb754bb6efb64e1778101b3411e797490695",
+      "runs": {
+        "s": {
+          "launch_p50_ms": 261.35,
+          "launch_p95_ms": 261.73,
+          "idle_phys_footprint_mib": 29.09,
+          "idle_avg_cpu_percent": 0.0207,
+          "child_count": 0,
+          "budgets_passed": true
+        },
+        "1": {
+          "launch_p50_ms": 264.13,
+          "launch_p95_ms": 271.02,
+          "idle_phys_footprint_mib": 41.01,
+          "idle_avg_cpu_percent": 0.0475,
+          "child_count": 0,
+          "budgets_passed": false
+        },
+        "2": {
+          "launch_p50_ms": 261.62,
+          "launch_p95_ms": 273.11,
+          "idle_phys_footprint_mib": 40.97,
+          "idle_avg_cpu_percent": 0.045,
+          "child_count": 0,
+          "budgets_passed": false
+        }
+      },
+      "point_footprint_mib": {
+        "2": 29.39,
+        "6": 29.24,
+        "12": 29.22,
+        "15": 29.22,
+        "18": 45.03,
+        "24": 44.99
+      },
+      "dirty_empty_large_15_6_mib_regions_at_24s": 1,
+      "live_heap_around_3s": {
+        "live_allocations": 95984,
+        "live_bytes": 13082060,
+        "classes": {
+          "Swift Metadata": {
+            "count": 123,
+            "bytes": 1905920
+          },
+          "PropertyList.Element": {
+            "count": 3865,
+            "bytes": 603456
+          },
+          "Swift._ContiguousArrayStorage<SwiftUI.PlatformItemList.Item>": {
+            "count": 76,
+            "bytes": 184320
+          }
+        },
+        "picker_predicate_objects": 2
+      }
+    },
+    "C": {
+      "cell": "editor-full",
+      "bundle_bytes": 5678925,
+      "executable_sha256": "c77d95f92e5364819cdee65da3d45be93c080dd8374eecfdcc99ee79a40b70a7",
+      "runs": {
+        "s": {
+          "launch_p50_ms": 243.24,
+          "launch_p95_ms": 243.26,
+          "idle_phys_footprint_mib": 28.72,
+          "idle_avg_cpu_percent": 0.014,
+          "child_count": 0,
+          "budgets_passed": true
+        },
+        "1": {
+          "launch_p50_ms": 248.31,
+          "launch_p95_ms": 261.12,
+          "idle_phys_footprint_mib": 40.22,
+          "idle_avg_cpu_percent": 0.0589,
+          "child_count": 0,
+          "budgets_passed": false
+        },
+        "2": {
+          "launch_p50_ms": 240.86,
+          "launch_p95_ms": 245.76,
+          "idle_phys_footprint_mib": 40.48,
+          "idle_avg_cpu_percent": 0.0475,
+          "child_count": 0,
+          "budgets_passed": false
+        }
+      },
+      "point_footprint_mib": {
+        "2": 28.69,
+        "6": 28.5,
+        "12": 28.53,
+        "15": 28.53,
+        "18": 44.02,
+        "24": 44.0
+      },
+      "dirty_empty_large_15_6_mib_regions_at_24s": 1,
+      "live_heap_around_3s": {
+        "live_allocations": 92629,
+        "live_bytes": 13010775,
+        "classes": {
+          "Swift Metadata": {
+            "count": 109,
+            "bytes": 1676544
+          },
+          "PropertyList.Element": {
+            "count": 3223,
+            "bytes": 509280
+          },
+          "Swift._ContiguousArrayStorage<SwiftUI.PlatformItemList.Item>": {
+            "count": 478,
+            "bytes": 792576
+          }
+        },
+        "picker_predicate_objects": 0
+      }
+    },
+    "D": {
+      "cell": "editor-stock",
+      "bundle_bytes": 5678589,
+      "executable_sha256": "cf5723a14faefb3bbbeec7e3031bee72ce73b5abae8d0318736b36558ffa58be",
+      "runs": {
+        "s": {
+          "launch_p50_ms": 230.92,
+          "launch_p95_ms": 234.84,
+          "idle_phys_footprint_mib": 25.99,
+          "idle_avg_cpu_percent": 0.0138,
+          "child_count": 0,
+          "budgets_passed": true
+        },
+        "1": {
+          "launch_p50_ms": 223.06,
+          "launch_p95_ms": 233.45,
+          "idle_phys_footprint_mib": 37.78,
+          "idle_avg_cpu_percent": 0.046,
+          "child_count": 0,
+          "budgets_passed": true
+        },
+        "2": {
+          "launch_p50_ms": 229.92,
+          "launch_p95_ms": 244.16,
+          "idle_phys_footprint_mib": 38.14,
+          "idle_avg_cpu_percent": 0.0576,
+          "child_count": 0,
+          "budgets_passed": true
+        }
+      },
+      "point_footprint_mib": {
+        "2": 26.42,
+        "6": 26.22,
+        "12": 26.25,
+        "15": 26.25,
+        "18": 41.99,
+        "24": 41.86
+      },
+      "dirty_empty_large_15_6_mib_regions_at_24s": 1,
+      "live_heap_around_3s": {
+        "live_allocations": 77640,
+        "live_bytes": 10779287,
+        "classes": {
+          "Swift Metadata": {
+            "count": 101,
+            "bytes": 1545472
+          },
+          "PropertyList.Element": {
+            "count": 1776,
+            "bytes": 277728
+          },
+          "Swift._ContiguousArrayStorage<SwiftUI.PlatformItemList.Item>": {
+            "count": 70,
+            "bytes": 177152
+          }
+        },
+        "picker_predicate_objects": 0
+      }
+    }
+  },
+  "formal_order": [
+    "A1",
+    "B1",
+    "C1",
+    "D1",
+    "D2",
+    "C2",
+    "B2",
+    "A2"
+  ],
+  "descriptive_contrasts": {
+    "idle_phys_footprint_mib": {
+      "1": {
+        "omit_scene_full_center": 2.64,
+        "omit_scene_editor_center": 2.44,
+        "omit_center_full_scene": 3.43,
+        "omit_center_stock_scene": 3.23,
+        "main_effect_omit_scene": 2.54,
+        "main_effect_omit_center": 3.33,
+        "interaction_A_minus_B_minus_C_plus_D": 0.2,
+        "omit_both": 5.87
+      },
+      "2": {
+        "omit_scene_full_center": 2.27,
+        "omit_scene_editor_center": 2.34,
+        "omit_center_full_scene": 2.76,
+        "omit_center_stock_scene": 2.83,
+        "main_effect_omit_scene": 2.305,
+        "main_effect_omit_center": 2.795,
+        "interaction_A_minus_B_minus_C_plus_D": -0.07,
+        "omit_both": 5.1
+      }
+    },
+    "launch_p95_ms": {
+      "1": {
+        "omit_scene_full_center": 17.06,
+        "omit_scene_editor_center": 27.67,
+        "omit_center_full_scene": 26.96,
+        "omit_center_stock_scene": 37.57,
+        "main_effect_omit_scene": 22.365,
+        "main_effect_omit_center": 32.265,
+        "interaction_A_minus_B_minus_C_plus_D": -10.61,
+        "omit_both": 54.63
+      },
+      "2": {
+        "omit_scene_full_center": 41.33,
+        "omit_scene_editor_center": 1.6,
+        "omit_center_full_scene": 68.68,
+        "omit_center_stock_scene": 28.95,
+        "main_effect_omit_scene": 21.465,
+        "main_effect_omit_center": 48.815,
+        "interaction_A_minus_B_minus_C_plus_D": 39.73,
+        "omit_both": 70.28
+      }
+    }
+  }
+}
