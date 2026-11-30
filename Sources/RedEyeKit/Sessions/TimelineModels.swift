@@ -35,11 +35,62 @@ public enum ContentBlock: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum NestedToolCallStatus: String, Equatable, Hashable, Sendable {
+    case ok
+    case error
+    case unfinished
+}
+
+public struct NestedToolCallRecord: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let arguments: JSONValue?
+    public let argumentsText: String
+    public let status: NestedToolCallStatus
+    public let durationMs: Double?
+    public let error: String?
+
+    public init(
+        id: String,
+        name: String,
+        arguments: JSONValue? = nil,
+        argumentsText: String = "",
+        status: NestedToolCallStatus,
+        durationMs: Double? = nil,
+        error: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.arguments = arguments
+        self.argumentsText = argumentsText
+        self.status = status
+        self.durationMs = durationMs
+        self.error = error
+    }
+}
+
+public struct NestedToolCalls: Equatable, Hashable, Sendable {
+    public let calls: [NestedToolCallRecord]
+    public let complete: Bool
+
+    public init(calls: [NestedToolCallRecord], complete: Bool = true) {
+        self.calls = calls
+        self.complete = complete
+    }
+}
+
 public enum TimelineRowContent: Equatable, Hashable, Sendable {
     case system(text: String)
     case user(blocks: [ContentBlock])
     case assistant(blocks: [ContentBlock], isStreaming: Bool, stopReason: String?, errorMessage: String?)
-    case toolResult(toolCallId: String, toolName: String, content: [ContentBlock], isError: Bool, details: JSONValue?)
+    case toolResult(
+        toolCallId: String,
+        toolName: String,
+        content: [ContentBlock],
+        isError: Bool,
+        details: JSONValue?,
+        nestedCalls: NestedToolCalls?
+    )
     case bashExecution(
         command: String,
         output: String,
@@ -351,6 +402,7 @@ public enum TimelineMessageParser {
             let blocks = parseContentBlocks(object["content"], rowKey: rowKey)
             let isError = object["isError"]?.boolValue ?? false
             let details = object["details"].flatMap { $0.isNull ? nil : $0 }
+            let nestedCalls = parseNestedCalls(object["nestedCalls"])
             return TimelineRow(
                 id: id,
                 entryId: entryId,
@@ -360,7 +412,8 @@ public enum TimelineMessageParser {
                     toolName: toolName,
                     content: blocks,
                     isError: isError,
-                    details: details
+                    details: details,
+                    nestedCalls: nestedCalls
                 )
             )
 
@@ -494,6 +547,38 @@ public enum TimelineMessageParser {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    private static func parseNestedCalls(_ value: JSONValue?) -> NestedToolCalls? {
+        guard let object = value?.objectValue,
+              let callsArray = object["calls"]?.arrayValue else {
+            return nil
+        }
+        let complete = object["complete"]?.boolValue ?? true
+        var calls: [NestedToolCallRecord] = []
+        calls.reserveCapacity(callsArray.count)
+        for item in callsArray {
+            guard let record = item.objectValue,
+                  let id = record["id"]?.stringValue, !id.isEmpty,
+                  let name = record["name"]?.stringValue else {
+                continue
+            }
+            let arguments = record["arguments"].flatMap { $0.isNull ? nil : $0 }
+            let argumentsText = arguments.flatMap(stringifyJSON) ?? ""
+            let status = record["status"]?.stringValue.flatMap(NestedToolCallStatus.init(rawValue:)) ?? .unfinished
+            let durationMs = record["durationMs"]?.doubleValue
+            let error = record["error"].flatMap { $0.isNull ? nil : $0.stringValue }
+            calls.append(NestedToolCallRecord(
+                id: id,
+                name: name,
+                arguments: arguments,
+                argumentsText: argumentsText,
+                status: status,
+                durationMs: durationMs,
+                error: error
+            ))
+        }
+        return NestedToolCalls(calls: calls, complete: complete)
     }
 
     private static func stringId(from identity: TimelineRowIdentity) -> String {

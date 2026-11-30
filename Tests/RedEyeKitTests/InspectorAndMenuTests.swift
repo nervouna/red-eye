@@ -219,7 +219,8 @@ struct InspectorAndMenuTests {
                 toolName: "bash",
                 content: [.text(id: "res-1", text: "persisted output line")],
                 isError: false,
-                details: nil
+                details: nil,
+                nestedCalls: nil
             )
         )
         let hydratedState = SessionState(tools: [:], authoritativeRows: [assistantRow, resultRow])

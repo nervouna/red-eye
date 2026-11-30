@@ -118,6 +118,7 @@ public enum SessionReconciler {
             leafId: state.activeLeafId
         )
         state.streamingOverlay.clear()
+        state.tools = state.tools.filter { $0.value.isActive }
         return true
     }
 

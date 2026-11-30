@@ -592,6 +592,124 @@ struct SessionReconcilerTests {
         #expect(state.streamingOverlay.rows.isEmpty)
         #expect(state.timelineRows.map(\.id) == [.entry("e1"), .entry("e2")])
     }
+
+    @Test("applyEntriesResult prunes inactive tools while preserving active ones")
+    func applyEntriesResultPrunesInactiveTools() throws {
+        var state = SessionState(
+            tools: [
+                "settled-parent": ToolCallItem(
+                    toolCallId: "settled-parent",
+                    toolName: "codemode",
+                    isActive: false,
+                    sequence: 0
+                ),
+                "settled-nested": ToolCallItem(
+                    toolCallId: "settled-parent/1",
+                    parentToolCallId: "settled-parent",
+                    toolName: "read",
+                    isActive: false,
+                    sequence: 1
+                ),
+                "still-running": ToolCallItem(
+                    toolCallId: "still-running",
+                    toolName: "bash",
+                    isActive: true,
+                    sequence: 2
+                )
+            ]
+        )
+        let response = PiRPCResponse(
+            success: true,
+            data: .object([
+                "entries": .array([makeMessageEntry(id: "e1", parentId: nil, role: "user", text: "Hi")]),
+                "leafId": .string("e1")
+            ])
+        )
+        let result = try response.decodeEntries()
+
+        let applied = SessionReconciler.applyEntriesResult(state: &state, result: result, wasIncremental: false)
+
+        #expect(applied)
+        #expect(state.tools.keys.sorted() == ["still-running"])
+        #expect(state.tools["still-running"]?.isActive == true)
+    }
+
+    @Test("TimelineMessageParser decodes toolResult nestedCalls metadata")
+    func parsesToolResultNestedCalls() throws {
+        let message: JSONValue = .object([
+            "role": .string("toolResult"),
+            "toolCallId": .string("cm-1"),
+            "toolName": .string("codemode"),
+            "content": .array([.object(["type": .string("text"), "text": .string("done")])]),
+            "isError": .bool(false),
+            "nestedCalls": .object([
+                "complete": .bool(false),
+                "calls": .array([
+                    .object([
+                        "id": .string("cm-1/1"),
+                        "name": .string("read"),
+                        "arguments": .object(["path": .string("Sources/App.swift")]),
+                        "argumentsBytes": .number(32),
+                        "status": .string("ok"),
+                        "durationMs": .number(4.5)
+                    ]),
+                    .object([
+                        "id": .string("cm-1/2"),
+                        "name": .string("bash"),
+                        "argumentsBytes": .number(99999),
+                        "status": .string("error"),
+                        "durationMs": .number(15),
+                        "error": .string("command failed")
+                    ]),
+                    .object([
+                        "id": .string("cm-1/3"),
+                        "name": .string("grep"),
+                        "arguments": .object(["pattern": .string("Needle")]),
+                        "status": .string("unfinished")
+                    ])
+                ])
+            ])
+        ])
+
+        let row = try #require(TimelineMessageParser.parseMessageRow(
+            message: message,
+            id: .entry("r1"),
+            entryId: "r1",
+            parentId: "a1"
+        ))
+
+        guard case let .toolResult(toolCallId, toolName, _, isError, _, nestedCalls) = row.content else {
+            Issue.record("Expected toolResult row")
+            return
+        }
+        #expect(toolCallId == "cm-1")
+        #expect(toolName == "codemode")
+        #expect(!isError)
+        let parsed = try #require(nestedCalls)
+        #expect(parsed.complete == false)
+        #expect(parsed.calls.count == 3)
+
+        #expect(parsed.calls[0].id == "cm-1/1")
+        #expect(parsed.calls[0].name == "read")
+        #expect(parsed.calls[0].arguments == .object(["path": .string("Sources/App.swift")]))
+        #expect(parsed.calls[0].argumentsText.contains("App.swift"))
+        #expect(parsed.calls[0].status == .ok)
+        #expect(parsed.calls[0].durationMs == 4.5)
+        #expect(parsed.calls[0].error == nil)
+
+        #expect(parsed.calls[1].id == "cm-1/2")
+        #expect(parsed.calls[1].name == "bash")
+        #expect(parsed.calls[1].arguments == nil)
+        #expect(parsed.calls[1].argumentsText.isEmpty)
+        #expect(parsed.calls[1].status == .error)
+        #expect(parsed.calls[1].durationMs == 15)
+        #expect(parsed.calls[1].error == "command failed")
+
+        #expect(parsed.calls[2].id == "cm-1/3")
+        #expect(parsed.calls[2].status == .unfinished)
+        #expect(parsed.calls[2].durationMs == nil)
+        #expect(parsed.calls[2].error == nil)
+    }
 }
 
 @Suite("LocalSessionHistoryReader Tests")

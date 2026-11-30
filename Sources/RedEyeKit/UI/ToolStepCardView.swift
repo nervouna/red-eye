@@ -647,6 +647,32 @@ struct ToolCardModel: Equatable, Identifiable {
     let result: [ContentBlock]?
     let status: ToolStepStatus
     let presentation: ToolStepPresentation
+    let nestedCalls: [ToolCardModel]
+    let nestedCallsTruncated: Bool
+
+    init(
+        id: String,
+        name: String,
+        target: String,
+        arguments: String,
+        output: String,
+        result: [ContentBlock]?,
+        status: ToolStepStatus,
+        presentation: ToolStepPresentation,
+        nestedCalls: [ToolCardModel] = [],
+        nestedCallsTruncated: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.target = target
+        self.arguments = arguments
+        self.output = output
+        self.result = result
+        self.status = status
+        self.presentation = presentation
+        self.nestedCalls = nestedCalls
+        self.nestedCallsTruncated = nestedCallsTruncated
+    }
 }
 
 struct ToolStepCardView: View, Equatable {
@@ -656,6 +682,21 @@ struct ToolStepCardView: View, Equatable {
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
     @Environment(\.displayScale) private var displayScale
     private var expanded: Bool { reading.isToolExpanded(card.id) }
+
+    private var displayedBadge: String? {
+        Self.stepBadgeText(for: card)
+    }
+
+    nonisolated static func stepBadgeText(for card: ToolCardModel) -> String? {
+        if let badge = card.presentation.badge {
+            return badge
+        }
+        guard !card.nestedCalls.isEmpty else {
+            return nil
+        }
+        let count = card.nestedCalls.count
+        return count == 1 ? "1 step" : "\(count) steps"
+    }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.card == rhs.card && lhs.reading == rhs.reading
@@ -698,7 +739,7 @@ struct ToolStepCardView: View, Equatable {
                     }
                     .lineLimit(1)
 
-                    if let badge = card.presentation.badge {
+                    if let badge = displayedBadge {
                         ToolStepBadge(text: badge, detail: card.presentation.detail)
                     }
 
@@ -735,7 +776,7 @@ struct ToolStepCardView: View, Equatable {
         if !card.presentation.target.isEmpty {
             parts.append(card.presentation.target)
         }
-        if let badge = card.presentation.badge {
+        if let badge = displayedBadge {
             parts.append(badge)
         }
         return parts.joined(separator: " ")
@@ -807,8 +848,28 @@ struct ToolStepCardView: View, Equatable {
                 }
                 resultBlocksView(monospacedLanguage: nil)
             }
+
+            if !card.nestedCalls.isEmpty || card.nestedCallsTruncated {
+                nestedCallsSection
+            }
         }
         .modifier(ToolStepGuide(lineWidth: 1 / displayScale))
+    }
+
+    @ViewBuilder
+    private var nestedCallsSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(card.nestedCalls) { nested in
+                ToolStepCardView(card: nested, reading: reading)
+                    .equatable()
+            }
+            if card.nestedCallsTruncated {
+                Text("Some nested steps were omitted by Pi.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+            }
+        }
     }
 
     private var hasOnlyEmptyOrSuccessEditResult: Bool {

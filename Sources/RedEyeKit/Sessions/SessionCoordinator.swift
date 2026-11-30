@@ -1119,6 +1119,7 @@ public final class SessionCoordinator {
                 }
                 if !result.truncated {
                     live.streamingOverlay.clear()
+                    live.tools = live.tools.filter { $0.value.isActive }
                 }
                 live.isReconcilingHistory = false
                 live.needsDeferredReconciliation = false

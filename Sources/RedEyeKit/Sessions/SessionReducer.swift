@@ -386,6 +386,9 @@ public enum SessionReducer {
         case let .toolExecutionStart(toolCallId, toolName, args, parentToolCallId):
             state.activityRevision &+= 1
             let argsSummary = TimelineMessageParser.stringifyJSON(args) ?? ""
+            let arguments: JSONValue? = args.isNull ? nil : args
+            let existing = state.tools[toolCallId]
+            let sequence = existing?.sequence ?? allocateToolSequence(in: &state)
             state.tools[toolCallId] = ToolCallItem(
                 toolCallId: toolCallId,
                 parentToolCallId: parentToolCallId,
@@ -395,7 +398,9 @@ public enum SessionReducer {
                 isError: false,
                 isActive: true,
                 durationMs: nil,
-                isExpanded: state.tools[toolCallId]?.isExpanded ?? false
+                isExpanded: existing?.isExpanded ?? false,
+                arguments: arguments,
+                sequence: sequence
             )
             return []
 
@@ -407,6 +412,7 @@ public enum SessionReducer {
                 existing.isActive = true
                 state.tools[toolCallId] = existing
             } else {
+                let sequence = allocateToolSequence(in: &state)
                 state.tools[toolCallId] = ToolCallItem(
                     toolCallId: toolCallId,
                     parentToolCallId: parentToolCallId,
@@ -416,7 +422,9 @@ public enum SessionReducer {
                     isError: false,
                     isActive: true,
                     durationMs: nil,
-                    isExpanded: false
+                    isExpanded: false,
+                    arguments: args.isNull ? nil : args,
+                    sequence: sequence
                 )
             }
             return []
@@ -431,6 +439,7 @@ public enum SessionReducer {
                 existing.durationMs = durationMs
                 state.tools[toolCallId] = existing
             } else {
+                let sequence = allocateToolSequence(in: &state)
                 state.tools[toolCallId] = ToolCallItem(
                     toolCallId: toolCallId,
                     parentToolCallId: parentToolCallId,
@@ -440,7 +449,9 @@ public enum SessionReducer {
                     isError: isError,
                     isActive: false,
                     durationMs: durationMs,
-                    isExpanded: false
+                    isExpanded: false,
+                    arguments: nil,
+                    sequence: sequence
                 )
             }
             return []
@@ -550,6 +561,12 @@ public enum SessionReducer {
             state.lastError = error
             return []
         }
+    }
+
+    private static func allocateToolSequence(in state: inout SessionState) -> UInt64 {
+        let sequence = state.nextToolSequence
+        state.nextToolSequence &+= 1
+        return sequence
     }
 
     private static func handleExtensionUIRequest(

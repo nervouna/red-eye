@@ -446,7 +446,7 @@ func transcriptOutputText(for row: TimelineRow, rows: [TimelineRow], tools: [Str
     if case let .assistant(blocks, _, _, _) = row.content {
         var results: [String: TimelineRow] = [:]
         for candidate in rows {
-            if case let .toolResult(id, _, _, _, _) = candidate.content, !id.isEmpty {
+            if case let .toolResult(id, _, _, _, _, _) = candidate.content, !id.isEmpty {
                 results[id] = candidate
             }
         }

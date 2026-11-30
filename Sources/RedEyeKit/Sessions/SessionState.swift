@@ -76,6 +76,8 @@ public struct ToolCallItem: Identifiable, Equatable, Hashable, Sendable {
     public var isActive: Bool
     public var durationMs: Double?
     public var isExpanded: Bool
+    public var arguments: JSONValue?
+    public var sequence: UInt64
 
     public var id: String { toolCallId }
 
@@ -88,7 +90,9 @@ public struct ToolCallItem: Identifiable, Equatable, Hashable, Sendable {
         isError: Bool = false,
         isActive: Bool = true,
         durationMs: Double? = nil,
-        isExpanded: Bool = false
+        isExpanded: Bool = false,
+        arguments: JSONValue? = nil,
+        sequence: UInt64 = 0
     ) {
         self.toolCallId = toolCallId
         self.parentToolCallId = parentToolCallId
@@ -99,6 +103,8 @@ public struct ToolCallItem: Identifiable, Equatable, Hashable, Sendable {
         self.isActive = isActive
         self.durationMs = durationMs
         self.isExpanded = isExpanded
+        self.arguments = arguments
+        self.sequence = sequence
     }
 }
 
@@ -193,6 +199,7 @@ public struct SessionState: Equatable, Sendable {
     var pendingSubmissionCommandIds: Set<String> = []
     public var queue: QueueState
     public var tools: [String: ToolCallItem]
+    public var nextToolSequence: UInt64
 
     public var blockingDialogs: [PendingExtensionDialog]
     public var notices: [ExtensionNotice]
@@ -239,6 +246,7 @@ public struct SessionState: Equatable, Sendable {
         submission: SubmissionState = .idle,
         queue: QueueState = QueueState(),
         tools: [String: ToolCallItem] = [:],
+        nextToolSequence: UInt64 = 0,
         blockingDialogs: [PendingExtensionDialog] = [],
         notices: [ExtensionNotice] = [],
         statuses: [String: String] = [:],
@@ -283,6 +291,7 @@ public struct SessionState: Equatable, Sendable {
         }
         self.queue = queue
         self.tools = tools
+        self.nextToolSequence = nextToolSequence
         self.blockingDialogs = blockingDialogs
         self.notices = notices
         self.statuses = statuses
