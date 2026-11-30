@@ -11,15 +11,20 @@ struct EmptyConversationView: View {
             || window.sessionRegistry.sessions.values.contains { $0.librarySummary.directory != nil }
     }
 
+    static let chromeAllowanceHeight: CGFloat = 160
+
+    static func availableHeight(forWindowHeight windowHeight: Double) -> CGFloat {
+        max(0, CGFloat(windowHeight) - chromeAllowanceHeight)
+    }
+
     static func usesScrollView(directory: URL?, hasCandidates: Bool, availableHeight: CGFloat) -> Bool {
         directory != nil || hasCandidates || (availableHeight > 0 && availableHeight < 300)
     }
 
     var body: some View {
         let hasCandidates = Self.hasRecentFolderCandidates(for: window)
-        GeometryReader { geometry in
-            stageView(hasCandidates: hasCandidates, availableHeight: geometry.size.height)
-        }
+        let availableHeight = Self.availableHeight(forWindowHeight: window.windowHeight)
+        stageView(hasCandidates: hasCandidates, availableHeight: availableHeight)
     }
 
     private func stageView(hasCandidates: Bool, availableHeight: CGFloat) -> AnyView {

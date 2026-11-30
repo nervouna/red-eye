@@ -65,9 +65,15 @@ public struct RedEyeRootView: View {
             }
             .onAppear {
                 windowState.windowWidth = geometry.size.width
+                windowState.windowHeight = geometry.size.height
             }
-            .onChange(of: geometry.size.width) { _, newWidth in
-                windowState.windowWidth = newWidth
+            .onChange(of: geometry.size) { _, newSize in
+                if windowState.windowWidth != newSize.width {
+                    windowState.windowWidth = newSize.width
+                }
+                if windowState.windowHeight != newSize.height {
+                    windowState.windowHeight = newSize.height
+                }
             }
         }
         .ignoresSafeArea(.container, edges: .top)

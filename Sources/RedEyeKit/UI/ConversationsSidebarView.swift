@@ -475,32 +475,43 @@ public struct ConversationsSidebarView: View {
 }
 
 @MainActor
-private final class DayChangeObserver {
+final class DayChangeObserver {
     private var tokens: [NSObjectProtocol] = []
+    private var needsRefreshOnActivate = false
+    private let notificationCenter: NotificationCenter
+
+    init(notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
+    }
 
     func update(active: Bool, onChange: @escaping @MainActor () -> Void) {
         if active {
             guard tokens.isEmpty else { return }
-            let center = NotificationCenter.default
+            let shouldRefresh = needsRefreshOnActivate
+            needsRefreshOnActivate = false
             for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange] {
                 tokens.append(
-                    center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                    notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
                         Task { @MainActor in onChange() }
                     }
                 )
             }
+            if shouldRefresh {
+                onChange()
+            }
         } else {
+            needsRefreshOnActivate = true
             stop()
         }
     }
 
     func stop() {
         guard !tokens.isEmpty else { return }
-        let center = NotificationCenter.default
         for token in tokens {
-            center.removeObserver(token)
+            notificationCenter.removeObserver(token)
         }
         tokens.removeAll()
+        needsRefreshOnActivate = true
     }
 }
 

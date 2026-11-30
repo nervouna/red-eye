@@ -908,6 +908,49 @@ struct LibraryAndComposerUITests {
         #expect(ComposerFileDrop.fileURLs(from: board) == [fileA, fileB])
     }
 
+    @Test func dayChangeObserverRefreshesOnReactivationAndIgnoresRedundantTransitions() async throws {
+        let center = NotificationCenter()
+        let observer = DayChangeObserver(notificationCenter: center)
+        defer { observer.stop() }
+        var refreshes = 0
+
+        observer.update(active: true) { refreshes += 1 }
+        #expect(refreshes == 0)
+
+        observer.update(active: true) { refreshes += 1 }
+        #expect(refreshes == 0)
+
+        center.post(name: .NSCalendarDayChanged, object: nil)
+        try await eventually { refreshes == 1 }
+
+        observer.update(active: false) { refreshes += 1 }
+        #expect(refreshes == 1)
+
+        center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(refreshes == 1)
+
+        observer.update(active: true) { refreshes += 1 }
+        #expect(refreshes == 2)
+
+        observer.update(active: true) { refreshes += 1 }
+        #expect(refreshes == 2)
+
+        observer.stop()
+        #expect(refreshes == 2)
+
+        observer.update(active: true) { refreshes += 1 }
+        #expect(refreshes == 3)
+
+        let initiallyEmpty = DayChangeObserver(notificationCenter: center)
+        defer { initiallyEmpty.stop() }
+        var initialRefreshes = 0
+        initiallyEmpty.update(active: false) { initialRefreshes += 1 }
+        #expect(initialRefreshes == 0)
+        initiallyEmpty.update(active: true) { initialRefreshes += 1 }
+        #expect(initialRefreshes == 1)
+    }
+
     private func withLibrary(
         _ run: (WindowState, SessionRegistry, ScriptedSessionWorker, URL) async throws -> Void
     ) async throws {

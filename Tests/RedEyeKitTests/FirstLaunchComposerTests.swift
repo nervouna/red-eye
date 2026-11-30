@@ -167,6 +167,17 @@ struct FirstLaunchComposerTests {
         #expect(EmptyConversationView.usesScrollView(directory: nil, hasCandidates: false, availableHeight: 280))
         #expect(EmptyConversationView.usesScrollView(directory: URL(fileURLWithPath: "/tmp"), hasCandidates: false, availableHeight: 600))
         #expect(EmptyConversationView.usesScrollView(directory: nil, hasCandidates: true, availableHeight: 600))
+        #expect(!EmptyConversationView.usesScrollView(
+            directory: nil,
+            hasCandidates: false,
+            availableHeight: EmptyConversationView.availableHeight(forWindowHeight: 800)
+        ))
+        #expect(EmptyConversationView.usesScrollView(
+            directory: nil,
+            hasCandidates: false,
+            availableHeight: EmptyConversationView.availableHeight(forWindowHeight: 320)
+        ))
+        #expect(EmptyConversationView.availableHeight(forWindowHeight: 0) == 0)
 
         window.preferences.recentReferences = ["/tmp/session.jsonl"]
         #expect(EmptyConversationView.hasRecentFolderCandidates(for: window))
